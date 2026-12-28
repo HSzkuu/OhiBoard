@@ -106,6 +106,67 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         public bool HasChanges => OriginalRemoved.Count > 0;
     }
 
+    /// <summary>
+    /// Lightweight velocity-adaptive One-Euro micro anti-jitter filter (zero heap allocation).
+    /// Cancels ±1..2px sensor wobble during slow/small writing (&lt;1px lag), while instantly relaxing
+    /// on fast strokes and sharp corners (&gt;65°) so Chinese hooks/corners stay 100% faithful.
+    /// </summary>
+    private struct MicroStabilizer
+    {
+        private Point _filtered;
+        private Point _prevRaw;
+        private double _prevDirX;
+        private double _prevDirY;
+        private bool _initialized;
+
+        public void Reset(Point startScreen)
+        {
+            _filtered = startScreen;
+            _prevRaw = startScreen;
+            _prevDirX = 0;
+            _prevDirY = 0;
+            _initialized = true;
+        }
+
+        public Point Filter(Point rawScreen, double dtSec)
+        {
+            if (!_initialized)
+            {
+                Reset(rawScreen);
+                return rawScreen;
+            }
+
+            double clampedDt = Math.Clamp(dtSec, 0.002, 0.050);
+            double dx = rawScreen.X - _prevRaw.X;
+            double dy = rawScreen.Y - _prevRaw.Y;
+            double dist = Math.Sqrt(dx * dx + dy * dy);
+            _prevRaw = rawScreen;
+
+            if (dist < 1e-4) return _filtered;
+
+            double speedPxPerSec = dist / clampedDt;
+            double cutoff = 7.5 + 0.035 * speedPxPerSec;
+            double tau = 1.0 / (2.0 * Math.PI * cutoff);
+            double alpha = clampedDt / (clampedDt + tau);
+
+            // Sharp corner preservation (>65° turn snaps immediately instead of rounding!)
+            double nx = dx / dist;
+            double ny = dy / dist;
+            if (Math.Abs(_prevDirX) > 1e-4 || Math.Abs(_prevDirY) > 1e-4)
+            {
+                double dot = nx * _prevDirX + ny * _prevDirY;
+                if (dot < 0.42) alpha = Math.Max(alpha, 0.85);
+            }
+            _prevDirX = nx;
+            _prevDirY = ny;
+
+            _filtered = new Point(
+                _filtered.X + alpha * (rawScreen.X - _filtered.X),
+                _filtered.Y + alpha * (rawScreen.Y - _filtered.Y));
+            return _filtered;
+        }
+    }
+
     // Multi-touch tracking (separates raw LastScreen from LastAcceptedScreen so slow small moves NEVER drop ink!)
     private sealed class ActiveTouch
     {
@@ -113,6 +174,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         public Point StartScreen;
         public Point LastScreen;
         public Point LastAcceptedScreen;
+        public MicroStabilizer Stabilizer;
         public long StartTicks;
         public long LastPointTicks;
         public bool IsPalm;
@@ -131,6 +193,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private bool _stylusDown;
     private Point _stylusLastScreen;
     private Point _stylusLastAcceptedScreen;
+    private MicroStabilizer _stylusStabilizer;
     private StrokeItem? _stylusStroke;
     private EraseSession? _stylusEraseSession;
     private long _stylusLastTicks;
@@ -140,6 +203,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private bool _mousePanning;
     private Point _mouseLastScreen;
     private Point _mouseLastAcceptedScreen;
+    private MicroStabilizer _mouseStabilizer;
     private StrokeItem? _mouseStroke;
     private EraseSession? _mouseEraseSession;
     private long _mouseLastTicks;
@@ -751,6 +815,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _stylusDown = true;
         _stylusLastScreen = screenPt;
         _stylusLastAcceptedScreen = screenPt;
+        _stylusStabilizer.Reset(screenPt);
         _stylusLastTicks = Stopwatch.GetTimestamp();
 
         if (isInvertedEraser)
@@ -827,7 +892,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 {
                     Point sp = new Point(rawPts[i].X, rawPts[i].Y);
                     float? hwP = ExtractHardwarePressure(rawPts[i]);
-                    if (AppendStrokePoint(_stylusStroke, ScreenToWorld(sp), sp, ref _stylusLastAcceptedScreen, ref _stylusLastTicks, hwP))
+                    if (AppendStrokePoint(_stylusStroke, sp, ref _stylusStabilizer, ref _stylusLastAcceptedScreen, ref _stylusLastTicks, hwP))
                     {
                         anyAdded = true;
                     }
@@ -835,7 +900,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             }
             else
             {
-                anyAdded = AppendStrokePoint(_stylusStroke, ScreenToWorld(latestScreen), latestScreen, ref _stylusLastAcceptedScreen, ref _stylusLastTicks, null);
+                anyAdded = AppendStrokePoint(_stylusStroke, latestScreen, ref _stylusStabilizer, ref _stylusLastAcceptedScreen, ref _stylusLastTicks, null);
             }
             _stylusLastScreen = latestScreen;
             if (anyAdded) MarkLiveStrokeDirty(_stylusStroke);
@@ -870,6 +935,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
         if (_stylusStroke != null)
         {
+            FlushFinalStrokePoint(_stylusStroke, _stylusLastScreen, _stylusLastAcceptedScreen);
             FinalizeStroke(_stylusStroke);
             _stylusStroke = null;
         }
@@ -936,6 +1002,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             LastPointTicks = nowTicks,
             IsPalm = isPalm
         };
+        touch.Stabilizer.Reset(screenPt);
         _touches[touch.Id] = touch;
 
         // Dual-mode Palm Eraser (large contact OR tight >=3-point cluster on IR boards)
@@ -1123,7 +1190,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         }
         else if (touch.ActiveStroke != null)
         {
-            // Read ALL intermediate digitizer packets so small rapid curves never lose detail!
+            // Read ALL intermediate digitizer packets with micro anti-jitter stabilization!
             bool anyAdded = false;
             var intermediates = e.GetIntermediateTouchPoints(this);
             if (intermediates != null && intermediates.Count > 0)
@@ -1131,7 +1198,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 for (int i = 0; i < intermediates.Count; i++)
                 {
                     Point sp = intermediates[i].Position;
-                    if (AppendStrokePoint(touch.ActiveStroke, ScreenToWorld(sp), sp, ref touch.LastAcceptedScreen, ref touch.LastPointTicks, null))
+                    if (AppendStrokePoint(touch.ActiveStroke, sp, ref touch.Stabilizer, ref touch.LastAcceptedScreen, ref touch.LastPointTicks, null))
                     {
                         anyAdded = true;
                     }
@@ -1139,7 +1206,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             }
             else
             {
-                anyAdded = AppendStrokePoint(touch.ActiveStroke, ScreenToWorld(screenPt), screenPt, ref touch.LastAcceptedScreen, ref touch.LastPointTicks, null);
+                anyAdded = AppendStrokePoint(touch.ActiveStroke, screenPt, ref touch.Stabilizer, ref touch.LastAcceptedScreen, ref touch.LastPointTicks, null);
             }
 
             if (anyAdded) MarkLiveStrokeDirty(touch.ActiveStroke);
@@ -1170,6 +1237,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
             if (touch.ActiveStroke != null)
             {
+                FlushFinalStrokePoint(touch.ActiveStroke, touch.LastScreen, touch.LastAcceptedScreen);
                 FinalizeStroke(touch.ActiveStroke);
                 touch.ActiveStroke = null;
             }
@@ -1288,6 +1356,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _mouseDown = true;
         _mouseLastScreen = screenPt;
         _mouseLastAcceptedScreen = screenPt;
+        _mouseStabilizer.Reset(screenPt);
         _mouseLastTicks = Stopwatch.GetTimestamp();
 
         if (e.ChangedButton == MouseButton.Middle || e.ChangedButton == MouseButton.Right)
@@ -1365,8 +1434,8 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         }
         else if (_mouseStroke != null)
         {
-            // Uses dedicated _mouseLastAcceptedScreen -> slow small-area moves NEVER get dropped!
-            if (AppendStrokePoint(_mouseStroke, ScreenToWorld(screenPt), screenPt, ref _mouseLastAcceptedScreen, ref _mouseLastTicks, null))
+            // Uses micro anti-jitter stabilizer + dedicated _mouseLastAcceptedScreen -> smooth & zero dropped ink!
+            if (AppendStrokePoint(_mouseStroke, screenPt, ref _mouseStabilizer, ref _mouseLastAcceptedScreen, ref _mouseLastTicks, null))
             {
                 MarkLiveStrokeDirty(_mouseStroke);
             }
@@ -1387,6 +1456,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
         if (_mouseStroke != null)
         {
+            FlushFinalStrokePoint(_mouseStroke, _mouseLastScreen, _mouseLastAcceptedScreen);
             FinalizeStroke(_mouseStroke);
             _mouseStroke = null;
         }
@@ -1453,40 +1523,44 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     }
 
     /// <summary>
-    /// Appends a faithfully captured stroke point.
-    /// Compares distance against lastAcceptedScreen (NOT previous rejected sample!) with 0.45px sub-pixel threshold
-    /// so tiny strokes, hooks, and slow small-area writing NEVER drop points!
+    /// Appends a micro-stabilized stroke point.
+    /// Applies a lightweight velocity-adaptive 1€ micro anti-jitter filter (cancels ±1..2px sensor wobble
+    /// while preserving sharp corners &amp; fast strokes) and checks 0.75px spacing against lastAcceptedScreen.
     /// </summary>
-    private static bool AppendStrokePoint(
+    private bool AppendStrokePoint(
         StrokeItem stroke,
-        Point worldPt,
-        Point screenPt,
+        Point rawScreenPt,
+        ref MicroStabilizer stabilizer,
         ref Point lastAcceptedScreen,
         ref long lastTicks,
         float? hwPressure)
     {
         if (stroke.ShapeKind is BoardTool.Line or BoardTool.Arrow or BoardTool.Rectangle or BoardTool.Ellipse)
         {
+            Point w = ScreenToWorld(rawScreenPt);
             if (stroke.Points.Count == 1)
-                stroke.Points.Add(new StrokePoint(worldPt.X, worldPt.Y, 1.0f));
+                stroke.Points.Add(new StrokePoint(w.X, w.Y, 1.0f));
             else
-                stroke.Points[^1] = new StrokePoint(worldPt.X, worldPt.Y, 1.0f);
-            lastAcceptedScreen = screenPt;
+                stroke.Points[^1] = new StrokePoint(w.X, w.Y, 1.0f);
+            lastAcceptedScreen = rawScreenPt;
             stroke.CachedGeometry = null;
             return true;
         }
 
-        double dx = screenPt.X - lastAcceptedScreen.X;
-        double dy = screenPt.Y - lastAcceptedScreen.Y;
-        double distSq = dx * dx + dy * dy;
-        // Sub-pixel dedup only (0.45px): preserves every tiny corner, hook, and micro-stroke!
-        if (distSq < 0.20) return false;
-
-        lastAcceptedScreen = screenPt;
-
         long nowTicks = Stopwatch.GetTimestamp();
         double dtMs = Math.Max(2.0, (nowTicks - lastTicks) * InvTimestampFreqMs);
+
+        Point filteredScreen = stabilizer.Filter(rawScreenPt, dtMs * 0.001);
+        double dx = filteredScreen.X - lastAcceptedScreen.X;
+        double dy = filteredScreen.Y - lastAcceptedScreen.Y;
+        double distSq = dx * dx + dy * dy;
+        // 0.75px spacing against lastAcceptedScreen: eliminates micro-jitter clusters without ever dropping slow strokes!
+        if (distSq < 0.56) return false;
+
+        lastAcceptedScreen = filteredScreen;
         lastTicks = nowTicks;
+
+        Point worldPt = ScreenToWorld(filteredScreen);
 
         float targetPressure;
         float smoothing;
@@ -1505,7 +1579,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                     smoothing = 0.26f;
                     break;
                 case BrushStyle.Calligraphy:
-                    // Subtle, super-legible calligraphic variation so small handwriting stays crisp & faithful
                     targetPressure = (float)Math.Clamp(1.20 - speed * 0.24, 0.72, 1.20);
                     smoothing = 0.28f;
                     break;
@@ -1525,6 +1598,20 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
         stroke.Points.Add(new StrokePoint(worldPt.X, worldPt.Y, smoothPressure));
         return true;
+    }
+
+    private void FlushFinalStrokePoint(StrokeItem stroke, Point finalRawScreen, Point lastAcceptedScreen)
+    {
+        if (stroke.ShapeKind is BoardTool.Line or BoardTool.Arrow or BoardTool.Rectangle or BoardTool.Ellipse)
+            return;
+        double dx = finalRawScreen.X - lastAcceptedScreen.X;
+        double dy = finalRawScreen.Y - lastAcceptedScreen.Y;
+        if (dx * dx + dy * dy > 0.36) // > 0.6px: ensure stroke reaches the exact pen-up spot
+        {
+            Point w = ScreenToWorld(finalRawScreen);
+            float p = stroke.Points.Count > 0 ? stroke.Points[^1].Pressure : 1.0f;
+            stroke.Points.Add(new StrokePoint(w.X, w.Y, p));
+        }
     }
 
     private void FinalizeStroke(StrokeItem stroke)
