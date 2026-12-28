@@ -8,6 +8,7 @@ namespace OhiBoard.ClassIslandPlugin.Services;
 public sealed class PluginConfig
 {
     public string CustomExePath { get; set; } = "";
+    public int BridgePort { get; set; } = 41952;
 }
 
 public static class OhiBoardBridgeHelper

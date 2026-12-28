@@ -23,6 +23,15 @@
 
             <Border Padding="14" CornerRadius="8" BorderThickness="1" BorderBrush="#33888888">
                 <StackPanel Spacing="6">
+                    <TextBlock Text="本地 WebSocket / HTTP 互联服务" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="BridgeStatusText" FontSize="12.5" Opacity="0.9"/>
+                    <TextBlock Text="通过本地回环 127.0.0.1 提供实时 WebSocket 推送与 HTTP JSON 接口，不受管理员/普通权限隔离限制，OhiBoard 会自动发现并秒连。"
+                               TextWrapping="Wrap" FontSize="12" Opacity="0.75"/>
+                </StackPanel>
+            </Border>
+
+            <Border Padding="14" CornerRadius="8" BorderThickness="1" BorderBrush="#33888888">
+                <StackPanel Spacing="6">
                     <TextBlock Text="防弹窗滞留提示" FontWeight="SemiBold"/>
                     <TextBlock Text="在 ClassIsland「基本设置 → 隐藏 → 规则隐藏」中添加本插件提供的规则「OhiBoard 正在前台运行」，即可在 OhiBoard 打开期间 100% 稳定隐藏 ClassIsland，不受安全软件弹窗抢焦点影响。"
                                TextWrapping="Wrap" Opacity="0.85"/>

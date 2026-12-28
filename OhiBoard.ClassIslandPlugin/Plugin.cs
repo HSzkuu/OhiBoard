@@ -27,7 +27,10 @@ public class Plugin : PluginBase
             OhiBoardBridgeHelper.IsOhiBoardVisibleOnScreen());
         services.AddHostedService<OhiBoardRuleMonitorService>();
 
-        // 4. Register native ClassIsland settings page
+        // 4. Start ultra-stable loopback WebSocket + HTTP bridge server (127.0.0.1:41952) for OhiBoard
+        services.AddHostedService<OhiBoardLocalBridgeServer>();
+
+        // 5. Register native ClassIsland settings page
         services.AddSettingsPage<OhiBoardSettingsPage>();
     }
 }

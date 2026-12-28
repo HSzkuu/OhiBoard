@@ -22,6 +22,12 @@ public partial class OhiBoardSettingsPage : SettingsPageBase
         DetectedPathText.Text = string.IsNullOrEmpty(resolved)
             ? "状态：未自动检测到 OhiBoard，请先安装 OhiBoard 或手动填写路径。"
             : $"当前生效路径：{resolved}";
+        if (BridgeStatusText != null)
+        {
+            BridgeStatusText.Text = OhiBoardLocalBridgeServer.IsListening
+                ? $"运行中：ws://127.0.0.1:{OhiBoardLocalBridgeServer.ActivePort}/ws · http://127.0.0.1:{OhiBoardLocalBridgeServer.ActivePort}/api/status"
+                : "状态：正在启动本地 WebSocket / HTTP 服务...";
+        }
     }
 
     private void SavePath_Click(object? sender, RoutedEventArgs e)

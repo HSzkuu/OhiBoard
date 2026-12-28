@@ -43,6 +43,7 @@ public sealed class AppSettings
     public bool ShowClockSeconds { get; set; } = false;
     public bool ShowClockDate { get; set; } = true;
     public bool ShowTopCourse { get; set; } = true;
+    public bool ShowCourseCountdown { get; set; } = true;
     public bool ShowNextCourse { get; set; } = true;
     public bool ShowCourseTeacher { get; set; } = false;
     public double TopHudOpacity { get; set; } = 0.88;

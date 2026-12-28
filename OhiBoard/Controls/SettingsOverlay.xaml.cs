@@ -54,6 +54,7 @@ public partial class SettingsOverlay : UserControl
         ChkClockSec.IsChecked = s.ShowClockSeconds;
         ChkClockDate.IsChecked = s.ShowClockDate;
         ChkTopCourse.IsChecked = s.ShowTopCourse;
+        ChkCourseCountdown.IsChecked = s.ShowCourseCountdown;
         ChkNextCourse.IsChecked = s.ShowNextCourse;
         ChkCourseTeacher.IsChecked = s.ShowCourseTeacher;
         HudOpacitySlider.Value = Math.Clamp(s.TopHudOpacity, 0.35, 1.0);
@@ -85,6 +86,7 @@ public partial class SettingsOverlay : UserControl
         _settings.ShowClockSeconds = ChkClockSec.IsChecked == true;
         _settings.ShowClockDate = ChkClockDate.IsChecked == true;
         _settings.ShowTopCourse = ChkTopCourse.IsChecked == true;
+        _settings.ShowCourseCountdown = ChkCourseCountdown.IsChecked == true;
         _settings.ShowNextCourse = ChkNextCourse.IsChecked == true;
         _settings.ShowCourseTeacher = ChkCourseTeacher.IsChecked == true;
         _settings.TopHudOpacity = HudOpacitySlider.Value;

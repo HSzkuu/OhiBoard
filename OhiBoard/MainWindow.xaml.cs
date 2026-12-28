@@ -1301,8 +1301,11 @@ public partial class MainWindow : Window
                     ? "上课中"
                     : $"当前：{snap.CurrentSubjectName}{teacher}";
                 var parts = new List<string>();
-                string leftStr = FormatLeft(snap.LeftTime);
-                if (!string.IsNullOrEmpty(leftStr)) parts.Add($"距下课 {leftStr}");
+                if (_settings.ShowCourseCountdown)
+                {
+                    string leftStr = FormatLeft(snap.LeftTime);
+                    if (!string.IsNullOrEmpty(leftStr)) parts.Add($"距下课 {leftStr}");
+                }
                 if (_settings.ShowNextCourse && !string.IsNullOrWhiteSpace(snap.NextSubjectName))
                     parts.Add($"下节 {snap.NextSubjectName}");
                 subText = string.Join(" · ", parts);
@@ -1315,8 +1318,11 @@ public partial class MainWindow : Window
                 var bParts = new List<string>();
                 if (_settings.ShowNextCourse && !string.IsNullOrWhiteSpace(snap.NextSubjectName))
                     bParts.Add($"下节：{snap.NextSubjectName}");
-                string bLeft = FormatLeft(snap.LeftTime);
-                if (!string.IsNullOrEmpty(bLeft)) bParts.Add($"距上课 {bLeft}");
+                if (_settings.ShowCourseCountdown)
+                {
+                    string bLeft = FormatLeft(snap.LeftTime);
+                    if (!string.IsNullOrEmpty(bLeft)) bParts.Add($"距上课 {bLeft}");
+                }
                 subText = string.Join(" · ", bParts);
                 break;
 

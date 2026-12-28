@@ -17,7 +17,7 @@ namespace OhiBoardInstaller
     internal static class Program
     {
         public const string AppName = "OhiBoard";
-        public const string AppVersion = "1.4.4";
+        public const string AppVersion = "1.5.0";
         public const string ServiceName = "CustomOneKeyStart";
         public const string UninstallRegPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OhiBoard";
 

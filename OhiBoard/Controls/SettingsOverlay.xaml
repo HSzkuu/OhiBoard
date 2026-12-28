@@ -24,7 +24,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
                         <local:LucideIcon Kind="SlidersHorizontal" Width="16" Height="16" Foreground="#2563EB" Margin="0,0,8,0"/>
                         <TextBlock Text="OhiBoard 系统设置" Foreground="#0F172A" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                        <TextBlock Text="v1.4.4" Foreground="#64748B" FontSize="11" Margin="8,2,0,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="v1.5.0" Foreground="#64748B" FontSize="11" Margin="8,2,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
                     <Button Style="{StaticResource DangerPillButtonStyle}" MinWidth="30" Height="30" HorizontalAlignment="Right" Margin="0,0,10,0" Click="Close_Click">
                         <local:LucideIcon Kind="X" Width="14" Height="14"/>
@@ -78,7 +78,8 @@
                                 <CheckBox x:Name="ChkClockSec" Content="时间显示秒数 (HH:mm:ss)" FontSize="12" Foreground="#475569" Margin="20,3,0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                 <CheckBox x:Name="ChkClockDate" Content="时间旁显示日期与星期" FontSize="12" Foreground="#475569" Margin="20,3,0,6" Checked="SettingChanged" Unchecked="SettingChanged"/>
 
-                                <CheckBox x:Name="ChkTopCourse" Content="右上角显示当前课程与下课/上课倒计时" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkTopCourse" Content="右上角显示当前课程信息" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkCourseCountdown" Content="显示下课 / 上课倒计时" FontSize="12" Foreground="#475569" Margin="20,3,0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                 <CheckBox x:Name="ChkNextCourse" Content="显示下节课程预告" FontSize="12" Foreground="#475569" Margin="20,3,0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                 <CheckBox x:Name="ChkCourseTeacher" Content="显示任课教师姓名" FontSize="12" Foreground="#475569" Margin="20,3,0,8" Checked="SettingChanged" Unchecked="SettingChanged"/>
 
