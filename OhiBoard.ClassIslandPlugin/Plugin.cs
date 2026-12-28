@@ -22,9 +22,10 @@ public class Plugin : PluginBase
         services.AddAction<OpenOhiBoardWhiteboardAction>();
         services.AddAction<OpenOhiBoardCameraAction>();
 
-        // 3. Register native ruleset rule ("OhiBoard 正在前台运行") for rock-solid auto-hide
+        // 3. Register native ruleset rule ("OhiBoard 正在前台运行") + background status notifier for rock-solid auto-hide
         services.AddRule("ohiboard.isRunning", "OhiBoard 正在前台运行", "\ue637", _ =>
             OhiBoardBridgeHelper.IsOhiBoardVisibleOnScreen());
+        services.AddHostedService<OhiBoardRuleMonitorService>();
 
         // 4. Register native ClassIsland settings page
         services.AddSettingsPage<OhiBoardSettingsPage>();

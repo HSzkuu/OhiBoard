@@ -4,5 +4,5 @@ description: 在 ClassIsland 顶栏一键启动 OhiBoard 无限白板/展台，�
 entranceAssembly: "OhiBoard.ClassIslandPlugin.dll"
 url: https://github.com/HSzkuu/OhiBoard
 apiVersion: 2.0.0.0
-version: 1.0.0.0
+version: 1.0.1.0
 author: HSzkuu

@@ -122,18 +122,17 @@ public sealed class ClassIslandBridge : IDisposable
                     Publish(new ClassIslandSnapshot(false, "正在连接 ClassIsland IPC...", TimeState.None, "", "", "", TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
 
                     var newClient = new IpcClient();
-                    var connectTask = newClient.Connect();
-                    var done = await Task.WhenAny(connectTask, Task.Delay(3500, ct));
-                    if (done != connectTask || newClient.PeerProxy == null)
+                    var connectTask = ConnectWithFallbackAsync(newClient, ct);
+                    var peer = await connectTask;
+                    if (peer == null)
                     {
                         Publish(new ClassIslandSnapshot(false, "连接 ClassIsland 超时，稍后重试...", TimeState.None, "", "", "", TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
                         await Task.Delay(3000, ct);
                         continue;
                     }
 
-                    await connectTask; // propagate exceptions if any
                     client = newClient;
-                    lessons = client.Provider.CreateIpcProxy<IPublicLessonsService>(client.PeerProxy);
+                    lessons = client.Provider.CreateIpcProxy<IPublicLessonsService>(peer);
                     connected = true;
                     consecutiveFailures = 0;
                 }
@@ -172,6 +171,36 @@ public sealed class ClassIslandBridge : IDisposable
                 try { await Task.Delay(3000, ct); } catch { break; }
             }
         }
+    }
+
+    private static async Task<dotnetCampus.Ipc.Pipes.PeerProxy?> ConnectWithFallbackAsync(IpcClient client, CancellationToken ct)
+    {
+        // Primary: official ClassIsland 2.0 / 2.1 (and 1.7+) IPC pipe "ClassIsland.IPC.v2.Server"
+        try
+        {
+            var connectTask = client.Connect();
+            var done = await Task.WhenAny(connectTask, Task.Delay(2500, ct));
+            if (done == connectTask)
+            {
+                await connectTask;
+                if (client.PeerProxy != null) return client.PeerProxy;
+            }
+        }
+        catch { }
+
+        // Fallback: legacy ClassIsland 1.x pipe name "ClassIsland.IPC.Server"
+        try
+        {
+            var legacyTask = client.Provider.GetAndConnectToPeerAsync("ClassIsland.IPC.Server");
+            var done = await Task.WhenAny(legacyTask, Task.Delay(1500, ct));
+            if (done == legacyTask)
+            {
+                return await legacyTask;
+            }
+        }
+        catch { }
+
+        return null;
     }
 
     private static ClassIslandSnapshot? ReadSnapshotFromProxy(IPublicLessonsService svc)

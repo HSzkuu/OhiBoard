@@ -23,21 +23,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Reference Include="ClassIsland.Shared.IPC">
-      <HintPath>Libs\ClassIsland.Shared.IPC.dll</HintPath>
-    </Reference>
-    <Reference Include="ClassIsland.Shared">
-      <HintPath>Libs\ClassIsland.Shared.dll</HintPath>
-    </Reference>
-    <Reference Include="dotnetCampus.Ipc">
-      <HintPath>Libs\dotnetCampus.Ipc.dll</HintPath>
-    </Reference>
-    <Reference Include="Newtonsoft.Json">
-      <HintPath>Libs\Newtonsoft.Json.dll</HintPath>
-    </Reference>
-    <Reference Include="CommunityToolkit.Mvvm">
-      <HintPath>Libs\CommunityToolkit.Mvvm.dll</HintPath>
-    </Reference>
+    <PackageReference Include="ClassIsland.Shared.IPC" Version="2.1.2" />
   </ItemGroup>
 
   <ItemGroup>
