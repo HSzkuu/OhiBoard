@@ -8,7 +8,8 @@ public sealed class AppSettings
     public string DefaultBoardColor { get; set; } = "#1B4332"; // Classic eye-care blackboard green
     public BackgroundPattern DefaultPattern { get; set; } = BackgroundPattern.None;
     public string DefaultPenColor { get; set; } = "#FFFFFF";
-    public double DefaultPenThickness { get; set; } = 4.0;
+    public BrushStyle DefaultBrushStyle { get; set; } = BrushStyle.Calligraphy;
+    public double DefaultPenThickness { get; set; } = 4.5;
     public double DefaultHighlighterThickness { get; set; } = 24.0;
     public double DefaultEraserRadius { get; set; } = 28.0;
     public double PalmEraserThresholdPx { get; set; } = 32.0;

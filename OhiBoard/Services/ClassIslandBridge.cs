@@ -115,7 +115,7 @@ public sealed class ClassIslandBridge : IDisposable
                     if (!IsClassIslandProcessRunning())
                     {
                         Publish(new ClassIslandSnapshot(false, "等待 ClassIsland 启动...", TimeState.None, "", "", "", TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
-                        await Task.Delay(3000, ct);
+                        await Task.Delay(5000, ct);
                         continue;
                     }
 
@@ -178,8 +178,7 @@ public sealed class ClassIslandBridge : IDisposable
     {
         try
         {
-            if (!IsClassIslandProcessRunning()) return null;
-
+            // Do NOT call Process.GetProcessesByName() every second (kernel snapshot causes periodic micro-hitches during writing!)
             bool loaded = svc.IsClassPlanLoaded;
             TimeState state = svc.CurrentState;
 

@@ -83,13 +83,14 @@
         <!-- Anchored Popover Canvas (Pen/Highlighter Color+Thickness & Camera Settings pop right above their buttons!) -->
         <Canvas x:Name="CamPopoverBackdrop" Visibility="Collapsed" Background="#01000000" MouseDown="CamPopoverBackdrop_MouseDown">
 
-            <!-- Pen / Highlighter Color & Thickness Popover -->
+            <!-- Pen / Highlighter Brush Style, Color & Thickness Popover -->
             <StackPanel x:Name="CamPenPopover" Visibility="Collapsed" Width="280">
                 <local:ColorPickerPopup x:Name="CamPenColorPicker"/>
+                <local:BrushPickerStrip x:Name="CamBrushPicker" Margin="0,6,0,0"/>
                 <Border Background="#FCFFFFFF" BorderBrush="#2E0F172A" BorderThickness="1.2" CornerRadius="12" Padding="11,8" Margin="0,6,0,0">
                     <DockPanel>
-                        <TextBlock x:Name="CamThicknessLabel" Text="画笔粗细: 4" Foreground="#334155" FontSize="11" FontWeight="SemiBold" Width="76" VerticalAlignment="Center"/>
-                        <Slider x:Name="CamThicknessSlider" Minimum="1" Maximum="36" Value="4" ValueChanged="CamThicknessSlider_ValueChanged" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="CamThicknessLabel" Text="画笔粗细: 5" Foreground="#334155" FontSize="11" FontWeight="SemiBold" Width="76" VerticalAlignment="Center"/>
+                        <Slider x:Name="CamThicknessSlider" Minimum="1" Maximum="36" Value="4.5" ValueChanged="CamThicknessSlider_ValueChanged" VerticalAlignment="Center"/>
                     </DockPanel>
                 </Border>
             </StackPanel>

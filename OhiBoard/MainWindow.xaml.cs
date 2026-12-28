@@ -72,6 +72,7 @@ public partial class MainWindow : Window
         };
         _pages.Add(firstPage);
         BoardCanvas.Page = firstPage;
+        BoardCanvas.PenBrush = _settings.DefaultBrushStyle;
         BoardCanvas.PenColor = ParseColor(_settings.DefaultPenColor, Colors.White);
         BoardCanvas.PenThickness = _settings.DefaultPenThickness;
         BoardCanvas.HighlighterThickness = _settings.DefaultHighlighterThickness;
@@ -93,10 +94,16 @@ public partial class MainWindow : Window
             ZoomText.Text = $"{BoardCanvas.Page.Zoom * 100:0}%";
         };
 
-        // Wire color pickers
+        // Wire color pickers & Procreate brush picker
         PenColorPicker.ColorSelected += c =>
         {
             ApplyPenColor(c, recordRecent: true);
+            PenBrushPicker.Configure(BoardCanvas.PenBrush, c);
+        };
+        PenBrushPicker.BrushSelected += style =>
+        {
+            BoardCanvas.PenBrush = style;
+            _settings.DefaultBrushStyle = style;
         };
         BgColorPicker.ColorSelected += c =>
         {
@@ -822,6 +829,8 @@ public partial class MainWindow : Window
         if (alreadyActive && PenPopover.Visibility != Visibility.Visible)
         {
             PenColorPicker.Configure("画笔颜色（常用：白 / 红 / 蓝）", BoardCanvas.PenColor, PenColorPresets, showPatterns: false);
+            PenBrushPicker.Visibility = Visibility.Visible;
+            PenBrushPicker.Configure(BoardCanvas.PenBrush, BoardCanvas.PenColor);
             ThicknessSlider.Minimum = 1;
             ThicknessSlider.Maximum = 28;
             ThicknessSlider.Value = BoardCanvas.PenThickness;
@@ -841,6 +850,7 @@ public partial class MainWindow : Window
         if (alreadyActive && PenPopover.Visibility != Visibility.Visible)
         {
             PenColorPicker.Configure("荧光笔颜色", BoardCanvas.PenColor, PenColorPresets, showPatterns: false);
+            PenBrushPicker.Visibility = Visibility.Collapsed;
             ThicknessSlider.Minimum = 10;
             ThicknessSlider.Maximum = 50;
             ThicknessSlider.Value = BoardCanvas.HighlighterThickness;
@@ -1162,7 +1172,9 @@ public partial class MainWindow : Window
                 Color = s.Color,
                 BaseThickness = s.BaseThickness,
                 IsHighlighter = s.IsHighlighter,
-                ShapeKind = s.ShapeKind
+                ShapeKind = s.ShapeKind,
+                Brush = s.Brush,
+                TextureSeed = s.TextureSeed
             };
             ns.Points.AddRange(s.Points);
             ns.RecomputeBounds();

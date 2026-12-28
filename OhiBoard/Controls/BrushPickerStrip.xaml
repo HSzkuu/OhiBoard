@@ -1,0 +1,17 @@
+<UserControl x:Class="OhiBoard.Controls.BrushPickerStrip"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border Background="#FCFFFFFF"
+            BorderBrush="#2E0F172A"
+            BorderThickness="1.2"
+            CornerRadius="12"
+            Padding="10,8">
+        <StackPanel>
+            <Grid Margin="2,0,2,6">
+                <TextBlock Text="画笔笔触" Foreground="#334155" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <TextBlock x:Name="ActiveBrushDesc" Text="钢笔 · 压感笔锋" Foreground="#2563EB" FontSize="10.5" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+            </Grid>
+            <UniformGrid x:Name="BrushGrid" Columns="3"/>
+        </StackPanel>
+    </Border>
+</UserControl>

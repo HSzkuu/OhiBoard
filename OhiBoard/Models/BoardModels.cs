@@ -17,6 +17,16 @@ public enum BoardTool
     Ellipse
 }
 
+public enum BrushStyle
+{
+    Calligraphy, // 钢笔 / 圆珠笔（真实速度压感笔锋）
+    BrushPen,    // 毛笔（大幅粗细变化与收笔笔锋）
+    Monoline,    // 单线笔（均匀流畅矢量线）
+    Chalk,       // 粉笔（黑板干湿颗粒质感）
+    Pencil,      // 铅笔（6B 石墨素描质感）
+    Dashed       // 虚线笔（数学/几何辅助线）
+}
+
 public enum BackgroundPattern
 {
     None,
@@ -48,6 +58,8 @@ public sealed class StrokeItem
     public double BaseThickness { get; set; } = 4.0;
     public bool IsHighlighter { get; set; }
     public BoardTool ShapeKind { get; set; } = BoardTool.Pen; // Pen/Highlighter for freehand, or Line/Arrow/Rectangle/Ellipse
+    public BrushStyle Brush { get; set; } = BrushStyle.Calligraphy;
+    public int TextureSeed { get; set; } = Random.Shared.Next(1, 100000);
     public List<StrokePoint> Points { get; } = new();
 
     public Rect Bounds { get; private set; } = Rect.Empty;

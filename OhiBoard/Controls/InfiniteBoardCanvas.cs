@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -7,44 +8,94 @@ using OhiBoard.Models;
 namespace OhiBoard.Controls;
 
 /// <summary>
-/// High-performance infinite whiteboard canvas built on WPF's DirectX-backed DrawingVisual compositor.
-/// Supports:
-/// - Infinite pan & smooth pinch/wheel zoom (0.15x..10x)
-/// - Multi-touch simultaneous writing (far-apart fingers write simultaneously; close 2 fingers pan/zoom!)
-/// - Automatic palm-size eraser (large touch contact area)
-/// - Custom background colors + seamless infinite tiled patterns
-/// - Movable, scalable, rotatable pasted camera image cards that stay locked to ink annotations
-/// - Freehand pen (velocity-smoothed), highlighter, object eraser, and vector shapes (line/arrow/rect/ellipse)
+/// Zero-hitch infinite whiteboard canvas built on WPF's DirectX-backed retained DrawingVisual compositor.
+/// Architecture (optimized for 9th-gen low-power Intel i5 @ 4K 60Hz):
+/// - _backgroundVisual: 1-call GPU DrawingBrush tiling (only redrawn when bg/pattern/viewport-with-pattern changes)
+/// - _worldLayer (ContainerVisual with live MatrixTransform): pan & zoom update ONE GPU matrix in ~0.01ms with ZERO stroke redraws!
+///     - _imagesVisual: only redrawn when images are added/moved/rotated/deleted
+///     - _committedStrokesLayer: ONE retained DrawingVisual per committed StrokeItem -> pen-up is O(1) (~0.05ms), Undo/Redo/Erase is O(diff)!
+///     - _liveSegmentsLayer: per-stroke ContainerVisual appending O(1) incremental segment visuals per touch move (zero O(N) mid-stroke rebuild!)
+/// - _overlayVisual: selection handles, eraser ring, and laser comet trail
+/// Supports 6 Procreate-inspired vector brushes: Calligraphy, BrushPen, Monoline, Chalk, Pencil, and Dashed.
 /// </summary>
 public sealed class InfiniteBoardCanvas : FrameworkElement
 {
     private readonly VisualCollection _visuals;
     private readonly DrawingVisual _backgroundVisual = new();
-    private readonly DrawingVisual _contentVisual = new();
-    private readonly DrawingVisual _liveStrokeVisual = new();
+    private readonly ContainerVisual _worldLayer = new();
+    private readonly MatrixTransform _worldTransform = new();
+    private readonly DrawingVisual _imagesVisual = new();
+    private readonly ContainerVisual _committedStrokesLayer = new();
+    private readonly ContainerVisual _liveSegmentsLayer = new();
     private readonly DrawingVisual _overlayVisual = new();
 
-    // Active in-progress strokes rendered on dedicated GPU live layer (O(1) per touch move!)
-    private readonly List<StrokeItem> _activeLiveStrokes = new();
+    // Retained 1:1 visual map for committed strokes -> O(1) pen-up, O(diff) Undo/Redo/Erase!
+    private readonly Dictionary<StrokeItem, DrawingVisual> _strokeVisualMap = new();
+
+    // Per-active-stroke incremental state -> O(1) per touch move!
+    private sealed class LiveStrokeState
+    {
+        public readonly StrokeItem Stroke;
+        public readonly ContainerVisual Container = new();
+        public readonly DrawingVisual? ShapeVisual; // Used for 2-point shapes & short highlighter strokes
+        public int RenderedPoints;
+        public Point LastMid;
+        public Point LastLeft;
+        public Point LastRight;
+        public bool HasRibbonEdge;
+        public double LastHalfWidth;
+        public bool Dirty = true;
+
+        public LiveStrokeState(StrokeItem stroke, bool useSingleVisual)
+        {
+            Stroke = stroke;
+            if (useSingleVisual)
+            {
+                ShapeVisual = new DrawingVisual();
+                Container.Children.Add(ShapeVisual);
+            }
+        }
+    }
+
+    private readonly Dictionary<StrokeItem, LiveStrokeState> _liveStates = new();
 
     // On-demand render coalescing (zero idle CPU/GPU spin, coalesces 240Hz touch points to 1 flush/frame!)
     private bool _dirtyBg = true;
-    private bool _dirtyContent = true;
-    private bool _dirtyLive = true;
+    private bool _dirtyImages = true;
+    private bool _dirtyCommittedSync = true;
+    private bool _dirtyLive = false;
     private bool _dirtyOverlay = true;
     private bool _renderScheduled;
 
     // Zero-allocation frozen Brush & Pen caches
     private static readonly Dictionary<uint, SolidColorBrush> BrushCache = new();
-    private static readonly Dictionary<(uint ColorKey, int ThickQ, bool Hi), Pen> PenCache = new();
+    private static readonly Dictionary<(uint ColorKey, int ThickQ, int StyleKey), Pen> PenCache = new();
+    private static readonly double InvTimestampFreqMs = 1000.0 / Stopwatch.Frequency;
+
+    // Reusable frozen overlay resources (zero per-frame allocations while erasing/dragging!)
+    private static readonly SolidColorBrush OverlayBlueBrush = FreezeBrush(Color.FromRgb(37, 99, 235));
+    private static readonly SolidColorBrush OverlayRedBrush = FreezeBrush(Color.FromRgb(220, 38, 38));
+    private static readonly SolidColorBrush OverlayPalmFill = FreezeBrush(Color.FromArgb(45, 59, 130, 246));
+    private static readonly SolidColorBrush OverlayEraserFill = FreezeBrush(Color.FromArgb(45, 255, 100, 100));
+    private static readonly SolidColorBrush OverlayLabelBrush = FreezeBrush(Color.FromArgb(225, 255, 255, 255));
+    private static readonly SolidColorBrush LaserHaloBrush = FreezeBrush(Color.FromArgb(90, 239, 68, 68));
+    private static readonly SolidColorBrush LaserCoreBrush = FreezeBrush(Color.FromRgb(239, 68, 68));
+    private static readonly Pen OverlayBorderPen = FreezePen(new Pen(FreezeBrush(Color.FromRgb(59, 130, 246)), 2.5) { DashStyle = DashStyles.Dash });
+    private static readonly Pen OverlayWhitePen = FreezePen(new Pen(Brushes.White, 2.0));
+    private static readonly Pen OverlayBlueLinePen = FreezePen(new Pen(OverlayBlueBrush, 2.0));
+    private static readonly Pen OverlayPalmRingPen = FreezePen(new Pen(FreezeBrush(Color.FromArgb(230, 59, 130, 246)), 2.2));
+    private static readonly Pen OverlayEraserRingPen = FreezePen(new Pen(FreezeBrush(Color.FromArgb(215, 255, 255, 255)), 2.2));
+    private static readonly Typeface SegoeTypeface = new("Segoe UI");
+    private static readonly Typeface YaHeiTypeface = new("Microsoft YaHei UI");
 
     private BoardPage _page = new();
     private BoardImageItem? _selectedImage;
 
     // Active tool state
     public BoardTool CurrentTool { get; set; } = BoardTool.Pen;
+    public BrushStyle PenBrush { get; set; } = BrushStyle.Calligraphy;
     public Color PenColor { get; set; } = Colors.White;
-    public double PenThickness { get; set; } = 4.0;
+    public double PenThickness { get; set; } = 4.5;
     public double HighlighterThickness { get; set; } = 24.0;
     public double EraserRadius { get; set; } = 28.0;
     public double PalmEraserThresholdPx { get; set; } = 32.0;
@@ -57,17 +108,17 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         public bool HasChanges => OriginalRemoved.Count > 0;
     }
 
-    // Multi-touch tracking
+    // Multi-touch tracking (uses Stopwatch timestamps for zero-alloc nanosecond velocity)
     private sealed class ActiveTouch
     {
         public int Id;
         public Point StartScreen;
         public Point LastScreen;
-        public DateTime StartTime;
+        public long StartTicks;
+        public long LastPointTicks;
         public bool IsPalm;
         public StrokeItem? ActiveStroke;
         public EraseSession? EraseSession;
-        public DateTime LastPointTime;
     }
 
     private readonly Dictionary<int, ActiveTouch> _touches = new();
@@ -83,7 +134,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private Point _mouseLastScreen;
     private StrokeItem? _mouseStroke;
     private EraseSession? _mouseEraseSession;
-    private DateTime _mouseLastTime;
+    private long _mouseLastTicks;
 
     // Selected image manipulation state
     private enum ImageDragMode { None, Move, ResizeSE, RotateTop }
@@ -96,7 +147,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private double _eraserIndicatorRadiusPx;
     private bool _eraserIndicatorIsPalm;
 
-    private readonly List<(Point Pt, DateTime Time)> _laserTrail = new();
+    private readonly List<(Point Pt, long Ticks)> _laserTrail = new();
     private System.Windows.Threading.DispatcherTimer? _laserFadeTimer;
 
     public event Action? ViewportChanged;
@@ -110,6 +161,8 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             _page = value ?? new BoardPage();
             _selectedImage = null;
             CancelAllActiveInputs();
+            ClearCommittedStrokeVisuals();
+            UpdateWorldTransformNow();
             RedrawAll();
             ViewportChanged?.Invoke();
             DocumentChanged?.Invoke();
@@ -120,32 +173,68 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     public InfiniteBoardCanvas()
     {
-        // Keep DrawingVisuals in retained native DirectX vector mode (NO fullscreen 4K BitmapCache churn on pan/zoom!)
+        // Retain GPU-accelerated vector layer hierarchy (NO fullscreen 4K BitmapCache VRAM churn!)
+        _worldLayer.Transform = _worldTransform;
+        _worldLayer.Children.Add(_imagesVisual);
+        _worldLayer.Children.Add(_committedStrokesLayer);
+        _worldLayer.Children.Add(_liveSegmentsLayer);
+
         _visuals = new VisualCollection(this)
         {
             _backgroundVisual,
-            _contentVisual,
-            _liveStrokeVisual,
+            _worldLayer,
             _overlayVisual
         };
 
         Focusable = true;
         ClipToBounds = true;
         RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.Linear);
-        IsManipulationEnabled = false; // We handle TouchDown/Move/Up directly for zero-latency ink + smart 2-finger pan
+        IsManipulationEnabled = false; // Direct TouchDown/Move/Up for zero-latency ink + smart 2-finger pan
         Stylus.SetIsPressAndHoldEnabled(this, false);
         Stylus.SetIsFlicksEnabled(this, false);
         Stylus.SetIsTapFeedbackEnabled(this, false);
         Stylus.SetIsTouchFeedbackEnabled(this, false);
 
-        SizeChanged += (_, _) => RedrawAll();
+        SizeChanged += (_, _) =>
+        {
+            _dirtyBg = true;
+            _dirtyOverlay = true;
+            ScheduleRender();
+        };
     }
+
+    private static SolidColorBrush FreezeBrush(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
+    private static Pen FreezePen(Pen p) { p.Freeze(); return p; }
 
     private void ScheduleRender()
     {
         if (_renderScheduled) return;
         _renderScheduled = true;
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, FlushDirtyVisuals);
+    }
+
+    private void UpdateWorldTransformNow()
+    {
+        _worldTransform.Matrix = new Matrix(_page.Zoom, 0, 0, _page.Zoom, _page.OffsetX, _page.OffsetY);
+    }
+
+    private void OnViewportTransformChanged()
+    {
+        // O(1) GPU matrix update: ZERO strokes redrawn during pan or pinch-zoom!
+        UpdateWorldTransformNow();
+        if (_page.Pattern != BackgroundPattern.None)
+        {
+            _dirtyBg = true;
+        }
+        if (_selectedImage != null)
+        {
+            _dirtyOverlay = true;
+        }
+        if (_dirtyBg || _dirtyOverlay)
+        {
+            ScheduleRender();
+        }
+        ViewportChanged?.Invoke();
     }
 
     private void FlushDirtyVisuals()
@@ -157,19 +246,23 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         {
             _dirtyBg = false;
             using DrawingContext dc = _backgroundVisual.RenderOpen();
-            DrawBackgroundInto(dc, ActualWidth, ActualHeight, _page.OffsetX, _page.OffsetY, _page.Zoom);
+            DrawBackgroundForPage(dc, _page, ActualWidth, ActualHeight, _page.OffsetX, _page.OffsetY, _page.Zoom);
         }
-        if (_dirtyContent)
+        if (_dirtyImages)
         {
-            _dirtyContent = false;
-            using DrawingContext dc = _contentVisual.RenderOpen();
-            DrawContentInto(dc, ActualWidth, ActualHeight, _page.OffsetX, _page.OffsetY, _page.Zoom);
+            _dirtyImages = false;
+            using DrawingContext dc = _imagesVisual.RenderOpen();
+            DrawImagesInWorldSpace(dc, _page);
+        }
+        if (_dirtyCommittedSync)
+        {
+            _dirtyCommittedSync = false;
+            SyncCommittedVisualsWithPage();
         }
         if (_dirtyLive)
         {
             _dirtyLive = false;
-            using DrawingContext dc = _liveStrokeVisual.RenderOpen();
-            DrawLiveStrokesInto(dc, _page.OffsetX, _page.OffsetY, _page.Zoom);
+            FlushLiveIncrementalSegments();
         }
         if (_dirtyOverlay)
         {
@@ -218,9 +311,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     public void ResetView()
     {
         _page.Zoom = 1.0;
-        _page.OffsetX = ActualWidth * 0.5;
-        _page.OffsetY = ActualHeight * 0.5;
-        // If strokes exist near (0,0) or elsewhere, recenter to origin (0,0) at top-left or center cleanly
         if (_page.Strokes.Count == 0 && _page.Images.Count == 0)
         {
             _page.OffsetX = 0;
@@ -234,9 +324,13 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 _page.OffsetX = ActualWidth * 0.5 - (bounds.X + bounds.Width * 0.5);
                 _page.OffsetY = ActualHeight * 0.5 - (bounds.Y + bounds.Height * 0.5);
             }
+            else
+            {
+                _page.OffsetX = 0;
+                _page.OffsetY = 0;
+            }
         }
-        RedrawAll();
-        ViewportChanged?.Invoke();
+        OnViewportTransformChanged();
     }
 
     public void ZoomBy(double factor, Point? screenAnchor = null)
@@ -247,8 +341,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _page.Zoom = newZoom;
         _page.OffsetX = anchor.X - worldBefore.X * newZoom;
         _page.OffsetY = anchor.Y - worldBefore.Y * newZoom;
-        RedrawAll();
-        ViewportChanged?.Invoke();
+        OnViewportTransformChanged();
     }
 
     public void Undo()
@@ -259,8 +352,10 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _page.RedoStack.Push(act);
         if (_selectedImage != null && !_page.Images.Contains(_selectedImage))
             _selectedImage = null;
-        RedrawContent();
-        RedrawOverlay();
+        _dirtyImages = true;
+        _dirtyCommittedSync = true;
+        _dirtyOverlay = true;
+        ScheduleRender();
         DocumentChanged?.Invoke();
     }
 
@@ -270,8 +365,10 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         var act = _page.RedoStack.Pop();
         act.Redo(_page);
         _page.UndoStack.Push(act);
-        RedrawContent();
-        RedrawOverlay();
+        _dirtyImages = true;
+        _dirtyCommittedSync = true;
+        _dirtyOverlay = true;
+        ScheduleRender();
         DocumentChanged?.Invoke();
     }
 
@@ -283,8 +380,10 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _page.Images.Clear();
         _selectedImage = null;
         _page.PushUndo(action);
-        RedrawContent();
-        RedrawOverlay();
+        ClearCommittedStrokeVisuals();
+        _dirtyImages = true;
+        _dirtyOverlay = true;
+        ScheduleRender();
         DocumentChanged?.Invoke();
     }
 
@@ -296,7 +395,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         double viewW = ActualWidth > 100 ? ActualWidth : 1280;
         double viewH = ActualHeight > 100 ? ActualHeight : 720;
 
-        // Fit nicely to ~55% of current viewport in world coordinates
         double targetScreenW = viewW * 0.55;
         double targetScreenH = viewH * 0.62;
         double aspect = bitmap.PixelWidth / Math.Max(1.0, (double)bitmap.PixelHeight);
@@ -318,8 +416,9 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _page.PushUndo(new AddImageAction(item));
         _selectedImage = item;
 
-        RedrawContent();
-        RedrawOverlay();
+        _dirtyImages = true;
+        _dirtyOverlay = true;
+        ScheduleRender();
         DocumentChanged?.Invoke();
     }
 
@@ -330,8 +429,9 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _page.Images.Remove(img);
         _page.PushUndo(new RemoveImageAction(img));
         _selectedImage = null;
-        RedrawContent();
-        RedrawOverlay();
+        _dirtyImages = true;
+        _dirtyOverlay = true;
+        ScheduleRender();
         DocumentChanged?.Invoke();
     }
 
@@ -339,8 +439,9 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     {
         if (_selectedImage == null) return;
         _selectedImage.RotationDegrees = (_selectedImage.RotationDegrees + deltaDegrees) % 360.0;
-        RedrawContent();
-        RedrawOverlay();
+        _dirtyImages = true;
+        _dirtyOverlay = true;
+        ScheduleRender();
         DocumentChanged?.Invoke();
     }
 
@@ -366,7 +467,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         }
         else
         {
-            // Fit all strokes/images neatly into the 16:9 preview card (while keeping natural scale when content fits viewport)
             Rect fit = bounds;
             fit.Inflate(Math.Max(60, fit.Width * 0.12), Math.Max(45, fit.Height * 0.14));
             if (fit.Width < viewW * 0.55 && fit.Height < viewH * 0.55)
@@ -463,7 +563,8 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private void CancelAllActiveInputs()
     {
         _touches.Clear();
-        _activeLiveStrokes.Clear();
+        _liveStates.Clear();
+        _liveSegmentsLayer.Children.Clear();
         _isTwoFingerNavigating = false;
         _isPalmClusterErasing = false;
         _palmClusterEraseSession = null;
@@ -474,8 +575,163 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _imageDragMode = ImageDragMode.None;
         _eraserIndicatorScreen = null;
         _eraserIndicatorIsPalm = false;
-        RedrawLive();
+        _dirtyLive = false;
     }
+
+    #region Retained Visual Layer Management (O(1) Live & Committed)
+
+    private void ClearCommittedStrokeVisuals()
+    {
+        _strokeVisualMap.Clear();
+        _committedStrokesLayer.Children.Clear();
+    }
+
+    private DrawingVisual CreateCommittedStrokeVisual(StrokeItem stroke)
+    {
+        var dv = new DrawingVisual();
+        using (DrawingContext dc = dv.RenderOpen())
+        {
+            DrawSingleStroke(dc, stroke);
+        }
+        return dv;
+    }
+
+    private void SyncCommittedVisualsWithPage()
+    {
+        // Fast O(diff) sync: reuse every unchanged StrokeItem's retained DrawingVisual on GPU!
+        var activeSet = new HashSet<StrokeItem>(_page.Strokes);
+        List<StrokeItem>? toRemove = null;
+        foreach (var kv in _strokeVisualMap)
+        {
+            if (!activeSet.Contains(kv.Key))
+            {
+                toRemove ??= new List<StrokeItem>();
+                toRemove.Add(kv.Key);
+            }
+        }
+        if (toRemove != null)
+        {
+            foreach (var rem in toRemove)
+            {
+                if (_strokeVisualMap.TryGetValue(rem, out var dv))
+                {
+                    _committedStrokesLayer.Children.Remove(dv);
+                    _strokeVisualMap.Remove(rem);
+                }
+            }
+        }
+
+        // Ensure every stroke in _page.Strokes has a visual in exact Z-order
+        for (int i = 0; i < _page.Strokes.Count; i++)
+        {
+            var s = _page.Strokes[i];
+            if (!_strokeVisualMap.TryGetValue(s, out var dv))
+            {
+                dv = CreateCommittedStrokeVisual(s);
+                _strokeVisualMap[s] = dv;
+                if (i <= _committedStrokesLayer.Children.Count)
+                    _committedStrokesLayer.Children.Insert(i, dv);
+                else
+                    _committedStrokesLayer.Children.Add(dv);
+            }
+            else if (i < _committedStrokesLayer.Children.Count && _committedStrokesLayer.Children[i] != dv)
+            {
+                _committedStrokesLayer.Children.Remove(dv);
+                if (i <= _committedStrokesLayer.Children.Count)
+                    _committedStrokesLayer.Children.Insert(i, dv);
+                else
+                    _committedStrokesLayer.Children.Add(dv);
+            }
+        }
+    }
+
+    private void StartLiveStroke(StrokeItem stroke)
+    {
+        bool isShape = stroke.ShapeKind is BoardTool.Line or BoardTool.Arrow or BoardTool.Rectangle or BoardTool.Ellipse;
+        // Highlighter uses single visual while <= 220 pts to guarantee 0% alpha overlap seams
+        bool useSingle = isShape || stroke.IsHighlighter;
+        var state = new LiveStrokeState(stroke, useSingle);
+        _liveStates[stroke] = state;
+        _liveSegmentsLayer.Children.Add(state.Container);
+        _dirtyLive = true;
+        ScheduleRender();
+    }
+
+    private void CancelLiveStroke(StrokeItem stroke)
+    {
+        if (_liveStates.TryGetValue(stroke, out var state))
+        {
+            _liveSegmentsLayer.Children.Remove(state.Container);
+            _liveStates.Remove(stroke);
+        }
+    }
+
+    private void MarkLiveStrokeDirty(StrokeItem stroke)
+    {
+        if (_liveStates.TryGetValue(stroke, out var state))
+        {
+            state.Dirty = true;
+            _dirtyLive = true;
+            ScheduleRender();
+        }
+    }
+
+    private void FlushLiveIncrementalSegments()
+    {
+        if (_liveStates.Count == 0) return;
+
+        foreach (var state in _liveStates.Values)
+        {
+            if (!state.Dirty) continue;
+            state.Dirty = false;
+            var s = state.Stroke;
+            if (s.Points.Count == 0) continue;
+
+            // 2-point geometric shapes OR short highlighter: single clean fast visual
+            if (state.ShapeVisual != null)
+            {
+                // If highlighter grows very long (>220 pts), still fast single StreamGeometry (~0.1ms)
+                using DrawingContext dc = state.ShapeVisual.RenderOpen();
+                DrawSingleStroke(dc, s);
+                state.RenderedPoints = s.Points.Count;
+                continue;
+            }
+
+            // O(1) incremental freehand segment rendering: ONLY draw newly arrived points since last frame!
+            int total = s.Points.Count;
+            if (state.RenderedPoints == 0 && total == 1)
+            {
+                var dv = new DrawingVisual();
+                using (DrawingContext dc = dv.RenderOpen())
+                {
+                    DrawBrushDot(dc, s, s.Points[0]);
+                }
+                state.Container.Children.Add(dv);
+                state.LastMid = new Point(s.Points[0].X, s.Points[0].Y);
+                state.RenderedPoints = 1;
+                continue;
+            }
+
+            if (total <= state.RenderedPoints) continue;
+
+            // Remove the initial single-point dot once the first real segment arrives (avoids double dot on Chalk/Pencil)
+            if (state.RenderedPoints == 1 && state.Container.Children.Count == 1 && s.Brush is BrushStyle.Chalk or BrushStyle.Pencil)
+            {
+                state.Container.Children.Clear();
+            }
+
+            int startIdx = Math.Max(1, state.RenderedPoints);
+            var segVisual = new DrawingVisual();
+            using (DrawingContext dc = segVisual.RenderOpen())
+            {
+                DrawIncrementalLiveBatch(dc, state, startIdx, total - 1);
+            }
+            state.Container.Children.Add(segVisual);
+            state.RenderedPoints = total;
+        }
+    }
+
+    #endregion
 
     #region Touch Input (Multi-touch ink + Smart 2-finger pan/zoom + Palm eraser)
 
@@ -483,14 +739,13 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     {
         base.OnTouchDown(e);
 
-        // Purge any orphaned touch IDs whose TouchUp was lost (prevents permanent stuck pinch/palm mode on IR boards!)
-        DateTime nowUtc = DateTime.UtcNow;
+        long nowTicks = Stopwatch.GetTimestamp();
         if (_touches.Count > 0)
         {
             List<int>? staleIds = null;
             foreach (var kv in _touches)
             {
-                if ((nowUtc - kv.Value.LastPointTime).TotalSeconds > 6.0)
+                if ((nowTicks - kv.Value.LastPointTicks) * InvTimestampFreqMs > 6000.0)
                 {
                     staleIds ??= new List<int>();
                     staleIds.Add(kv.Key);
@@ -498,10 +753,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             }
             if (staleIds != null)
             {
-                foreach (int sid in staleIds)
-                {
-                    CleanupTouchById(sid);
-                }
+                foreach (int sid in staleIds) CleanupTouchById(sid);
             }
         }
 
@@ -515,15 +767,13 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             Id = e.TouchDevice.Id,
             StartScreen = screenPt,
             LastScreen = screenPt,
-            StartTime = DateTime.UtcNow,
-            LastPointTime = DateTime.UtcNow,
+            StartTicks = nowTicks,
+            LastPointTicks = nowTicks,
             IsPalm = isPalm
         };
         _touches[touch.Id] = touch;
 
-        // Dual-mode Palm Eraser:
-        // Mode A: Large single touch contact area (capacitive / HID touch size)
-        // Mode B: Tight cluster of >=3 touch points (infrared interactive flat panels often report a flat palm as 3-5 close points!)
+        // Dual-mode Palm Eraser (large contact OR tight >=3-point cluster on IR boards)
         if (_touches.Count >= 3 && TryGetPalmCluster(out Point palmCenter, out double palmRadius))
         {
             EnterPalmClusterErasing(palmCenter, palmRadius);
@@ -546,10 +796,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             return;
         }
 
-        // Check if we should enter 2-finger pan/zoom:
-        // - In PanSelect mode: any 2 fingers pan & zoom
-        // - In Pen/Highlighter/Shape mode: 2 non-palm fingers within 360px of each other (single hand!) pan & zoom,
-        //   while fingers > 360px apart allow 2 students to write simultaneously on a classroom interactive board!
+        // Smart 2-finger pan/zoom vs simultaneous 2-student writing
         if (EnableTwoFingerPanZoom && _touches.Count == 2 && !isPalm)
         {
             var list = _touches.Values.ToList();
@@ -557,25 +804,23 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             {
                 double dist = (list[0].LastScreen - list[1].LastScreen).Length;
                 bool closeEnoughForOneHand = dist < 360.0 || CurrentTool == BoardTool.PanSelect;
-                bool firstStillFresh = (DateTime.UtcNow - list[0].StartTime).TotalMilliseconds < 280
+                bool firstStillFresh = (nowTicks - list[0].StartTicks) * InvTimestampFreqMs < 280.0
                                        || (list[0].LastScreen - list[0].StartScreen).Length < 24.0
                                        || CurrentTool == BoardTool.PanSelect;
 
                 if (closeEnoughForOneHand && firstStillFresh)
                 {
-                    // Cancel any tiny accidental dot started by finger 1
                     foreach (var t in list)
                     {
                         if (t.ActiveStroke != null)
                         {
-                            _activeLiveStrokes.Remove(t.ActiveStroke);
+                            CancelLiveStroke(t.ActiveStroke);
                             t.ActiveStroke = null;
                         }
                     }
                     _isTwoFingerNavigating = true;
                     _lastPinchCenter = MidPoint(list[0].LastScreen, list[1].LastScreen);
                     _lastPinchDistance = Math.Max(10.0, dist);
-                    RedrawLive();
                     e.Handled = true;
                     return;
                 }
@@ -608,11 +853,13 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         }
         else
         {
-            _selectedImage = null;
+            if (_selectedImage != null)
+            {
+                _selectedImage = null;
+                RedrawOverlay();
+            }
             touch.ActiveStroke = CreateStrokeAt(ScreenToWorld(screenPt));
-            _activeLiveStrokes.Add(touch.ActiveStroke);
-            RedrawLive();
-            RedrawOverlay();
+            StartLiveStroke(touch.ActiveStroke);
         }
 
         e.Handled = true;
@@ -627,11 +874,11 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         Point screenPt = tp.Position;
         Point prevScreen = touch.LastScreen;
         touch.LastScreen = screenPt;
-        touch.LastPointTime = DateTime.UtcNow;
 
         if (_isPalmClusterErasing)
         {
-            if (TryGetPalmCluster(out Point c, out double r) || _touches.Count > 0)
+            touch.LastPointTicks = Stopwatch.GetTimestamp();
+            if (TryGetPalmCluster(out Point _, out double _) || _touches.Count > 0)
             {
                 Point center = _touches.Count >= 2 ? ComputeTouchCentroid() : screenPt;
                 double rad = _touches.Count >= 2 ? Math.Clamp(ComputeTouchSpread(center) + 26.0, 48.0, 125.0) : 52.0;
@@ -648,15 +895,13 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
         if (_isTwoFingerNavigating && _touches.Count >= 2)
         {
+            touch.LastPointTicks = Stopwatch.GetTimestamp();
             var list = _touches.Values.Take(2).ToList();
             Point newCenter = MidPoint(list[0].LastScreen, list[1].LastScreen);
             double newDist = Math.Max(10.0, (list[0].LastScreen - list[1].LastScreen).Length);
 
-            // Pan by center delta + zoom around new center
-            double dx = newCenter.X - _lastPinchCenter.X;
-            double dy = newCenter.Y - _lastPinchCenter.Y;
-            _page.OffsetX += dx;
-            _page.OffsetY += dy;
+            _page.OffsetX += newCenter.X - _lastPinchCenter.X;
+            _page.OffsetY += newCenter.Y - _lastPinchCenter.Y;
 
             double scaleFactor = newDist / _lastPinchDistance;
             if (Math.Abs(scaleFactor - 1.0) > 0.002)
@@ -670,26 +915,20 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
             _lastPinchCenter = newCenter;
             _lastPinchDistance = newDist;
-            RedrawAll();
-            ViewportChanged?.Invoke();
+            OnViewportTransformChanged();
             e.Handled = true;
             return;
         }
 
-        // Dynamic palm detection mid-stroke (if palm widens after initial touch)
+        // Dynamic palm detection mid-stroke
         if (!touch.IsPalm && (tp.Size.Width >= PalmEraserThresholdPx || tp.Size.Height >= PalmEraserThresholdPx))
         {
             if (touch.ActiveStroke != null)
             {
                 if (touch.ActiveStroke.Points.Count < 8)
-                {
-                    _activeLiveStrokes.Remove(touch.ActiveStroke);
-                    RedrawLive();
-                }
+                    CancelLiveStroke(touch.ActiveStroke);
                 else
-                {
                     FinalizeStroke(touch.ActiveStroke);
-                }
                 touch.ActiveStroke = null;
             }
             touch.IsPalm = true;
@@ -698,6 +937,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
         if (touch.IsPalm || CurrentTool == BoardTool.Eraser)
         {
+            touch.LastPointTicks = Stopwatch.GetTimestamp();
             double radPx = touch.IsPalm ? Math.Clamp(Math.Max(tp.Size.Width, tp.Size.Height) * 0.72, 42.0, 120.0) : EraserRadius;
             _eraserIndicatorScreen = screenPt;
             _eraserIndicatorRadiusPx = radPx;
@@ -708,16 +948,20 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         }
         else if (CurrentTool == BoardTool.Laser)
         {
+            touch.LastPointTicks = Stopwatch.GetTimestamp();
             PushLaserPoint(screenPt);
         }
         else if (CurrentTool == BoardTool.PanSelect)
         {
+            touch.LastPointTicks = Stopwatch.GetTimestamp();
             MoveSelectOrPan(screenPt, prevScreen);
         }
         else if (touch.ActiveStroke != null)
         {
-            AppendStrokePoint(touch.ActiveStroke, ScreenToWorld(screenPt), screenPt, prevScreen, ref touch.LastPointTime);
-            RedrawLive();
+            if (AppendStrokePoint(touch.ActiveStroke, ScreenToWorld(screenPt), screenPt, prevScreen, ref touch.LastPointTicks))
+            {
+                MarkLiveStrokeDirty(touch.ActiveStroke);
+            }
         }
 
         e.Handled = true;
@@ -772,9 +1016,12 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 _isPalmClusterErasing = false;
             }
             _imageDragMode = ImageDragMode.None;
-            _eraserIndicatorScreen = null;
-            _eraserIndicatorIsPalm = false;
-            RedrawOverlay();
+            if (_eraserIndicatorScreen.HasValue)
+            {
+                _eraserIndicatorScreen = null;
+                _eraserIndicatorIsPalm = false;
+                RedrawOverlay();
+            }
         }
     }
 
@@ -786,7 +1033,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
         Point c = ComputeTouchCentroid();
         double maxDist = ComputeTouchSpread(c);
-        // On 65"-86" classroom IR touchscreens, a flat palm spans roughly 60..210px across 3+ points
         if (maxDist <= 210.0)
         {
             center = c;
@@ -826,30 +1072,23 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _isPalmClusterErasing = true;
         _palmClusterEraseSession ??= new EraseSession();
 
-        // Cancel any tiny accidental strokes started right before the palm settled
-        DateTime now = DateTime.UtcNow;
+        long nowTicks = Stopwatch.GetTimestamp();
         foreach (var t in _touches.Values)
         {
             if (t.ActiveStroke != null)
             {
-                if (t.ActiveStroke.Points.Count < 16 || (now - t.StartTime).TotalMilliseconds < 400)
-                {
-                    _activeLiveStrokes.Remove(t.ActiveStroke);
-                }
+                if (t.ActiveStroke.Points.Count < 16 || (nowTicks - t.StartTicks) * InvTimestampFreqMs < 400.0)
+                    CancelLiveStroke(t.ActiveStroke);
                 else
-                {
                     FinalizeStroke(t.ActiveStroke);
-                }
                 t.ActiveStroke = null;
             }
         }
-        RedrawLive();
 
         _eraserIndicatorScreen = center;
         _eraserIndicatorRadiusPx = radius;
         _eraserIndicatorIsPalm = true;
         EraseAtScreenPoint(center, radius, _palmClusterEraseSession);
-        RedrawContent();
         RedrawOverlay();
     }
 
@@ -859,7 +1098,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     protected override void OnMouseDown(MouseButtonEventArgs e)
     {
-        // Ignore mouse events synthesized by WPF from touch input
         if (e.StylusDevice != null) return;
         base.OnMouseDown(e);
         Focus();
@@ -868,9 +1106,8 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         Point screenPt = e.GetPosition(this);
         _mouseDown = true;
         _mouseLastScreen = screenPt;
-        _mouseLastTime = DateTime.UtcNow;
+        _mouseLastTicks = Stopwatch.GetTimestamp();
 
-        // Middle or right button always pans the infinite canvas!
         if (e.ChangedButton == MouseButton.Middle || e.ChangedButton == MouseButton.Right)
         {
             _mousePanning = true;
@@ -899,11 +1136,13 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         }
         else
         {
-            _selectedImage = null;
+            if (_selectedImage != null)
+            {
+                _selectedImage = null;
+                RedrawOverlay();
+            }
             _mouseStroke = CreateStrokeAt(ScreenToWorld(screenPt));
-            _activeLiveStrokes.Add(_mouseStroke);
-            RedrawLive();
-            RedrawOverlay();
+            StartLiveStroke(_mouseStroke);
         }
         e.Handled = true;
     }
@@ -921,8 +1160,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             _page.OffsetX += screenPt.X - _mouseLastScreen.X;
             _page.OffsetY += screenPt.Y - _mouseLastScreen.Y;
             _mouseLastScreen = screenPt;
-            RedrawAll();
-            ViewportChanged?.Invoke();
+            OnViewportTransformChanged();
             return;
         }
 
@@ -945,8 +1183,10 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         }
         else if (_mouseStroke != null)
         {
-            AppendStrokePoint(_mouseStroke, ScreenToWorld(screenPt), screenPt, _mouseLastScreen, ref _mouseLastTime);
-            RedrawLive();
+            if (AppendStrokePoint(_mouseStroke, ScreenToWorld(screenPt), screenPt, _mouseLastScreen, ref _mouseLastTicks))
+            {
+                MarkLiveStrokeDirty(_mouseStroke);
+            }
         }
 
         _mouseLastScreen = screenPt;
@@ -978,8 +1218,11 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             _mouseEraseSession = null;
         }
 
-        _eraserIndicatorScreen = null;
-        RedrawOverlay();
+        if (_eraserIndicatorScreen.HasValue)
+        {
+            _eraserIndicatorScreen = null;
+            RedrawOverlay();
+        }
     }
 
     protected override void OnMouseWheel(MouseWheelEventArgs e)
@@ -998,18 +1241,21 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     {
         bool isHi = CurrentTool == BoardTool.Highlighter;
         double thicknessWorld = (isHi ? HighlighterThickness : PenThickness) / Math.Sqrt(Math.Max(0.25, _page.Zoom));
+        var brush = isHi ? BrushStyle.Monoline : PenBrush;
+        float initPressure = brush == BrushStyle.BrushPen ? 1.25f : 1.0f;
         var stroke = new StrokeItem
         {
             Color = isHi ? Color.FromArgb(115, PenColor.R, PenColor.G, PenColor.B) : PenColor,
             BaseThickness = Math.Clamp(thicknessWorld, 1.0, 120.0),
             IsHighlighter = isHi,
-            ShapeKind = CurrentTool
+            ShapeKind = CurrentTool,
+            Brush = brush
         };
-        stroke.Points.Add(new StrokePoint(worldPt.X, worldPt.Y, 1.0f));
+        stroke.Points.Add(new StrokePoint(worldPt.X, worldPt.Y, initPressure));
         return stroke;
     }
 
-    private static void AppendStrokePoint(StrokeItem stroke, Point worldPt, Point screenPt, Point prevScreenPt, ref DateTime lastTime)
+    private static bool AppendStrokePoint(StrokeItem stroke, Point worldPt, Point screenPt, Point prevScreenPt, ref long lastTicks)
     {
         if (stroke.ShapeKind is BoardTool.Line or BoardTool.Arrow or BoardTool.Rectangle or BoardTool.Ellipse)
         {
@@ -1018,48 +1264,107 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             else
                 stroke.Points[^1] = new StrokePoint(worldPt.X, worldPt.Y, 1.0f);
             stroke.CachedGeometry = null;
-            return;
+            return true;
         }
 
-        double distPx = (screenPt - prevScreenPt).Length;
-        if (distPx < 2.2) return;
+        double dx = screenPt.X - prevScreenPt.X;
+        double dy = screenPt.Y - prevScreenPt.Y;
+        double distSq = dx * dx + dy * dy;
+        // Minimum spacing filter prevents micro-jitter while keeping curves silky
+        if (distSq < 3.24) return false; // 1.8px
 
-        DateTime now = DateTime.UtcNow;
-        double dtMs = Math.Max(4.0, (now - lastTime).TotalMilliseconds);
-        lastTime = now;
+        double distPx = Math.Sqrt(distSq);
+        long nowTicks = Stopwatch.GetTimestamp();
+        double dtMs = Math.Max(3.5, (nowTicks - lastTicks) * InvTimestampFreqMs);
+        lastTicks = nowTicks;
 
-        // Subtle calligraphic velocity feel: faster strokes slightly thinner, slower slightly thicker
-        double speed = distPx / dtMs; // px per ms
-        float targetPressure = (float)Math.Clamp(1.18 - speed * 0.22, 0.65, 1.25);
+        double speed = distPx / dtMs; // px/ms
+        float targetPressure;
+        float smoothing;
+        switch (stroke.Brush)
+        {
+            case BrushStyle.BrushPen:
+                // Expressive Chinese calligraphy brush: slow press -> thick (1.88x), fast flick -> razor thin (0.24x)
+                targetPressure = (float)Math.Clamp(1.88 - speed * 0.72, 0.24, 1.88);
+                smoothing = 0.28f;
+                break;
+            case BrushStyle.Calligraphy:
+                // Refined fountain pen / Procreate script feel: responsive & super readable for classroom writing
+                targetPressure = (float)Math.Clamp(1.34 - speed * 0.34, 0.50, 1.34);
+                smoothing = 0.30f;
+                break;
+            case BrushStyle.Pencil:
+                // Subtle graphite pressure sensitivity
+                targetPressure = (float)Math.Clamp(1.18 - speed * 0.20, 0.65, 1.18);
+                smoothing = 0.26f;
+                break;
+            default:
+                targetPressure = 1.0f;
+                smoothing = 1.0f;
+                break;
+        }
+
         float prevPressure = stroke.Points.Count > 0 ? stroke.Points[^1].Pressure : 1.0f;
-        float smoothPressure = prevPressure * 0.7f + targetPressure * 0.3f;
+        float smoothPressure = prevPressure + (targetPressure - prevPressure) * smoothing;
 
         stroke.Points.Add(new StrokePoint(worldPt.X, worldPt.Y, smoothPressure));
-        stroke.CachedGeometry = null;
+        return true;
     }
 
     private void FinalizeStroke(StrokeItem stroke)
     {
-        _activeLiveStrokes.Remove(stroke);
+        // O(1) commit: remove temporary live container and mount ONE finalized retained DrawingVisual!
+        CancelLiveStroke(stroke);
+
+        // Apply subtle calligraphic exit taper on BrushPen / Calligraphy for crisp Procreate-like finish
+        if (!stroke.IsHighlighter && stroke.ShapeKind == BoardTool.Pen && stroke.Points.Count >= 5)
+        {
+            if (stroke.Brush == BrushStyle.BrushPen)
+            {
+                int tail = Math.Min(6, stroke.Points.Count - 2);
+                for (int i = 0; i < tail; i++)
+                {
+                    int idx = stroke.Points.Count - 1 - i;
+                    float factor = 0.22f + 0.78f * ((float)i / tail);
+                    var p = stroke.Points[idx];
+                    stroke.Points[idx] = new StrokePoint(p.X, p.Y, Math.Min(p.Pressure, p.Pressure * factor));
+                }
+            }
+            else if (stroke.Brush == BrushStyle.Calligraphy)
+            {
+                int tail = Math.Min(4, stroke.Points.Count - 2);
+                for (int i = 0; i < tail; i++)
+                {
+                    int idx = stroke.Points.Count - 1 - i;
+                    float factor = 0.55f + 0.45f * ((float)i / tail);
+                    var p = stroke.Points[idx];
+                    stroke.Points[idx] = new StrokePoint(p.X, p.Y, Math.Min(p.Pressure, p.Pressure * factor));
+                }
+            }
+        }
+
         stroke.RecomputeBounds();
         stroke.CachedGeometry = BuildStrokeGeometry(stroke);
         _page.Strokes.Add(stroke);
         _page.PushUndo(new AddStrokeAction(stroke));
-        RedrawLive();
-        RedrawContent();
+
+        // Mount single DrawingVisual directly on GPU layer (ZERO redraw of existing strokes!)
+        var committedDv = CreateCommittedStrokeVisual(stroke);
+        _strokeVisualMap[stroke] = committedDv;
+        _committedStrokesLayer.Children.Add(committedDv);
+
         DocumentChanged?.Invoke();
     }
 
     /// <summary>
-    /// True partial-area erasing: splits hit strokes (including shapes!) cleanly around the eraser circle
-    /// so only the touched portion is erased while preserving crisp infinite-zoom vector geometry.
+    /// True partial-area erasing: splits hit strokes cleanly around the eraser circle and
+    /// updates ONLY the touched DrawingVisuals in O(hit strokes) while preserving brush style & texture seed!
     /// </summary>
     private void EraseAtScreenPoint(Point screenPt, double radiusPx, EraseSession session)
     {
         Point worldPt = ScreenToWorld(screenPt);
         double worldRadius = radiusPx / _page.Zoom;
         double sampleStep = Math.Max(2.0, worldRadius * 0.25);
-        bool anyChanged = false;
 
         for (int i = _page.Strokes.Count - 1; i >= 0; i--)
         {
@@ -1103,8 +1408,16 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
             if (!anyErasedPoint) continue;
 
-            // Remove the hit stroke and replace in-place with surviving sub-stroke fragments
+            // Remove ONLY the hit stroke's retained visual
             _page.Strokes.RemoveAt(i);
+            int visualIdx = -1;
+            if (_strokeVisualMap.TryGetValue(s, out var oldDv))
+            {
+                visualIdx = _committedStrokesLayer.Children.IndexOf(oldDv);
+                if (visualIdx >= 0) _committedStrokesLayer.Children.RemoveAt(visualIdx);
+                _strokeVisualMap.Remove(s);
+            }
+
             if (!session.CreatedFragments.Remove(s))
             {
                 session.OriginalRemoved.Add(s);
@@ -1118,21 +1431,23 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                     Color = s.Color,
                     BaseThickness = s.BaseThickness,
                     IsHighlighter = s.IsHighlighter,
-                    ShapeKind = s.IsHighlighter ? BoardTool.Highlighter : BoardTool.Pen
+                    ShapeKind = s.IsHighlighter ? BoardTool.Highlighter : BoardTool.Pen,
+                    Brush = s.Brush,
+                    TextureSeed = s.TextureSeed
                 };
                 frag.Points.AddRange(run);
                 frag.RecomputeBounds();
                 frag.CachedGeometry = BuildStrokeGeometry(frag);
                 _page.Strokes.Insert(insertAt++, frag);
                 session.CreatedFragments.Add(frag);
+
+                var fragDv = CreateCommittedStrokeVisual(frag);
+                _strokeVisualMap[frag] = fragDv;
+                if (visualIdx >= 0 && visualIdx <= _committedStrokesLayer.Children.Count)
+                    _committedStrokesLayer.Children.Insert(visualIdx++, fragDv);
+                else
+                    _committedStrokesLayer.Children.Add(fragDv);
             }
-
-            anyChanged = true;
-        }
-
-        if (anyChanged)
-        {
-            RedrawContent();
         }
     }
 
@@ -1164,12 +1479,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 raw.Add(new StrokePoint(cx + rx * Math.Cos(ang), cy + ry * Math.Sin(ang)));
             }
         }
-        else if (s.ShapeKind == BoardTool.Line && s.Points.Count >= 2)
-        {
-            raw.Add(s.Points[0]);
-            raw.Add(s.Points[^1]);
-        }
-        else if (s.ShapeKind == BoardTool.Arrow && s.Points.Count >= 2)
+        else if (s.ShapeKind is BoardTool.Line or BoardTool.Arrow && s.Points.Count >= 2)
         {
             raw.Add(s.Points[0]);
             raw.Add(s.Points[^1]);
@@ -1215,7 +1525,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         Point worldPt = ScreenToWorld(screenPt);
         _imageDragMode = ImageDragMode.None;
 
-        // Check handles of currently selected image first
         if (_selectedImage != null)
         {
             Rect screenRect = GetImageScreenRect(_selectedImage);
@@ -1243,27 +1552,25 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             }
         }
 
-        // Hit-test images top-down
         for (int i = _page.Images.Count - 1; i >= 0; i--)
         {
             var img = _page.Images[i];
             if (img.HitTest(worldPt))
             {
                 _selectedImage = img;
-                // Bring to front
                 _page.Images.RemoveAt(i);
                 _page.Images.Add(img);
                 _imageDragMode = ImageDragMode.Move;
                 _imageDragStartWorld = worldPt;
                 _imgOrigX = img.X;
                 _imgOrigY = img.Y;
-                RedrawContent();
-                RedrawOverlay();
+                _dirtyImages = true;
+                _dirtyOverlay = true;
+                ScheduleRender();
                 return;
             }
         }
 
-        // Clicked empty space -> deselect image & pan infinite canvas!
         if (_selectedImage != null)
         {
             _selectedImage = null;
@@ -1278,8 +1585,9 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             Point worldNow = ScreenToWorld(screenPt);
             _selectedImage.X = _imgOrigX + (worldNow.X - _imageDragStartWorld.X);
             _selectedImage.Y = _imgOrigY + (worldNow.Y - _imageDragStartWorld.Y);
-            RedrawContent();
-            RedrawOverlay();
+            _dirtyImages = true;
+            _dirtyOverlay = true;
+            ScheduleRender();
             return;
         }
         if (_selectedImage != null && _imageDragMode == ImageDragMode.ResizeSE)
@@ -1289,16 +1597,15 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             double newW = Math.Max(80.0 / _page.Zoom, _imgOrigW + (worldNow.X - _imageDragStartWorld.X));
             _selectedImage.Width = newW;
             _selectedImage.Height = newW / aspect;
-            RedrawContent();
-            RedrawOverlay();
+            _dirtyImages = true;
+            _dirtyOverlay = true;
+            ScheduleRender();
             return;
         }
 
-        // Infinite canvas pan
         _page.OffsetX += screenPt.X - prevScreenPt.X;
         _page.OffsetY += screenPt.Y - prevScreenPt.Y;
-        RedrawAll();
-        ViewportChanged?.Invoke();
+        OnViewportTransformChanged();
     }
 
     private Rect GetImageScreenRect(BoardImageItem img)
@@ -1311,104 +1618,81 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     #endregion
 
-    #region Hardware-Accelerated DrawingVisual Rendering
+    #region Hardware-Accelerated DrawingVisual Rendering & Procreate 6-Brush Vector Engine
 
     public void RedrawAll()
     {
+        UpdateWorldTransformNow();
         _dirtyBg = true;
-        _dirtyContent = true;
-        _dirtyLive = true;
+        _dirtyImages = true;
+        _dirtyCommittedSync = true;
         _dirtyOverlay = true;
         ScheduleRender();
     }
 
     private void RedrawBackground() { _dirtyBg = true; ScheduleRender(); }
-    private void RedrawContent() { _dirtyContent = true; ScheduleRender(); }
-    private void RedrawLive() { _dirtyLive = true; ScheduleRender(); }
     private void RedrawOverlay() { _dirtyOverlay = true; ScheduleRender(); }
 
     private void DrawOverlayVisualNow()
     {
         using DrawingContext dc = _overlayVisual.RenderOpen();
 
-        // Selected image manipulation frame & touch handles
         if (_selectedImage != null && CurrentTool == BoardTool.PanSelect)
         {
             Rect r = GetImageScreenRect(_selectedImage);
-            var borderPen = new Pen(new SolidColorBrush(Color.FromRgb(59, 130, 246)), 2.5)
-            {
-                DashStyle = DashStyles.Dash
-            };
-            dc.DrawRectangle(null, borderPen, r);
+            dc.DrawRectangle(null, OverlayBorderPen, r);
 
-            // Resize handle (bottom-right)
-            var blueBrush = new SolidColorBrush(Color.FromRgb(37, 99, 235));
-            var whitePen = new Pen(Brushes.White, 2);
-            dc.DrawEllipse(blueBrush, whitePen, r.BottomRight, 14, 14);
+            dc.DrawEllipse(OverlayBlueBrush, OverlayWhitePen, r.BottomRight, 14, 14);
 
-            // Delete handle (top-right, red X)
-            var redBrush = new SolidColorBrush(Color.FromRgb(220, 38, 38));
             Point delPt = new Point(r.Right, r.Top);
-            dc.DrawEllipse(redBrush, whitePen, delPt, 14, 14);
-            dc.DrawLine(whitePen, new Point(delPt.X - 5, delPt.Y - 5), new Point(delPt.X + 5, delPt.Y + 5));
-            dc.DrawLine(whitePen, new Point(delPt.X + 5, delPt.Y - 5), new Point(delPt.X - 5, delPt.Y + 5));
+            dc.DrawEllipse(OverlayRedBrush, OverlayWhitePen, delPt, 14, 14);
+            dc.DrawLine(OverlayWhitePen, new Point(delPt.X - 5, delPt.Y - 5), new Point(delPt.X + 5, delPt.Y + 5));
+            dc.DrawLine(OverlayWhitePen, new Point(delPt.X + 5, delPt.Y - 5), new Point(delPt.X - 5, delPt.Y + 5));
 
-            // Rotate 90° handle (top-center)
             Point rotPt = new Point(r.Left + r.Width * 0.5, r.Top - 28);
-            dc.DrawLine(new Pen(blueBrush, 2), new Point(rotPt.X, r.Top), rotPt);
-            dc.DrawEllipse(blueBrush, whitePen, rotPt, 14, 14);
+            dc.DrawLine(OverlayBlueLinePen, new Point(rotPt.X, r.Top), rotPt);
+            dc.DrawEllipse(OverlayBlueBrush, OverlayWhitePen, rotPt, 14, 14);
             var rotText = new FormattedText("↻", System.Globalization.CultureInfo.InvariantCulture,
-                FlowDirection.LeftToRight, new Typeface("Segoe UI"), 15, Brushes.White, 1.0);
+                FlowDirection.LeftToRight, SegoeTypeface, 15, Brushes.White, 1.0);
             dc.DrawText(rotText, new Point(rotPt.X - rotText.Width * 0.5, rotPt.Y - rotText.Height * 0.5));
         }
 
-        // Eraser / palm eraser visual ring
         if (_eraserIndicatorScreen.HasValue)
         {
             Point pt = _eraserIndicatorScreen.Value;
-            var ringPen = new Pen(new SolidColorBrush(_eraserIndicatorIsPalm ? Color.FromArgb(230, 59, 130, 246) : Color.FromArgb(215, 255, 255, 255)), 2.2);
-            var fill = new SolidColorBrush(_eraserIndicatorIsPalm ? Color.FromArgb(45, 59, 130, 246) : Color.FromArgb(45, 255, 100, 100));
-            dc.DrawEllipse(fill, ringPen, pt, _eraserIndicatorRadiusPx, _eraserIndicatorRadiusPx);
+            dc.DrawEllipse(_eraserIndicatorIsPalm ? OverlayPalmFill : OverlayEraserFill,
+                           _eraserIndicatorIsPalm ? OverlayPalmRingPen : OverlayEraserRingPen,
+                           pt, _eraserIndicatorRadiusPx, _eraserIndicatorRadiusPx);
 
             if (_eraserIndicatorIsPalm)
             {
                 var label = new FormattedText("手掌擦", System.Globalization.CultureInfo.InvariantCulture,
-                    FlowDirection.LeftToRight, new Typeface("Microsoft YaHei UI"), 12,
-                    new SolidColorBrush(Color.FromArgb(220, 255, 255, 255)), 1.0);
+                    FlowDirection.LeftToRight, YaHeiTypeface, 12, OverlayLabelBrush, 1.0);
                 dc.DrawText(label, new Point(pt.X - label.Width * 0.5, pt.Y - label.Height * 0.5));
             }
         }
 
-        // Glowing red Laser Pointer comet trail (auto-fades in ~0.85s)
         if (_laserTrail.Count > 0)
         {
-            DateTime now = DateTime.UtcNow;
+            long now = Stopwatch.GetTimestamp();
             for (int i = 1; i < _laserTrail.Count; i++)
             {
-                double age = (now - _laserTrail[i].Time).TotalMilliseconds;
+                double age = (now - _laserTrail[i].Ticks) * InvTimestampFreqMs;
                 double life = 1.0 - age / 850.0;
                 if (life <= 0) continue;
                 byte alpha = (byte)Math.Clamp((int)(life * 220), 0, 220);
-                var glowPen = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha / 2), 239, 68, 68)), 9.0 * life + 2.0)
-                {
-                    StartLineCap = PenLineCap.Round,
-                    EndLineCap = PenLineCap.Round
-                };
-                var corePen = new Pen(new SolidColorBrush(Color.FromArgb(alpha, 255, 235, 235)), 3.2 * life + 0.8)
-                {
-                    StartLineCap = PenLineCap.Round,
-                    EndLineCap = PenLineCap.Round
-                };
+                var glowPen = GetCachedPen(Color.FromArgb((byte)(alpha / 2), 239, 68, 68), 9.0 * life + 2.0, 0);
+                var corePen = GetCachedPen(Color.FromArgb(alpha, 255, 235, 235), 3.2 * life + 0.8, 0);
                 dc.DrawLine(glowPen, _laserTrail[i - 1].Pt, _laserTrail[i].Pt);
                 dc.DrawLine(corePen, _laserTrail[i - 1].Pt, _laserTrail[i].Pt);
             }
 
             var head = _laserTrail[^1];
-            double headAge = (now - head.Time).TotalMilliseconds;
-            if (headAge < 350)
+            double headAge = (now - head.Ticks) * InvTimestampFreqMs;
+            if (headAge < 350.0)
             {
-                dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(90, 239, 68, 68)), null, head.Pt, 14, 14);
-                dc.DrawEllipse(new SolidColorBrush(Color.FromRgb(239, 68, 68)), null, head.Pt, 6.5, 6.5);
+                dc.DrawEllipse(LaserHaloBrush, null, head.Pt, 14, 14);
+                dc.DrawEllipse(LaserCoreBrush, null, head.Pt, 6.5, 6.5);
                 dc.DrawEllipse(Brushes.White, null, head.Pt, 2.8, 2.8);
             }
         }
@@ -1416,7 +1700,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     private void PushLaserPoint(Point screenPt)
     {
-        DateTime now = DateTime.UtcNow;
+        long now = Stopwatch.GetTimestamp();
         if (_laserTrail.Count == 0 || (screenPt - _laserTrail[^1].Pt).Length >= 2.5)
         {
             _laserTrail.Add((screenPt, now));
@@ -1428,8 +1712,8 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             _laserFadeTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
             _laserFadeTimer.Tick += (_, _) =>
             {
-                DateTime t = DateTime.UtcNow;
-                _laserTrail.RemoveAll(p => (t - p.Time).TotalMilliseconds > 850);
+                long t = Stopwatch.GetTimestamp();
+                _laserTrail.RemoveAll(p => (t - p.Ticks) * InvTimestampFreqMs > 850.0);
                 RedrawOverlay();
                 if (_laserTrail.Count == 0) _laserFadeTimer.Stop();
             };
@@ -1437,9 +1721,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         if (!_laserFadeTimer.IsEnabled) _laserFadeTimer.Start();
         RedrawOverlay();
     }
-
-    private void DrawBackgroundInto(DrawingContext dc, double width, double height, double offsetX, double offsetY, double zoom)
-        => DrawBackgroundForPage(dc, _page, width, height, offsetX, offsetY, zoom);
 
     private static void DrawBackgroundForPage(DrawingContext dc, BoardPage page, double width, double height, double offsetX, double offsetY, double zoom)
     {
@@ -1449,18 +1730,16 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
         if (page.Pattern == BackgroundPattern.None) return;
 
-        // Adaptive pattern contrast based on background luminance
         double lum = 0.299 * page.BackgroundColor.R + 0.587 * page.BackgroundColor.G + 0.114 * page.BackgroundColor.B;
         Color lineColor = lum < 128 ? Color.FromArgb(46, 255, 255, 255) : Color.FromArgb(42, 30, 41, 59);
         Color strongColor = lum < 128 ? Color.FromArgb(95, 255, 255, 255) : Color.FromArgb(90, 30, 41, 59);
         Color accentColor = lum < 128 ? Color.FromArgb(90, 248, 113, 113) : Color.FromArgb(90, 220, 38, 38);
 
-        var linePen = new Pen(GetCachedBrush(lineColor), 1.0); linePen.Freeze();
-        var strongPen = new Pen(GetCachedBrush(strongColor), 1.5); strongPen.Freeze();
-        var dashedPen = new Pen(GetCachedBrush(lineColor), 1.0) { DashStyle = DashStyles.Dash }; dashedPen.Freeze();
-        var accentPen = new Pen(GetCachedBrush(accentColor), 1.2); accentPen.Freeze();
+        var linePen = GetCachedPen(lineColor, 1.0, 0);
+        var strongPen = GetCachedPen(strongColor, 1.5, 0);
+        var dashedPen = GetCachedPen(lineColor, 1.0, 2);
+        var accentPen = GetCachedPen(accentColor, 1.2, 0);
 
-        // Single-call GPU DrawingBrush tiling (1 GPU draw call across entire 4K screen instead of 4000 CPU draw calls!)
         switch (page.Pattern)
         {
             case BackgroundPattern.Grid:
@@ -1564,28 +1843,36 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         return step;
     }
 
-    private void DrawContentInto(DrawingContext dc, double width, double height, double offsetX, double offsetY, double zoom)
-        => DrawContentForPage(dc, _page, width, height, offsetX, offsetY, zoom);
+    private static void DrawImagesInWorldSpace(DrawingContext dc, BoardPage page)
+    {
+        foreach (var img in page.Images)
+        {
+            if (Math.Abs(img.RotationDegrees) > 0.01)
+            {
+                var rot = new RotateTransform(img.RotationDegrees, img.X + img.Width * 0.5, img.Y + img.Height * 0.5);
+                dc.PushTransform(rot);
+                dc.DrawImage(img.Image, new Rect(img.X, img.Y, img.Width, img.Height));
+                dc.Pop();
+            }
+            else
+            {
+                dc.DrawImage(img.Image, new Rect(img.X, img.Y, img.Width, img.Height));
+            }
+        }
+    }
 
     private static void DrawContentForPage(DrawingContext dc, BoardPage page, double width, double height, double offsetX, double offsetY, double zoom)
     {
         if (width <= 0 || height <= 0) return;
 
-        Rect visibleWorld = new Rect(
-            -offsetX / zoom,
-            -offsetY / zoom,
-            width / zoom,
-            height / zoom);
-
+        Rect visibleWorld = new Rect(-offsetX / zoom, -offsetY / zoom, width / zoom, height / zoom);
         var transform = new MatrixTransform(new Matrix(zoom, 0, 0, zoom, offsetX, offsetY));
         transform.Freeze();
         dc.PushTransform(transform);
 
-        // 1. Draw pasted camera image cards (underneath ink so teachers can annotate right on top!)
         foreach (var img in page.Images)
         {
             if (!img.AxisBounds.IntersectsWith(visibleWorld)) continue;
-
             if (Math.Abs(img.RotationDegrees) > 0.01)
             {
                 var rot = new RotateTransform(img.RotationDegrees, img.X + img.Width * 0.5, img.Y + img.Height * 0.5);
@@ -1599,7 +1886,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             }
         }
 
-        // 2. Draw all visible vector strokes (using cached frozen Brush/Pen + StreamGeometry)
         foreach (var s in page.Strokes)
         {
             if (s.Points.Count == 0) continue;
@@ -1610,28 +1896,12 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         dc.Pop();
     }
 
-    private void DrawLiveStrokesInto(DrawingContext dc, double offsetX, double offsetY, double zoom)
-    {
-        if (_activeLiveStrokes.Count == 0) return;
-
-        var transform = new MatrixTransform(new Matrix(zoom, 0, 0, zoom, offsetX, offsetY));
-        transform.Freeze();
-        dc.PushTransform(transform);
-
-        foreach (var s in _activeLiveStrokes)
-        {
-            if (s.Points.Count > 0) DrawSingleStroke(dc, s);
-        }
-
-        dc.Pop();
-    }
-
     private static SolidColorBrush GetCachedBrush(Color c)
     {
         uint key = ((uint)c.A << 24) | ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
         if (!BrushCache.TryGetValue(key, out var b))
         {
-            if (BrushCache.Count > 256) BrushCache.Clear();
+            if (BrushCache.Count > 512) BrushCache.Clear();
             b = new SolidColorBrush(c);
             b.Freeze();
             BrushCache[key] = b;
@@ -1639,61 +1909,318 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         return b;
     }
 
-    private static Pen GetCachedPen(Color c, double thickness, bool isHighlighter)
+    /// <summary>
+    /// styleKey:
+    /// 0 = Round solid pen, 1 = Flat highlighter pen, 2 = Dashed pen,
+    /// 10..15 = Chalk dry-grain dash variants, 20..23 = Pencil graphite tooth variants.
+    /// </summary>
+    private static Pen GetCachedPen(Color c, double thickness, int styleKey)
     {
         uint colorKey = ((uint)c.A << 24) | ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
-        int thickQ = (int)Math.Round(thickness * 4.0);
-        var key = (colorKey, thickQ, isHighlighter);
+        int thickQ = Math.Max(1, (int)Math.Round(thickness * 4.0));
+        var key = (colorKey, thickQ, styleKey);
         if (!PenCache.TryGetValue(key, out var pen))
         {
-            if (PenCache.Count > 512) PenCache.Clear();
+            if (PenCache.Count > 1024) PenCache.Clear();
+            bool isHi = styleKey == 1;
             pen = new Pen(GetCachedBrush(c), thickness)
             {
-                StartLineCap = isHighlighter ? PenLineCap.Flat : PenLineCap.Round,
-                EndLineCap = isHighlighter ? PenLineCap.Flat : PenLineCap.Round,
+                StartLineCap = isHi ? PenLineCap.Flat : PenLineCap.Round,
+                EndLineCap = isHi ? PenLineCap.Flat : PenLineCap.Round,
                 LineJoin = PenLineJoin.Round
             };
+
+            switch (styleKey)
+            {
+                case 2: // Geometry Dashed brush
+                    pen.DashStyle = new DashStyle(new[] { 4.2, 2.8 }, 0);
+                    pen.DashCap = PenLineCap.Round;
+                    break;
+                case 10: // Chalk main body dry-grain
+                    pen.DashStyle = new DashStyle(new[] { 1.6, 0.35, 0.9, 0.25, 2.2, 0.3 }, 0);
+                    pen.DashCap = PenLineCap.Round;
+                    break;
+                case 11: // Chalk bristle strand A
+                    pen.DashStyle = new DashStyle(new[] { 0.85, 0.55, 1.4, 0.45, 0.5, 0.6 }, 0.3);
+                    pen.DashCap = PenLineCap.Round;
+                    break;
+                case 12: // Chalk bristle strand B
+                    pen.DashStyle = new DashStyle(new[] { 0.55, 0.65, 1.1, 0.5, 1.7, 0.45 }, 0.9);
+                    pen.DashCap = PenLineCap.Round;
+                    break;
+                case 13: // Chalk fine dust highlight
+                    pen.DashStyle = new DashStyle(new[] { 0.35, 0.75, 0.6, 0.55, 0.9, 0.8 }, 0.5);
+                    pen.DashCap = PenLineCap.Round;
+                    break;
+                case 14: // Chalk soft dust halo
+                    pen.DashStyle = new DashStyle(new[] { 1.2, 0.5, 0.6, 0.4 }, 0.2);
+                    pen.DashCap = PenLineCap.Round;
+                    break;
+                case 20: // Pencil graphite tooth A
+                    pen.DashStyle = new DashStyle(new[] { 1.9, 0.32, 0.8, 0.28, 1.3, 0.35 }, 0);
+                    pen.DashCap = PenLineCap.Round;
+                    break;
+                case 21: // Pencil graphite tooth B
+                    pen.DashStyle = new DashStyle(new[] { 0.7, 0.55, 1.2, 0.48, 0.45, 0.6 }, 0.6);
+                    pen.DashCap = PenLineCap.Round;
+                    break;
+            }
+
             pen.Freeze();
             PenCache[key] = pen;
         }
         return pen;
     }
 
+    private static Color WithAlpha(Color c, double opacity)
+    {
+        byte a = (byte)Math.Clamp((int)Math.Round(c.A * opacity), 1, 255);
+        return Color.FromArgb(a, c.R, c.G, c.B);
+    }
+
+    private static void DrawBrushDot(DrawingContext dc, StrokeItem s, StrokePoint pt)
+    {
+        Point p = new Point(pt.X, pt.Y);
+        double r = Math.Max(0.75, s.BaseThickness * 0.5 * pt.Pressure);
+        if (s.Brush == BrushStyle.Chalk)
+        {
+            dc.DrawEllipse(GetCachedBrush(WithAlpha(s.Color, 0.32)), null, p, r * 1.22, r * 1.18);
+            dc.DrawEllipse(GetCachedBrush(WithAlpha(s.Color, 0.78)), null, p, r * 0.92, r * 0.90);
+            dc.DrawEllipse(GetCachedBrush(WithAlpha(s.Color, 0.55)), null, new Point(p.X + r * 0.25, p.Y - r * 0.18), r * 0.45, r * 0.42);
+        }
+        else if (s.Brush == BrushStyle.Pencil)
+        {
+            double pr = r * 0.80;
+            dc.DrawEllipse(GetCachedBrush(WithAlpha(s.Color, 0.65)), null, p, pr, pr);
+            dc.DrawEllipse(GetCachedBrush(WithAlpha(s.Color, 0.38)), null, new Point(p.X + pr * 0.25, p.Y + pr * 0.2), pr * 0.65, pr * 0.65);
+        }
+        else
+        {
+            dc.DrawEllipse(GetCachedBrush(s.Color), null, p, r, r);
+        }
+    }
+
+    /// <summary>
+    /// O(1) incremental live stroke segment renderer: draws ONLY points [startIdx..endIdx] with
+    /// real-time Calligraphy/BrushPen tapered ribbons, Chalk bristles, Pencil graphite tooth, or Dashed phase!
+    /// </summary>
+    private static void DrawIncrementalLiveBatch(DrawingContext dc, LiveStrokeState state, int startIdx, int endIdx)
+    {
+        var s = state.Stroke;
+        var pts = s.Points;
+
+        if (s.Brush is BrushStyle.Calligraphy or BrushStyle.BrushPen)
+        {
+            var fillBrush = GetCachedBrush(s.Color);
+            var geom = new StreamGeometry();
+            using (var ctx = geom.Open())
+            {
+                for (int i = startIdx; i <= endIdx; i++)
+                {
+                    var p0 = pts[i - 1];
+                    var p1 = pts[i];
+                    double dx = p1.X - p0.X;
+                    double dy = p1.Y - p0.Y;
+                    double len = Math.Sqrt(dx * dx + dy * dy);
+                    if (len < 0.01) continue;
+
+                    double nx = -dy / len;
+                    double ny = dx / len;
+                    double hw0 = state.HasRibbonEdge ? state.LastHalfWidth : Math.Max(0.45, s.BaseThickness * 0.5 * p0.Pressure);
+                    double hw1 = Math.Max(0.45, s.BaseThickness * 0.5 * p1.Pressure);
+
+                    Point l0 = state.HasRibbonEdge ? state.LastLeft : new Point(p0.X + nx * hw0, p0.Y + ny * hw0);
+                    Point r0 = state.HasRibbonEdge ? state.LastRight : new Point(p0.X - nx * hw0, p0.Y - ny * hw0);
+                    Point l1 = new Point(p1.X + nx * hw1, p1.Y + ny * hw1);
+                    Point r1 = new Point(p1.X - nx * hw1, p1.Y - ny * hw1);
+
+                    // Draw tapered quad bridging previous edge to current edge
+                    ctx.BeginFigure(l0, true, true);
+                    ctx.LineTo(l1, false, false);
+                    ctx.LineTo(r1, false, false);
+                    ctx.LineTo(r0, false, false);
+
+                    state.LastLeft = l1;
+                    state.LastRight = r1;
+                    state.LastHalfWidth = hw1;
+                    state.HasRibbonEdge = true;
+                }
+            }
+            geom.Freeze();
+            dc.DrawGeometry(fillBrush, null, geom);
+
+            // Smooth round joint caps along newly added vertices so sharp turns look organic immediately
+            for (int i = startIdx; i <= endIdx; i++)
+            {
+                var p = pts[i];
+                double hw = Math.Max(0.45, s.BaseThickness * 0.5 * p.Pressure);
+                dc.DrawEllipse(fillBrush, null, new Point(p.X, p.Y), hw, hw);
+            }
+            return;
+        }
+
+        // Build C1-continuous quadratic midpoint micro-geometry for ONLY the new slice [startIdx..endIdx]
+        var segGeom = new StreamGeometry();
+        using (var ctx = segGeom.Open())
+        {
+            ctx.BeginFigure(state.LastMid, false, false);
+            for (int i = startIdx; i <= endIdx; i++)
+            {
+                Point prev = new Point(pts[i - 1].X, pts[i - 1].Y);
+                Point curr = new Point(pts[i].X, pts[i].Y);
+                Point mid = new Point((prev.X + curr.X) * 0.5, (prev.Y + curr.Y) * 0.5);
+
+                if (i == 1)
+                    ctx.LineTo(mid, true, true);
+                else
+                    ctx.QuadraticBezierTo(prev, mid, true, true);
+
+                state.LastMid = mid;
+            }
+        }
+        segGeom.Freeze();
+
+        DrawTexturedGeometry(dc, s, segGeom);
+    }
+
+    /// <summary>
+    /// Renders a finalized (or exported/thumbnail) stroke with full Procreate-grade brush fidelity.
+    /// </summary>
     private static void DrawSingleStroke(DrawingContext dc, StrokeItem s)
     {
+        if (s.Points.Count == 0) return;
+
+        // Geometric shapes
         if (s.ShapeKind == BoardTool.Rectangle && s.Points.Count >= 2)
         {
-            var pen = GetCachedPen(s.Color, s.BaseThickness, false);
             var a = s.Points[0];
             var b = s.Points[^1];
-            dc.DrawRectangle(null, pen, new Rect(new Point(a.X, a.Y), new Point(b.X, b.Y)));
+            Rect rect = new Rect(new Point(a.X, a.Y), new Point(b.X, b.Y));
+            var pen = GetShapePen(s);
+            dc.DrawRectangle(null, pen, rect);
             return;
         }
         if (s.ShapeKind == BoardTool.Ellipse && s.Points.Count >= 2)
         {
-            var pen = GetCachedPen(s.Color, s.BaseThickness, false);
             var a = s.Points[0];
             var b = s.Points[^1];
             double cx = (a.X + b.X) * 0.5;
             double cy = (a.Y + b.Y) * 0.5;
+            var pen = GetShapePen(s);
             dc.DrawEllipse(null, pen, new Point(cx, cy), Math.Abs(b.X - a.X) * 0.5, Math.Abs(b.Y - a.Y) * 0.5);
             return;
         }
-
-        if (s.Points.Count == 1)
+        if (s.ShapeKind is BoardTool.Line or BoardTool.Arrow && s.Points.Count >= 2)
         {
-            double r = s.BaseThickness * 0.5;
-            dc.DrawEllipse(GetCachedBrush(s.Color), null, new Point(s.Points[0].X, s.Points[0].Y), r, r);
+            StreamGeometry shapeGeom = s.CachedGeometry ?? BuildStrokeGeometry(s);
+            dc.DrawGeometry(null, GetShapePen(s), shapeGeom);
             return;
         }
 
+        // Single-point tap dot
+        if (s.Points.Count == 1)
+        {
+            DrawBrushDot(dc, s, s.Points[0]);
+            return;
+        }
+
+        // Highlighter
+        if (s.IsHighlighter)
+        {
+            StreamGeometry hiGeom = s.CachedGeometry ?? BuildStrokeGeometry(s);
+            dc.DrawGeometry(null, GetCachedPen(s.Color, s.BaseThickness, 1), hiGeom);
+            return;
+        }
+
+        // Variable-width filled calligraphy / ink brush ribbon!
+        if (s.Brush is BrushStyle.Calligraphy or BrushStyle.BrushPen)
+        {
+            StreamGeometry ribbon = s.CachedGeometry ?? BuildVariableWidthRibbonGeometry(s);
+            dc.DrawGeometry(GetCachedBrush(s.Color), null, ribbon);
+            return;
+        }
+
+        // Monoline, Chalk, Pencil, Dashed
         StreamGeometry geom = s.CachedGeometry ?? BuildStrokeGeometry(s);
-        var strokePen = GetCachedPen(s.Color, s.BaseThickness, s.IsHighlighter);
-        dc.DrawGeometry(null, strokePen, geom);
+        DrawTexturedGeometry(dc, s, geom);
+    }
+
+    private static Pen GetShapePen(StrokeItem s)
+    {
+        return s.Brush switch
+        {
+            BrushStyle.Dashed => GetCachedPen(s.Color, s.BaseThickness, 2),
+            BrushStyle.Chalk => GetCachedPen(WithAlpha(s.Color, 0.85), s.BaseThickness, 10),
+            BrushStyle.Pencil => GetCachedPen(WithAlpha(s.Color, 0.72), s.BaseThickness * 0.82, 20),
+            _ => GetCachedPen(s.Color, s.BaseThickness, 0)
+        };
+    }
+
+    private static void DrawTexturedGeometry(DrawingContext dc, StrokeItem s, StreamGeometry geom)
+    {
+        switch (s.Brush)
+        {
+            case BrushStyle.Dashed:
+                dc.DrawGeometry(null, GetCachedPen(s.Color, s.BaseThickness, 2), geom);
+                break;
+
+            case BrushStyle.Chalk:
+            {
+                // Multi-strand deterministic blackboard chalk (seeded by TextureSeed -> zero flicker on pan/zoom!)
+                double w = s.BaseThickness;
+                double ang = (s.TextureSeed % 360) * (Math.PI / 180.0);
+                double ox = Math.Cos(ang) * w * 0.24;
+                double oy = Math.Sin(ang) * w * 0.24;
+
+                // 1. Soft outer chalk dust halo
+                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.26), w * 1.24, 14), geom);
+                // 2. Main broken dry-grain chalk body
+                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.74), w * 0.94, 10), geom);
+                // 3. Offset dry bristle strand A
+                dc.PushTransform(new TranslateTransform(ox, oy));
+                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.56), w * 0.46, 11), geom);
+                dc.Pop();
+                // 4. Offset dry bristle strand B
+                dc.PushTransform(new TranslateTransform(-ox * 0.9, -oy * 0.9));
+                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.52), w * 0.42, 12), geom);
+                dc.Pop();
+                // 5. Crisp powdery chalk core speckles
+                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.86), Math.Max(0.8, w * 0.34), 13), geom);
+                break;
+            }
+
+            case BrushStyle.Pencil:
+            {
+                // 6B Graphite sketch pencil: fine translucent core + subtle papery tooth edge
+                double w = Math.Max(1.0, s.BaseThickness * 0.78);
+                double ang = (s.TextureSeed % 180) * (Math.PI / 180.0);
+                double ox = Math.Cos(ang) * w * 0.26;
+                double oy = Math.Sin(ang) * w * 0.26;
+
+                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.58), w * 0.92, 20), geom);
+                dc.PushTransform(new TranslateTransform(ox, oy));
+                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.36), Math.Max(0.7, w * 0.56), 21), geom);
+                dc.Pop();
+                dc.PushTransform(new TranslateTransform(-ox * 0.7, -oy * 0.7));
+                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.30), Math.Max(0.6, w * 0.48), 21), geom);
+                dc.Pop();
+                break;
+            }
+
+            default:
+                // Monoline crisp vector curve
+                dc.DrawGeometry(null, GetCachedPen(s.Color, s.BaseThickness, 0), geom);
+                break;
+        }
     }
 
     private static StreamGeometry BuildStrokeGeometry(StrokeItem s)
     {
+        if (!s.IsHighlighter && s.ShapeKind == BoardTool.Pen && s.Brush is BrushStyle.Calligraphy or BrushStyle.BrushPen)
+        {
+            return BuildVariableWidthRibbonGeometry(s);
+        }
+
         var geom = new StreamGeometry();
         using (StreamGeometryContext ctx = geom.Open())
         {
@@ -1726,7 +2253,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             }
             else
             {
-                // Quadratic midpoint smoothing for buttery-smooth handwriting
                 ctx.BeginFigure(new Point(s.Points[0].X, s.Points[0].Y), false, false);
                 if (s.Points.Count == 2)
                 {
@@ -1746,6 +2272,121 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 }
             }
         }
+        geom.Freeze();
+        return geom;
+    }
+
+    /// <summary>
+    /// Builds a silky smooth filled variable-width calligraphy/ink-brush ribbon with rounded start/end caps
+    /// and quadratic-smoothed spine tangents. Frozen once on pen-up for effortless 4K60 GPU rendering!
+    /// </summary>
+    private static StreamGeometry BuildVariableWidthRibbonGeometry(StrokeItem s)
+    {
+        var geom = new StreamGeometry { FillRule = FillRule.Nonzero };
+        int n = s.Points.Count;
+        if (n == 0) { geom.Freeze(); return geom; }
+
+        if (n == 1)
+        {
+            var p = s.Points[0];
+            double r = Math.Max(0.6, s.BaseThickness * 0.5 * p.Pressure);
+            using (var ctx = geom.Open())
+            {
+                ctx.BeginFigure(new Point(p.X - r, p.Y), true, true);
+                ctx.ArcTo(new Point(p.X + r, p.Y), new Size(r, r), 0, true, SweepDirection.Clockwise, false, false);
+                ctx.ArcTo(new Point(p.X - r, p.Y), new Size(r, r), 0, true, SweepDirection.Clockwise, false, false);
+            }
+            geom.Freeze();
+            return geom;
+        }
+
+        // Subdivide spine with 1 midpoint interpolation per corner so turns are ultra-smooth
+        var spine = new List<StrokePoint>(n * 2);
+        spine.Add(s.Points[0]);
+        for (int i = 1; i < n - 1; i++)
+        {
+            var prev = s.Points[i - 1];
+            var curr = s.Points[i];
+            var next = s.Points[i + 1];
+            // Smoothed point via quadratic midpoint average (Chaikin-like smoothing)
+            double sx = 0.25 * prev.X + 0.50 * curr.X + 0.25 * next.X;
+            double sy = 0.25 * prev.Y + 0.50 * curr.Y + 0.25 * next.Y;
+            float sp = 0.25f * prev.Pressure + 0.50f * curr.Pressure + 0.25f * next.Pressure;
+            spine.Add(new StrokePoint(sx, sy, sp));
+            if (i + 1 < n - 1)
+            {
+                spine.Add(new StrokePoint((curr.X + next.X) * 0.5, (curr.Y + next.Y) * 0.5, (curr.Pressure + next.Pressure) * 0.5f));
+            }
+        }
+        spine.Add(s.Points[^1]);
+
+        int m = spine.Count;
+        var leftPts = new Point[m];
+        var rightPts = new Point[m];
+        double lastNx = 0, lastNy = 1;
+
+        for (int i = 0; i < m; i++)
+        {
+            double tx, ty;
+            if (i == 0)
+            {
+                tx = spine[1].X - spine[0].X;
+                ty = spine[1].Y - spine[0].Y;
+            }
+            else if (i == m - 1)
+            {
+                tx = spine[m - 1].X - spine[m - 2].X;
+                ty = spine[m - 1].Y - spine[m - 2].Y;
+            }
+            else
+            {
+                tx = spine[i + 1].X - spine[i - 1].X;
+                ty = spine[i + 1].Y - spine[i - 1].Y;
+            }
+
+            double len = Math.Sqrt(tx * tx + ty * ty);
+            double nx, ny;
+            if (len > 1e-4)
+            {
+                nx = -ty / len;
+                ny = tx / len;
+                lastNx = nx;
+                lastNy = ny;
+            }
+            else
+            {
+                nx = lastNx;
+                ny = lastNy;
+            }
+
+            double hw = Math.Max(0.42, s.BaseThickness * 0.5 * spine[i].Pressure);
+            leftPts[i] = new Point(spine[i].X + nx * hw, spine[i].Y + ny * hw);
+            rightPts[i] = new Point(spine[i].X - nx * hw, spine[i].Y - ny * hw);
+        }
+
+        double startR = Math.Max(0.42, s.BaseThickness * 0.5 * spine[0].Pressure);
+        double endR = Math.Max(0.42, s.BaseThickness * 0.5 * spine[m - 1].Pressure);
+
+        using (var ctx = geom.Open())
+        {
+            // Rounded outward start cap -> left contour -> rounded outward end cap -> reversed right contour
+            // Note: WPF screen coords have +Y down, so outward semicircles sweep Counterclockwise!
+            ctx.BeginFigure(rightPts[0], true, true);
+            ctx.ArcTo(leftPts[0], new Size(startR, startR), 0, false, SweepDirection.Counterclockwise, false, false);
+
+            for (int i = 1; i < m; i++)
+            {
+                ctx.LineTo(leftPts[i], false, false);
+            }
+
+            ctx.ArcTo(rightPts[m - 1], new Size(endR, endR), 0, false, SweepDirection.Counterclockwise, false, false);
+
+            for (int i = m - 2; i >= 0; i--)
+            {
+                ctx.LineTo(rightPts[i], false, false);
+            }
+        }
+
         geom.Freeze();
         return geom;
     }

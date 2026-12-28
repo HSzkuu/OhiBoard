@@ -94,7 +94,12 @@ public partial class CameraStageControl : UserControl, IDisposable
         CamPenColorDot.Fill = new SolidColorBrush(CamInkCanvas.PenColor);
         RebuildCamQuickColors();
 
-        CamPenColorPicker.ColorSelected += c => ApplyCamPenColor(c, recordRecent: true);
+        CamPenColorPicker.ColorSelected += c =>
+        {
+            ApplyCamPenColor(c, recordRecent: true);
+            CamBrushPicker.Configure(CamInkCanvas.PenBrush, c);
+        };
+        CamBrushPicker.BrushSelected += style => CamInkCanvas.PenBrush = style;
         CamEraserPopover.RadiusChanged += r => CamInkCanvas.EraserRadius = r;
         CamEraserPopover.SlideClearConfirmed += () =>
         {
@@ -257,6 +262,8 @@ public partial class CameraStageControl : UserControl, IDisposable
         if (already && CamPenPopover.Visibility != Visibility.Visible)
         {
             CamPenColorPicker.Configure("展台画笔颜色（常用：红 / 蓝 / 白）", CamInkCanvas.PenColor, CamColorPresets, showPatterns: false);
+            CamBrushPicker.Visibility = Visibility.Visible;
+            CamBrushPicker.Configure(CamInkCanvas.PenBrush, CamInkCanvas.PenColor);
             CamThicknessSlider.Minimum = 1;
             CamThicknessSlider.Maximum = 28;
             CamThicknessSlider.Value = CamInkCanvas.PenThickness;
@@ -276,6 +283,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         if (already && CamPenPopover.Visibility != Visibility.Visible)
         {
             CamPenColorPicker.Configure("展台荧光笔颜色", CamInkCanvas.PenColor, CamColorPresets, showPatterns: false);
+            CamBrushPicker.Visibility = Visibility.Collapsed;
             CamThicknessSlider.Minimum = 10;
             CamThicknessSlider.Maximum = 50;
             CamThicknessSlider.Value = CamInkCanvas.HighlighterThickness;

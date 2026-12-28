@@ -150,13 +150,14 @@
         <!-- Anchored Popover Canvas (Every popover opens directly above the button that triggered it!) -->
         <Canvas x:Name="PopoverBackdrop" Visibility="Collapsed" Background="#01000000" MouseDown="PopoverBackdrop_MouseDown">
 
-            <!-- Pen & Thickness Popover -->
+            <!-- Pen Brush Style, Color & Thickness Popover -->
             <StackPanel x:Name="PenPopover" Visibility="Collapsed" Width="280">
                 <ctrl:ColorPickerPopup x:Name="PenColorPicker"/>
+                <ctrl:BrushPickerStrip x:Name="PenBrushPicker" Margin="0,6,0,0"/>
                 <Border Background="#FCFFFFFF" BorderBrush="#2E0F172A" BorderThickness="1.2" CornerRadius="12" Padding="11,8" Margin="0,6,0,0">
                     <DockPanel>
-                        <TextBlock x:Name="ThicknessLabel" Text="笔触粗细: 4" Foreground="#334155" FontSize="11" FontWeight="SemiBold" Width="76" VerticalAlignment="Center"/>
-                        <Slider x:Name="ThicknessSlider" Minimum="1" Maximum="36" Value="4" ValueChanged="ThicknessSlider_ValueChanged" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="ThicknessLabel" Text="笔触粗细: 5" Foreground="#334155" FontSize="11" FontWeight="SemiBold" Width="76" VerticalAlignment="Center"/>
+                        <Slider x:Name="ThicknessSlider" Minimum="1" Maximum="36" Value="4.5" ValueChanged="ThicknessSlider_ValueChanged" VerticalAlignment="Center"/>
                     </DockPanel>
                 </Border>
             </StackPanel>
