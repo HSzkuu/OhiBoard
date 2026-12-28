@@ -17,7 +17,7 @@ namespace OhiBoardInstaller
     internal static class Program
     {
         public const string AppName = "OhiBoard";
-        public const string AppVersion = "1.4.3";
+        public const string AppVersion = "1.4.4";
         public const string ServiceName = "CustomOneKeyStart";
         public const string UninstallRegPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OhiBoard";
 
@@ -597,8 +597,14 @@ namespace OhiBoardInstaller
                 {
                     try
                     {
-                        // Launch OhiBoard via explorer so it starts cleanly in the interactive desktop
-                        Process.Start(new ProcessStartInfo { FileName = mainExe, WorkingDirectory = targetDir, UseShellExecute = true });
+                        // Launch via explorer.exe so OhiBoard starts de-elevated (Medium Integrity),
+                        // ensuring seamless bidirectional named-pipe IPC with ClassIsland!
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = "explorer.exe",
+                            Arguments = "\"" + mainExe + "\"",
+                            UseShellExecute = true
+                        });
                     }
                     catch { }
                 }

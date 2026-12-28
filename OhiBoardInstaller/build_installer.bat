@@ -28,10 +28,10 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [3/3] Compiling OhiBoard-Setup-1.4.3.exe...
+echo [3/3] Compiling OhiBoard-Setup-1.4.4.exe...
 if not exist "output" mkdir "output"
 
-"%CSC%" /nologo /target:winexe /optimize+ /platform:anycpu /utf8output /win32icon:"..\OhiBoard\Assets\OhiBoard.ico" /win32manifest:"app.manifest" /resource:"payload.zip",payload.zip /resource:"..\OhiBoard\Assets\OhiBoard.ico",OhiBoard.ico /resource:"..\OhiBoard\Assets\OhiBoard_256.png",OhiBoard_256.png /resource:"..\OhiBoard\Assets\Fonts\megamaru.ttf",megamaru.ttf /out:"output\OhiBoard-Setup-1.4.3.exe" /reference:System.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll InstallerProgram.cs
+"%CSC%" /nologo /target:winexe /optimize+ /platform:anycpu /utf8output /win32icon:"..\OhiBoard\Assets\OhiBoard.ico" /win32manifest:"app.manifest" /resource:"payload.zip",payload.zip /resource:"..\OhiBoard\Assets\OhiBoard.ico",OhiBoard.ico /resource:"..\OhiBoard\Assets\OhiBoard_256.png",OhiBoard_256.png /resource:"..\OhiBoard\Assets\Fonts\megamaru.ttf",megamaru.ttf /out:"output\OhiBoard-Setup-1.4.4.exe" /reference:System.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll InstallerProgram.cs
 
 if errorlevel 1 (
     echo [ERROR] Installer build failed!
@@ -40,5 +40,5 @@ if errorlevel 1 (
 
 del /q payload.zip >nul 2>&1
 del /q OhiBoardLauncher.exe >nul 2>&1
-echo [OK] Built output\OhiBoard-Setup-1.4.3.exe
+echo [OK] Built output\OhiBoard-Setup-1.4.4.exe
 endlocal

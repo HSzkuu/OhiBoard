@@ -1,8 +1,11 @@
 using System.Diagnostics;
+using System.IO;
+using System.Security.Principal;
 using ClassIsland.Shared.Enums;
 using ClassIsland.Shared.IPC;
 using ClassIsland.Shared.IPC.Abstractions.Services;
 using dotnetCampus.Ipc.CompilerServices.GeneratedProxies;
+using dotnetCampus.Ipc.Pipes;
 
 namespace OhiBoard.Services;
 
@@ -20,8 +23,9 @@ public sealed record ClassIslandSnapshot(
     TimeSpan NextEnd);
 
 /// <summary>
-/// Real-time non-blocking IPC bridge to ClassIsland (named pipe ClassIsland.IPC.v2.Server -> IPublicLessonsService).
-/// Auto-connects when ClassIsland is running, auto-reconnects if ClassIsland restarts, zero UI blocking.
+/// Real-time non-blocking IPC bridge to vanilla &amp; custom ClassIsland 2.x (and 1.x fallback).
+/// Uses direct IpcProvider (avoiding JsonIpcDirectRoutedProvider handshake deadlocks) with strict per-call timeouts,
+/// named-pipe auto-discovery, and zero UI thread blocking.
 /// </summary>
 public sealed class ClassIslandBridge : IDisposable
 {
@@ -65,22 +69,52 @@ public sealed class ClassIslandBridge : IDisposable
 
     public void Dispose() => Stop();
 
-    private static bool IsClassIslandProcessRunning()
+    private static bool IsRunningElevated()
     {
         try
         {
-            return Process.GetProcessesByName("ClassIsland").Length > 0 ||
-                   Process.GetProcessesByName("ClassIsland.Desktop").Length > 0;
+            using var id = WindowsIdentity.GetCurrent();
+            return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
         }
-        catch
+        catch { return false; }
+    }
+
+    private static string? FindAvailablePipeName()
+    {
+        try
         {
-            return false;
+            // Direct named-pipe probe works even if ClassIsland executable was renamed!
+            string[] pipes = Directory.GetFiles(@"\\.\pipe\", "ClassIsland.IPC.*");
+            foreach (string p in pipes)
+            {
+                if (p.EndsWith(IpcClient.PipeName, StringComparison.OrdinalIgnoreCase))
+                    return IpcClient.PipeName;
+            }
+            foreach (string p in pipes)
+            {
+                if (p.EndsWith("ClassIsland.IPC.Server", StringComparison.OrdinalIgnoreCase))
+                    return "ClassIsland.IPC.Server";
+            }
         }
+        catch { }
+
+        // Secondary fallback: process check
+        try
+        {
+            if (Process.GetProcessesByName("ClassIsland").Length > 0 ||
+                Process.GetProcessesByName("ClassIsland.Desktop").Length > 0)
+            {
+                return IpcClient.PipeName;
+            }
+        }
+        catch { }
+
+        return null;
     }
 
     private async Task WorkerLoopAsync(CancellationToken ct)
     {
-        IpcClient? client = null;
+        IpcProvider? provider = null;
         IPublicLessonsService? lessons = null;
         bool connected = false;
         int consecutiveFailures = 0;
@@ -95,7 +129,7 @@ public sealed class ClassIslandBridge : IDisposable
                     {
                         connected = false;
                         lessons = null;
-                        client = null;
+                        provider = null;
                         Publish(new ClassIslandSnapshot(false, "已关闭互联", TimeState.None, "", "", "", TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
                     }
                     await Task.Delay(1200, ct);
@@ -107,38 +141,55 @@ public sealed class ClassIslandBridge : IDisposable
                     _reconnectRequested = false;
                     connected = false;
                     lessons = null;
-                    client = null;
+                    provider = null;
                 }
 
-                if (!connected || client == null || lessons == null)
+                if (!connected || provider == null || lessons == null)
                 {
-                    if (!IsClassIslandProcessRunning())
+                    string? targetPipe = FindAvailablePipeName();
+                    if (string.IsNullOrEmpty(targetPipe))
                     {
                         Publish(new ClassIslandSnapshot(false, "等待 ClassIsland 启动...", TimeState.None, "", "", "", TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
-                        await Task.Delay(5000, ct);
+                        await Task.Delay(3500, ct);
                         continue;
                     }
 
                     Publish(new ClassIslandSnapshot(false, "正在连接 ClassIsland IPC...", TimeState.None, "", "", "", TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
 
-                    var newClient = new IpcClient();
-                    var connectTask = ConnectWithFallbackAsync(newClient, ct);
-                    var peer = await connectTask;
-                    if (peer == null)
+                    string localName = "OhiBoard.IPC." + Guid.NewGuid().ToString("N")[..8];
+                    var newProvider = new IpcProvider(localName);
+                    newProvider.StartServer();
+
+                    var connectTask = newProvider.GetAndConnectToPeerAsync(targetPipe);
+                    var done = await Task.WhenAny(connectTask, Task.Delay(3000, ct));
+                    if (done != connectTask)
                     {
-                        Publish(new ClassIslandSnapshot(false, "连接 ClassIsland 超时，稍后重试...", TimeState.None, "", "", "", TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
+                        string hint = IsRunningElevated()
+                            ? "连接超时（当前为管理员权限，请用普通权限重启 OhiBoard）"
+                            : "连接 ClassIsland 超时，稍后重试...";
+                        Publish(new ClassIslandSnapshot(false, hint, TimeState.None, "", "", "", TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
                         await Task.Delay(3000, ct);
                         continue;
                     }
 
-                    client = newClient;
-                    lessons = client.Provider.CreateIpcProxy<IPublicLessonsService>(peer);
+                    var peer = await connectTask;
+                    if (peer == null)
+                    {
+                        await Task.Delay(3000, ct);
+                        continue;
+                    }
+
+                    provider = newProvider;
+                    lessons = provider.CreateIpcProxy<IPublicLessonsService>(peer);
                     connected = true;
                     consecutiveFailures = 0;
                 }
 
-                // Poll live schedule state over local named pipe (<1ms)
-                var snap = ReadSnapshotFromProxy(lessons);
+                // Poll live schedule state over local named pipe with strict 2.5s timeout guard
+                var readTask = Task.Run(() => ReadSnapshotFromProxy(lessons), ct);
+                var readDone = await Task.WhenAny(readTask, Task.Delay(2500, ct));
+                ClassIslandSnapshot? snap = (readDone == readTask) ? await readTask : null;
+
                 if (snap != null)
                 {
                     consecutiveFailures = 0;
@@ -147,12 +198,15 @@ public sealed class ClassIslandBridge : IDisposable
                 else
                 {
                     consecutiveFailures++;
-                    if (consecutiveFailures >= 3)
+                    if (consecutiveFailures >= 2)
                     {
                         connected = false;
                         lessons = null;
-                        client = null;
-                        Publish(new ClassIslandSnapshot(false, "ClassIsland 连接已断开，自动重连中...", TimeState.None, "", "", "", TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
+                        provider = null;
+                        string hint = IsRunningElevated()
+                            ? "IPC 响应超时（OhiBoard 以管理员运行，请关闭后双击桌面图标重开）"
+                            : "ClassIsland 连接已断开，自动重连中...";
+                        Publish(new ClassIslandSnapshot(false, hint, TimeState.None, "", "", "", TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
                     }
                 }
 
@@ -162,52 +216,22 @@ public sealed class ClassIslandBridge : IDisposable
             {
                 break;
             }
-            catch
+            catch (Exception ex)
             {
+                LogIpcError(ex);
                 connected = false;
                 lessons = null;
-                client = null;
-                Publish(new ClassIslandSnapshot(false, "等待 ClassIsland 连接...", TimeState.None, "", "", "", TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
+                provider = null;
+                Publish(new ClassIslandSnapshot(false, $"等待 ClassIsland 连接 ({ex.GetType().Name})...", TimeState.None, "", "", "", TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
                 try { await Task.Delay(3000, ct); } catch { break; }
             }
         }
-    }
-
-    private static async Task<dotnetCampus.Ipc.Pipes.PeerProxy?> ConnectWithFallbackAsync(IpcClient client, CancellationToken ct)
-    {
-        // Primary: official ClassIsland 2.0 / 2.1 (and 1.7+) IPC pipe "ClassIsland.IPC.v2.Server"
-        try
-        {
-            var connectTask = client.Connect();
-            var done = await Task.WhenAny(connectTask, Task.Delay(2500, ct));
-            if (done == connectTask)
-            {
-                await connectTask;
-                if (client.PeerProxy != null) return client.PeerProxy;
-            }
-        }
-        catch { }
-
-        // Fallback: legacy ClassIsland 1.x pipe name "ClassIsland.IPC.Server"
-        try
-        {
-            var legacyTask = client.Provider.GetAndConnectToPeerAsync("ClassIsland.IPC.Server");
-            var done = await Task.WhenAny(legacyTask, Task.Delay(1500, ct));
-            if (done == legacyTask)
-            {
-                return await legacyTask;
-            }
-        }
-        catch { }
-
-        return null;
     }
 
     private static ClassIslandSnapshot? ReadSnapshotFromProxy(IPublicLessonsService svc)
     {
         try
         {
-            // Do NOT call Process.GetProcessesByName() every second (kernel snapshot causes periodic micro-hitches during writing!)
             bool loaded = svc.IsClassPlanLoaded;
             TimeState state = svc.CurrentState;
 
@@ -254,6 +278,16 @@ public sealed class ClassIslandBridge : IDisposable
                 left = state == TimeState.OnClass
                     ? svc.OnBreakingTimeLeftTime
                     : svc.OnClassLeftTime;
+
+                // Fallback countdown calculation from layout timestamps if ClassIsland timer left-time is zero
+                if (left <= TimeSpan.Zero)
+                {
+                    TimeSpan nowTod = DateTime.Now.TimeOfDay;
+                    if (state == TimeState.OnClass && curEnd > nowTod)
+                        left = curEnd - nowTod;
+                    else if (state is TimeState.Breaking or TimeState.PrepareOnClass && nextStart > nowTod)
+                        left = nextStart - nowTod;
+                }
             }
 
             return new ClassIslandSnapshot(
@@ -269,10 +303,21 @@ public sealed class ClassIslandBridge : IDisposable
                 nextStart,
                 nextEnd);
         }
-        catch
+        catch (Exception ex)
         {
+            LogIpcError(ex);
             return null;
         }
+    }
+
+    private static void LogIpcError(Exception ex)
+    {
+        try
+        {
+            string path = Path.Combine(Models.AppSettings.LogsDir, "classisland_ipc.log");
+            File.AppendAllText(path, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex}\n\n");
+        }
+        catch { }
     }
 
     private void Publish(ClassIslandSnapshot snap)
