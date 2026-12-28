@@ -94,6 +94,11 @@ public partial class CameraStageControl : UserControl, IDisposable
         CamPenColorDot.Fill = new SolidColorBrush(CamInkCanvas.PenColor);
         RebuildCamQuickColors();
 
+        // Auto-dismiss any open camera popover when touching/writing/erasing on stage WITHOUT swallowing the stroke!
+        VideoStageHost.PreviewMouseDown += (_, _) => { if (CamPopoverBackdrop.Visibility == Visibility.Visible) CloseCamPopovers(); };
+        VideoStageHost.PreviewTouchDown += (_, _) => { if (CamPopoverBackdrop.Visibility == Visibility.Visible) CloseCamPopovers(); };
+        VideoStageHost.PreviewStylusDown += (_, _) => { if (CamPopoverBackdrop.Visibility == Visibility.Visible) CloseCamPopovers(); };
+
         CamPenColorPicker.ColorSelected += c =>
         {
             ApplyCamPenColor(c, recordRecent: true);

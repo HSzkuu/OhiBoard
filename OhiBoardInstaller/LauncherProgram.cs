@@ -12,17 +12,26 @@ namespace OhiBoardLauncher
         private static void Main(string[] args)
         {
             string root = AppDomain.CurrentDomain.BaseDirectory;
-            string appDir = Path.Combine(root, "app");
-            string targetExe = Path.Combine(appDir, "OhiBoard.exe");
+            string runtimeDir = Path.Combine(root, "runtime");
+            string targetExe = Path.Combine(runtimeDir, "OhiBoard.exe");
 
             if (!File.Exists(targetExe))
             {
-                MessageBox.Show(
-                    "未找到主程序文件：\n" + targetExe + "\n\n请重新运行 OhiBoard 安装包进行修复。",
-                    "OhiBoard 启动失败",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
-                return;
+                // Legacy fallback if upgrading from older app\ layout
+                string legacyExe = Path.Combine(root, "app", "OhiBoard.exe");
+                if (File.Exists(legacyExe))
+                {
+                    targetExe = legacyExe;
+                }
+                else
+                {
+                    MessageBox.Show(
+                        "未找到主程序宿主文件：\n" + targetExe + "\n\n请重新运行 OhiBoard 安装包进行修复。",
+                        "OhiBoard 启动失败",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                    return;
+                }
             }
 
             StringBuilder sb = new StringBuilder();
@@ -42,13 +51,19 @@ namespace OhiBoardLauncher
 
             try
             {
-                Process.Start(new ProcessStartInfo
+                var psi = new ProcessStartInfo
                 {
                     FileName = targetExe,
                     Arguments = sb.ToString(),
-                    WorkingDirectory = appDir,
+                    WorkingDirectory = root,
                     UseShellExecute = false
-                });
+                };
+                if (Directory.Exists(runtimeDir))
+                {
+                    psi.EnvironmentVariables["DOTNET_ROOT"] = runtimeDir;
+                    psi.EnvironmentVariables["DOTNET_MULTILEVEL_LOOKUP"] = "0";
+                }
+                Process.Start(psi);
             }
             catch (Exception ex)
             {

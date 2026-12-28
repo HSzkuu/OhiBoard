@@ -80,8 +80,8 @@
             </DockPanel>
         </Border>
 
-        <!-- Anchored Popover Canvas (Pen/Highlighter Color+Thickness & Camera Settings pop right above their buttons!) -->
-        <Canvas x:Name="CamPopoverBackdrop" Visibility="Collapsed" Background="#01000000" MouseDown="CamPopoverBackdrop_MouseDown">
+        <!-- Anchored Popover Canvas (Background=null so annotating/erasing immediately dismisses menu AND draws in one stroke!) -->
+        <Canvas x:Name="CamPopoverBackdrop" Visibility="Collapsed" Background="{x:Null}">
 
             <!-- Pen / Highlighter Brush Style, Color & Thickness Popover -->
             <StackPanel x:Name="CamPenPopover" Visibility="Collapsed" Width="280">

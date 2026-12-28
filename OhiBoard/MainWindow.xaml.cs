@@ -93,6 +93,10 @@ public partial class MainWindow : Window
         {
             ZoomText.Text = $"{BoardCanvas.Page.Zoom * 100:0}%";
         };
+        // Auto-dismiss any open popover when touching/writing/erasing on canvas WITHOUT swallowing the stroke!
+        BoardCanvas.PreviewMouseDown += (_, _) => { if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers(); };
+        BoardCanvas.PreviewTouchDown += (_, _) => { if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers(); };
+        BoardCanvas.PreviewStylusDown += (_, _) => { if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers(); };
 
         // Wire color pickers & Procreate brush picker
         PenColorPicker.ColorSelected += c =>

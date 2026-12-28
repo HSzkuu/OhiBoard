@@ -28,7 +28,7 @@ jobs:
           build.bat
 
       - name: Publish OhiBoard (.NET 10 win-x64 ReadyToRun)
-        run: dotnet publish OhiBoard/OhiBoard.csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -o OhiBoard/dist-net10-win-x64
+        run: dotnet publish OhiBoard/OhiBoard.csproj -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -o OhiBoard/dist-net10-win-x64
 
       - name: Build OhiBoard.ClassIslandPlugin (.cipx)
         run: dotnet build OhiBoard.ClassIslandPlugin/OhiBoard.ClassIslandPlugin.csproj -c Release

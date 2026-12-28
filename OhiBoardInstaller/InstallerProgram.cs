@@ -17,7 +17,7 @@ namespace OhiBoardInstaller
     internal static class Program
     {
         public const string AppName = "OhiBoard";
-        public const string AppVersion = "1.4.1";
+        public const string AppVersion = "1.4.2";
         public const string ServiceName = "CustomOneKeyStart";
         public const string UninstallRegPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OhiBoard";
 
@@ -569,18 +569,16 @@ namespace OhiBoardInstaller
                 CreateShortcut(Path.Combine(smDir, "卸载 OhiBoard.lnk"), uninstallExe, "--uninstall", targetDir, "卸载 OhiBoard");
             }
 
-            // Optional: Configure & install CustomOneKeyStart service pointing directly to installed app\OhiBoard.exe
+            // Optional: Configure & install CustomOneKeyStart service pointing to root OhiBoard.exe (sets DOTNET_ROOT cleanly!)
             if (installSvc)
             {
                 UpdateProgress(93, "正在配置并安装展台抬臂自启服务...");
                 string svcDir = Path.Combine(targetDir, "service");
                 string svcExe = Path.Combine(svcDir, "CustomOneKeyStart.exe");
                 string svcIni = Path.Combine(svcDir, "config.ini");
-                string realAppExe = Path.Combine(targetDir, "app", "OhiBoard.exe");
-                if (!File.Exists(realAppExe)) realAppExe = mainExe;
                 if (File.Exists(svcExe))
                 {
-                    WriteServiceConfig(svcIni, realAppExe);
+                    WriteServiceConfig(svcIni, mainExe);
                     Program.RunHidden("sc.exe", "delete " + Program.ServiceName);
                     Thread.Sleep(500);
                     Program.RunHidden("sc.exe", string.Format("create {0} binPath= \"\\\"{1}\\\"\" start= auto obj= LocalSystem DisplayName= \"OhiBoard 展台抬臂自启服务\"", Program.ServiceName, svcExe));
@@ -612,7 +610,7 @@ namespace OhiBoardInstaller
         {
             try
             {
-                string[] legacyDirs = { "cs", "de", "es", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "tr", "zh-Hans", "zh-Hant", "app" };
+                string[] legacyDirs = { "cs", "de", "es", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "tr", "zh-Hans", "zh-Hant", "app", "core", "libs", "runtime" };
                 foreach (string d in legacyDirs)
                 {
                     string full = Path.Combine(targetDir, d);

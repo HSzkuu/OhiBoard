@@ -147,8 +147,8 @@
             </StackPanel>
         </Border>
 
-        <!-- Anchored Popover Canvas (Every popover opens directly above the button that triggered it!) -->
-        <Canvas x:Name="PopoverBackdrop" Visibility="Collapsed" Background="#01000000" MouseDown="PopoverBackdrop_MouseDown">
+        <!-- Anchored Popover Canvas (Background=null so writing/erasing on canvas immediately dismisses menu AND draws in one stroke!) -->
+        <Canvas x:Name="PopoverBackdrop" Visibility="Collapsed" Background="{x:Null}">
 
             <!-- Pen Brush Style, Color & Thickness Popover -->
             <StackPanel x:Name="PenPopover" Visibility="Collapsed" Width="280">

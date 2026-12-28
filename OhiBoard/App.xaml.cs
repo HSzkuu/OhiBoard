@@ -1,4 +1,6 @@
 using System.IO;
+using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
 using System.Windows;
 using System.Windows.Media;
 
@@ -6,6 +8,31 @@ namespace OhiBoard;
 
 public partial class App : Application
 {
+    [ModuleInitializer]
+    internal static void InitSubfolderProbing()
+    {
+        AssemblyLoadContext.Default.Resolving += (ctx, asmName) =>
+        {
+            if (string.IsNullOrEmpty(asmName.Name)) return null;
+            string baseDir = AppContext.BaseDirectory;
+            string file = asmName.Name + ".dll";
+            string[] candidates =
+            [
+                Path.Combine(baseDir, "..", "libs", file),
+                Path.Combine(baseDir, "libs", file),
+                Path.Combine(baseDir, "..", "core", file)
+            ];
+            foreach (string c in candidates)
+            {
+                if (File.Exists(c))
+                {
+                    return ctx.LoadFromAssemblyPath(Path.GetFullPath(c));
+                }
+            }
+            return null;
+        };
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>

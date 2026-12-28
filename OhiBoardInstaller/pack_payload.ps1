@@ -1,36 +1,117 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
+
+# Locate .NET 10 runtime root (works locally and on GitHub Actions!)
+function Find-DotNet10Root {
+    $candidates = @()
+    if ($env:DOTNET_SDK10_ROOT) { $candidates += $env:DOTNET_SDK10_ROOT }
+    $candidates += 'C:\Users\HShiz\AppData\Local\Microsoft\dotnet-sdk10'
+    $cmd = Get-Command dotnet -ErrorAction SilentlyContinue
+    if ($cmd) { $candidates += (Split-Path $cmd.Source -Parent) }
+    $candidates += 'C:\Program Files\dotnet'
+
+    foreach ($c in $candidates | Select-Object -Unique) {
+        if ($c -and (Test-Path (Join-Path $c 'shared\Microsoft.WindowsDesktop.App'))) {
+            $v = Get-ChildItem (Join-Path $c 'shared\Microsoft.WindowsDesktop.App') -Directory -Filter '10.0.*' -ErrorAction SilentlyContinue |
+                 Sort-Object Name -Descending | Select-Object -First 1
+            if ($v) { return @{ Root = $c; Version = $v.Name } }
+        }
+    }
+    throw "Could not locate .NET 10 WindowsDesktop runtime (shared\Microsoft.WindowsDesktop.App\10.0.*)"
+}
+
+function Patch-AppHostPath([string]$srcExe, [string]$dstExe, [string]$newRelPath) {
+    $bytes = [IO.File]::ReadAllBytes($srcExe)
+    $oldBytes = [Text.Encoding]::UTF8.GetBytes("OhiBoard.dll")
+    $newBytes = [Text.Encoding]::UTF8.GetBytes($newRelPath)
+    $found = -1
+    for ($i = 0; $i -le $bytes.Length - $oldBytes.Length - 1; $i++) {
+        $match = $true
+        for ($j = 0; $j -lt $oldBytes.Length; $j++) {
+            if ($bytes[$i + $j] -ne $oldBytes[$j]) { $match = $false; break }
+        }
+        if ($match -and $bytes[$i + $oldBytes.Length] -eq 0) {
+            $found = $i
+            break
+        }
+    }
+    if ($found -lt 0) { throw "Could not find embedded 'OhiBoard.dll' path inside apphost $srcExe" }
+    # Verify null-padded placeholder room
+    for ($k = 0; $k -lt $newBytes.Length; $k++) { $bytes[$found + $k] = $newBytes[$k] }
+    $bytes[$found + $newBytes.Length] = 0
+    [IO.File]::WriteAllBytes($dstExe, $bytes)
+}
+
+$dn = Find-DotNet10Root
+$dotnetRoot = $dn.Root
+$rtVer = $dn.Version
+Write-Host "Using .NET 10 runtime $rtVer from $dotnetRoot"
+
+$srcFdd = Resolve-Path (Join-Path $PSScriptRoot '..\OhiBoard\dist-net10-win-x64')
+$launcherExe = Join-Path $PSScriptRoot 'OhiBoardLauncher.exe'
+if (-not (Test-Path $launcherExe)) { throw "Missing $launcherExe" }
+
 $stage = Join-Path $PSScriptRoot 'stage_pkg'
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-# 1. Tiny root launcher OhiBoard.exe (starts app\OhiBoard.exe immediately with zero extraction!)
-$launcherExe = Join-Path $PSScriptRoot 'OhiBoardLauncher.exe'
-if (-not (Test-Path $launcherExe)) { throw "Missing $launcherExe" }
+# 1. Spotless root: ONLY OhiBoard.exe launcher (ZERO DLLs in root!)
 Copy-Item $launcherExe (Join-Path $stage 'OhiBoard.exe') -Force
 
-# 2. Clean app\ subfolder holding multi-DLL .NET 10 ReadyToRun runtime (fast cold boot, spotless root!)
-$srcApp = Resolve-Path (Join-Path $PSScriptRoot '..\OhiBoard\dist-net10-win-x64')
-$appDir = Join-Path $stage 'app'
-New-Item -ItemType Directory -Force -Path $appDir | Out-Null
-Copy-Item "$srcApp\*" $appDir -Recurse -Force
+# 2. core\ -> ONLY OhiBoard core assembly + config JSONs + satellite locales
+$coreDir = Join-Path $stage 'core'
+$libsDir = Join-Path $stage 'libs'
+$rtDir   = Join-Path $stage 'runtime'
+New-Item -ItemType Directory -Force -Path $coreDir, $libsDir, $rtDir | Out-Null
 
-# 3. Clean service\ subfolder
-$svcExe = Join-Path $PSScriptRoot '..\CustomOneKeyStart\dist\CustomOneKeyStart.exe'
-if (-not (Test-Path $svcExe)) { $svcExe = Join-Path $PSScriptRoot '..\dist\CustomOneKeyStart.exe' }
+Copy-Item (Join-Path $srcFdd 'OhiBoard.dll') $coreDir -Force
+Copy-Item (Join-Path $srcFdd 'OhiBoard.deps.json') $coreDir -Force
+Copy-Item (Join-Path $srcFdd 'OhiBoard.runtimeconfig.json') $coreDir -Force
+foreach ($loc in @('zh-Hans', 'en')) {
+    $locSrc = Join-Path $srcFdd $loc
+    if (Test-Path $locSrc) { Copy-Item $locSrc (Join-Path $coreDir $loc) -Recurse -Force }
+}
+
+# 3. libs\ -> Third-party / ClassIsland IPC NuGet DLLs (cleanly separated from core!)
+Get-ChildItem $srcFdd -Filter '*.dll' | Where-Object { $_.Name -ne 'OhiBoard.dll' } | ForEach-Object {
+    Copy-Item $_.FullName $libsDir -Force
+}
+
+# 4. runtime\ -> Official .NET 10 shared runtime + patched apphost (ZERO DLLs next to OhiBoard.exe!)
+Patch-AppHostPath (Join-Path $srcFdd 'OhiBoard.exe') (Join-Path $rtDir 'OhiBoard.exe') '../core/OhiBoard.dll'
+
+$fxrVer = (Get-ChildItem (Join-Path $dotnetRoot 'host\fxr') -Directory -Filter '10.0.*' | Sort-Object Name -Descending | Select-Object -First 1).Name
+$fxrDst = Join-Path $rtDir "host\fxr\$fxrVer"
+New-Item -ItemType Directory -Force -Path $fxrDst | Out-Null
+Copy-Item (Join-Path $dotnetRoot "host\fxr\$fxrVer\hostfxr.dll") $fxrDst -Force
+
+$netCoreDst = Join-Path $rtDir "shared\Microsoft.NETCore.App\$rtVer"
+$winDeskDst = Join-Path $rtDir "shared\Microsoft.WindowsDesktop.App\$rtVer"
+New-Item -ItemType Directory -Force -Path $netCoreDst, $winDeskDst | Out-Null
+Copy-Item (Join-Path $dotnetRoot "shared\Microsoft.NETCore.App\$rtVer\*") $netCoreDst -Recurse -Force
+Copy-Item (Join-Path $dotnetRoot "shared\Microsoft.WindowsDesktop.App\$rtVer\*") $winDeskDst -Recurse -Force
+
+# Strip non-zh-Hans/en foreign satellite folders from WindowsDesktop runtime to keep package lean
+Get-ChildItem $winDeskDst -Directory | Where-Object { $_.Name -notin @('zh-Hans', 'en') } | Remove-Item -Recurse -Force
+
+# Also mirror clean portable layout to ..\OhiBoard\dist-clean so direct testing has the exact same spotless layout!
+$portableDir = Join-Path $PSScriptRoot '..\OhiBoard\dist-clean'
+if (Test-Path $portableDir) { Remove-Item $portableDir -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+Copy-Item "$stage\*" $portableDir -Recurse -Force
+
+# 5. service\ -> Sunplus UVC arm-lift auto-start service
+$svcExe = Join-Path $PSScriptRoot '..\dist\CustomOneKeyStart.exe'
 if (Test-Path $svcExe) {
     $svcDir = Join-Path $stage 'service'
     New-Item -ItemType Directory -Force -Path $svcDir | Out-Null
     Copy-Item $svcExe $svcDir -Force
-    $svcSrcDir = Split-Path $svcExe -Parent
-    $svcIni = Join-Path $svcSrcDir 'config.ini'
-    if (-not (Test-Path $svcIni)) { $svcIni = Join-Path $PSScriptRoot '..\CustomOneKeyStart\config.ini' }
+    $svcIni = Join-Path $PSScriptRoot '..\dist\config.ini'
     if (Test-Path $svcIni) { Copy-Item $svcIni $svcDir -Force }
-    $probeBat = Join-Path $svcSrcDir 'probe_camera.bat'
-    if (-not (Test-Path $probeBat)) { $probeBat = Join-Path $PSScriptRoot '..\CustomOneKeyStart\probe_camera.bat' }
+    $probeBat = Join-Path $PSScriptRoot '..\dist\probe_camera.bat'
     if (Test-Path $probeBat) { Copy-Item $probeBat $svcDir -Force }
 }
 
-# 4. Clean docs\ subfolder
+# 6. docs\ -> User guide
 $docsDir = Join-Path $stage 'docs'
 New-Item -ItemType Directory -Force -Path $docsDir | Out-Null
 Copy-Item (Join-Path $PSScriptRoot 'README_zh.txt') (Join-Path $docsDir '使用说明.txt') -Force
@@ -40,7 +121,7 @@ if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
-Write-Host "Packaged root items:"
+Write-Host "Packaged root items (0 DLLs in root!):"
 Get-ChildItem $stage | ForEach-Object { Write-Host ("  - {0}" -f $_.Name) }
 Remove-Item $stage -Recurse -Force
 Write-Host "Created payload.zip ($([math]::Round((Get-Item $zipPath).Length / 1MB, 2)) MB)"

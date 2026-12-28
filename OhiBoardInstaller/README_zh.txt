@@ -1,10 +1,12 @@
-OhiBoard v1.4.1 — 教室一体机无限白板 & 高拍展台
+OhiBoard v1.4.2 — 教室一体机无限白板 & 高拍展台
 ==================================================
 
-【安装目录说明】
-  OhiBoard.exe      根目录快捷启动器（零解压秒开 app\OhiBoard.exe）
+【安装目录说明】（根目录与宿主目录零散落 DLL！）
+  OhiBoard.exe      根目录快捷启动器（零 DLL 混放，秒开主程序）
   Uninstall.exe     卸载程序
-  app\              主程序与 .NET 10 ReadyToRun 运行库 DLL（整齐收纳，启动更快）
+  core\             OhiBoard 核心程序集与配置（OhiBoard.dll 等）
+  libs\             第三方依赖库（ClassIsland 官方 IPC、JSON 等）
+  runtime\          独立 .NET 10 运行时（按 host\、shared\ 规范分层）
   service\          展台抬臂自启服务（CustomOneKeyStart.exe + config.ini）
   docs\             使用说明
 
