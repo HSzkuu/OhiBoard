@@ -1,0 +1,49 @@
+name: Build OhiBoard & ClassIsland Plugin
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Build CustomOneKeyStart Service
+        shell: cmd
+        run: |
+          cd CustomOneKeyStart
+          build.bat
+
+      - name: Publish OhiBoard (.NET 10 win-x64 ReadyToRun)
+        run: dotnet publish OhiBoard/OhiBoard.csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -o OhiBoard/dist-net10-win-x64
+
+      - name: Build OhiBoard.ClassIslandPlugin (.cipx)
+        run: dotnet build OhiBoard.ClassIslandPlugin/OhiBoard.ClassIslandPlugin.csproj -c Release
+
+      - name: Build Windows Installer
+        shell: cmd
+        run: |
+          cd OhiBoardInstaller
+          build_installer.bat
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OhiBoard-Release-Artifacts
+          path: |
+            OhiBoardInstaller/output/OhiBoard-Setup-*.exe
+            OhiBoard.ClassIslandPlugin/cipx/OhiBoard.ClassIslandPlugin.cipx
+            OhiBoard.ClassIslandPlugin/cipx/checksums.md

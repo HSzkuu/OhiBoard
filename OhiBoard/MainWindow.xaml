@@ -1,0 +1,483 @@
+<Window x:Class="OhiBoard.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ctrl="clr-namespace:OhiBoard.Controls"
+        Title="OhiBoard - 教室无限白板与展台"
+        Icon="Assets/OhiBoard.ico"
+        WindowStyle="None"
+        WindowState="Maximized"
+        ResizeMode="NoResize"
+        Background="#1B4332"
+        KeyDown="Window_KeyDown"
+        StateChanged="Window_StateChanged"
+        Closing="Window_Closing">
+    <Grid x:Name="RootGrid" ClipToBounds="True">
+
+        <!-- Main Split Layout: Infinite Whiteboard + Optional Docked Camera -->
+        <Grid x:Name="WorkspaceGrid">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="BoardCol" Width="*"/>
+                <ColumnDefinition x:Name="DockedCamCol" Width="0"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Primary Infinite Whiteboard -->
+            <ctrl:InfiniteBoardCanvas x:Name="BoardCanvas" Grid.Column="0"/>
+
+            <!-- Side-Docked Camera Host -->
+            <Border x:Name="DockedCameraBorder"
+                    Grid.Column="1"
+                    BorderBrush="#330F172A"
+                    BorderThickness="2,0,0,0"
+                    Visibility="Collapsed"/>
+        </Grid>
+
+        <!-- Bottom-Left Clean Flat Multi-Page Switcher (Zero DropShadowEffect for 4K@60Hz iGPU speed) -->
+        <Border x:Name="PageBar"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Bottom"
+                Margin="14,0,0,12"
+                Background="{StaticResource FlatSurfaceBrush}"
+                BorderBrush="#2C0F172A"
+                BorderThickness="1.2"
+                CornerRadius="11"
+                Padding="4,3">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Style="{StaticResource PillButtonStyle}" MinWidth="28" Height="32" Click="PrevPage_Click">
+                    <ctrl:LucideIcon Kind="ChevronLeft" Width="14" Height="14"/>
+                </Button>
+                <Button x:Name="PageIndicatorBtn" Content="1 / 1" Style="{StaticResource PillButtonStyle}"
+                        FontWeight="SemiBold" Height="32" MinWidth="44" Click="TogglePageDrawer_Click"/>
+                <Button Style="{StaticResource PillButtonStyle}" MinWidth="28" Height="32" Click="NextPage_Click">
+                    <ctrl:LucideIcon Kind="ChevronRight" Width="14" Height="14"/>
+                </Button>
+                <Rectangle Width="1" Height="18" Fill="#E2E8F0" Margin="2,0"/>
+                <Button Style="{StaticResource PillButtonStyle}" Foreground="{StaticResource FlatAccentBrush}" MinWidth="30" Height="32" ToolTip="新建白板页" Click="AddPage_Click">
+                    <ctrl:LucideIcon Kind="Plus" Width="14" Height="14"/>
+                </Button>
+            </StackPanel>
+        </Border>
+
+        <!-- Bottom-Center Clean Seewo-Style Flat Whiteboard Dock (Zero DropShadowEffect for 4K@60Hz iGPU speed) -->
+        <Border x:Name="MainDock"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Bottom"
+                Margin="0,0,0,12"
+                Background="{StaticResource FlatSurfaceBrush}"
+                BorderBrush="#2C0F172A"
+                BorderThickness="1.2"
+                CornerRadius="12"
+                Padding="6,4">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+
+                <!-- 3 Quick / Recent Pen Color Dots (Default: White, Red, Blue) directly to the left of Pen -->
+                <StackPanel x:Name="QuickColorBar" Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,4,0"/>
+
+                <Rectangle Width="1" Height="22" Fill="#E2E8F0" Margin="2,0,4,0"/>
+
+                <ToggleButton x:Name="ToolPenBtn" Style="{StaticResource DockToggleStyle}" IsChecked="True" Click="ToolPen_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <Grid HorizontalAlignment="Center" Width="18" Height="16">
+                            <ctrl:LucideIcon Kind="Pencil"/>
+                            <Ellipse x:Name="PenColorDot" Width="6" Height="6" Fill="White" Stroke="#660F172A" StrokeThickness="1"
+                                     HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
+                        </Grid>
+                        <TextBlock Text="画笔" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </ToggleButton>
+
+                <ToggleButton x:Name="ToolHighlightBtn" Style="{StaticResource DockToggleStyle}" Click="ToolHighlight_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <ctrl:LucideIcon Kind="Highlighter"/>
+                        <TextBlock Text="荧光笔" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </ToggleButton>
+
+                <ToggleButton x:Name="ToolEraserBtn" Style="{StaticResource DockToggleStyle}" Click="ToolEraser_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <ctrl:LucideIcon Kind="Eraser"/>
+                        <TextBlock Text="橡皮" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </ToggleButton>
+
+                <ToggleButton x:Name="ToolPanBtn" Style="{StaticResource DockToggleStyle}" Click="ToolPan_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <ctrl:LucideIcon Kind="Hand"/>
+                        <TextBlock Text="漫游" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </ToggleButton>
+
+                <ToggleButton x:Name="ToolShapeBtn" Style="{StaticResource DockToggleStyle}" Click="ToolShape_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <ctrl:LucideIcon Kind="Shapes"/>
+                        <TextBlock Text="图形" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </ToggleButton>
+
+                <Rectangle Width="1" Height="22" Fill="#E2E8F0" Margin="3,0"/>
+
+                <Button Style="{StaticResource DockButtonStyle}" Click="Undo_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <ctrl:LucideIcon Kind="Undo2"/>
+                        <TextBlock Text="撤销" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+
+                <Button Style="{StaticResource DockButtonStyle}" Click="Redo_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <ctrl:LucideIcon Kind="Redo2"/>
+                        <TextBlock Text="重做" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+
+                <Rectangle Width="1" Height="22" Fill="#E2E8F0" Margin="3,0"/>
+
+                <Button x:Name="BoardBgBtn" Style="{StaticResource DockButtonStyle}" Click="BoardBgBtn_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <ctrl:LucideIcon Kind="Palette"/>
+                        <TextBlock Text="背景" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="ToolsMenuBtn" Style="{StaticResource DockButtonStyle}" Click="ToggleToolsMenu_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <ctrl:LucideIcon Kind="LayoutGrid"/>
+                        <TextBlock Text="更多" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Border>
+
+        <!-- Anchored Popover Canvas (Every popover opens directly above the button that triggered it!) -->
+        <Canvas x:Name="PopoverBackdrop" Visibility="Collapsed" Background="#01000000" MouseDown="PopoverBackdrop_MouseDown">
+
+            <!-- Pen & Thickness Popover -->
+            <StackPanel x:Name="PenPopover" Visibility="Collapsed" Width="280">
+                <ctrl:ColorPickerPopup x:Name="PenColorPicker"/>
+                <Border Background="#FCFFFFFF" BorderBrush="#2E0F172A" BorderThickness="1.2" CornerRadius="12" Padding="11,8" Margin="0,6,0,0">
+                    <DockPanel>
+                        <TextBlock x:Name="ThicknessLabel" Text="笔触粗细: 4" Foreground="#334155" FontSize="11" FontWeight="SemiBold" Width="76" VerticalAlignment="Center"/>
+                        <Slider x:Name="ThicknessSlider" Minimum="1" Maximum="36" Value="4" ValueChanged="ThicknessSlider_ValueChanged" VerticalAlignment="Center"/>
+                    </DockPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- Background Color & Pattern Popover -->
+            <ctrl:ColorPickerPopup x:Name="BgColorPicker" Visibility="Collapsed" Width="280"/>
+
+            <!-- Eraser Size + Slide-to-Clear Popover -->
+            <ctrl:EraserPopover x:Name="BoardEraserPopover" Visibility="Collapsed" Width="236"/>
+
+            <!-- Shapes Popover (Clean Header + 4 Crisp Icon Tiles) -->
+            <Border x:Name="ShapePopover" Visibility="Collapsed" Width="232"
+                    Background="#FCFFFFFF" BorderBrush="#2E0F172A" BorderThickness="1.2" CornerRadius="14" Padding="10,9">
+                <StackPanel>
+                    <TextBlock Text="几何图形" Foreground="#475569" FontSize="11" FontWeight="SemiBold" Margin="4,0,0,6"/>
+                    <UniformGrid Columns="4">
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="54" Click="ShapeLine_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <Border Width="26" Height="26" CornerRadius="7" Background="#EFF6FF">
+                                    <ctrl:LucideIcon Kind="Slash" Width="14" Height="14" Foreground="#2563EB"/>
+                                </Border>
+                                <TextBlock Text="直线" FontSize="10.5" Margin="0,4,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="54" Click="ShapeArrow_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <Border Width="26" Height="26" CornerRadius="7" Background="#F0FDFA">
+                                    <ctrl:LucideIcon Kind="ArrowUpRight" Width="14" Height="14" Foreground="#0D9488"/>
+                                </Border>
+                                <TextBlock Text="箭头" FontSize="10.5" Margin="0,4,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="54" Click="ShapeRect_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <Border Width="26" Height="26" CornerRadius="7" Background="#EEF2FF">
+                                    <ctrl:LucideIcon Kind="Square" Width="14" Height="14" Foreground="#4F46E5"/>
+                                </Border>
+                                <TextBlock Text="矩形" FontSize="10.5" Margin="0,4,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="54" Click="ShapeEllipse_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <Border Width="26" Height="26" CornerRadius="7" Background="#FEF2F2">
+                                    <ctrl:LucideIcon Kind="Circle" Width="14" Height="14" Foreground="#DC2626"/>
+                                </Border>
+                                <TextBlock Text="椭圆" FontSize="10.5" Margin="0,4,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                    </UniformGrid>
+                </StackPanel>
+            </Border>
+
+            <!-- Modern 4x2 Visual Icon Tile Toolbox Popover -->
+            <Border x:Name="ToolsPopover" Visibility="Collapsed" Width="324"
+                    Background="#FCFFFFFF" BorderBrush="#2E0F172A" BorderThickness="1.2" CornerRadius="14" Padding="12,10">
+                <StackPanel>
+                    <!-- Popover Header with Quick Settings Pill -->
+                    <Grid Margin="2,0,2,8">
+                        <TextBlock Text="课堂百宝箱" Foreground="#0F172A" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <Button Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB"
+                                Height="26" Padding="8,2" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" Click="OpenSettings_Click">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ctrl:LucideIcon Kind="Settings" Width="13" Height="13" Margin="0,0,4,0"/>
+                                <TextBlock Text="系统设置" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <!-- 4x2 Pastel Icon Tiles -->
+                    <UniformGrid Columns="4" Margin="0,0,0,8">
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Click="ToggleTimer_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <Border Width="30" Height="30" CornerRadius="9" Background="#EFF6FF">
+                                    <ctrl:LucideIcon Kind="Timer" Width="16" Height="16" Foreground="#2563EB"/>
+                                </Border>
+                                <TextBlock Text="计时器" FontSize="10.5" Margin="0,5,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Click="TogglePicker_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <Border Width="30" Height="30" CornerRadius="9" Background="#F5F3FF">
+                                    <ctrl:LucideIcon Kind="Shuffle" Width="16" Height="16" Foreground="#7C3AED"/>
+                                </Border>
+                                <TextBlock Text="随机点名" FontSize="10.5" Margin="0,5,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Click="ToggleRuler_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <Border Width="30" Height="30" CornerRadius="9" Background="#F0FDFA">
+                                    <ctrl:LucideIcon Kind="Ruler" Width="16" Height="16" Foreground="#0D9488"/>
+                                </Border>
+                                <TextBlock Text="互动直尺" FontSize="10.5" Margin="0,5,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Click="ToolLaser_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <Border Width="30" Height="30" CornerRadius="9" Background="#FEF2F2">
+                                    <ctrl:LucideIcon Kind="Crosshair" Width="16" Height="16" Foreground="#DC2626"/>
+                                </Border>
+                                <TextBlock Text="激光笔" FontSize="10.5" Margin="0,5,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Click="OpenSpotlight_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <Border Width="30" Height="30" CornerRadius="9" Background="#FFFBEB">
+                                    <ctrl:LucideIcon Kind="Sun" Width="16" Height="16" Foreground="#D97706"/>
+                                </Border>
+                                <TextBlock Text="聚光灯" FontSize="10.5" Margin="0,5,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Click="OpenCurtain_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <Border Width="30" Height="30" CornerRadius="9" Background="#EEF2FF">
+                                    <ctrl:LucideIcon Kind="PanelTop" Width="16" Height="16" Foreground="#4F46E5"/>
+                                </Border>
+                                <TextBlock Text="教学遮幕" FontSize="10.5" Margin="0,5,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Click="OpenCompare_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <Border Width="30" Height="30" CornerRadius="9" Background="#F0F9FF">
+                                    <ctrl:LucideIcon Kind="Columns2" Width="16" Height="16" Foreground="#0284C7"/>
+                                </Border>
+                                <TextBlock Text="分屏对比" FontSize="10.5" Margin="0,5,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Click="InsertImage_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <Border Width="30" Height="30" CornerRadius="9" Background="#F0FDF4">
+                                    <ctrl:LucideIcon Kind="ImagePlus" Width="16" Height="16" Foreground="#16A34A"/>
+                                </Border>
+                                <TextBlock Text="插入图片" FontSize="10.5" Margin="0,5,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                    </UniformGrid>
+
+                    <!-- Clean Export Strip -->
+                    <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="8,6" Margin="2,0,2,8">
+                        <Grid>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ctrl:LucideIcon Kind="Download" Width="13" Height="13" Foreground="#64748B" Margin="0,0,5,0"/>
+                                <TextBlock Text="导出板书" Foreground="#475569" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button Content="当前屏" Style="{StaticResource PillButtonStyle}" Background="White" Height="24" Padding="8,1" FontSize="10.5" Margin="2,0" Click="ExportViewportPng_Click"/>
+                                <Button Content="本页" Style="{StaticResource PillButtonStyle}" Background="White" Height="24" Padding="8,1" FontSize="10.5" Margin="2,0" Click="ExportAllContentPng_Click"/>
+                                <Button Content="全册" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold" Height="24" Padding="8,1" FontSize="10.5" Margin="2,0,0,0" Click="ExportAllPagesPng_Click"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- Compact Hardware Linkage Footer -->
+                    <Grid Margin="4,0,4,0">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <CheckBox x:Name="HwArmLiftCheck" Content="抬臂唤出" Foreground="#475569" FontSize="10.5" Margin="0,0,10,0"
+                                      IsChecked="True" Checked="HwOption_Changed" Unchecked="HwOption_Changed"/>
+                            <CheckBox x:Name="HwCloseOnFoldCheck" Content="合臂返回" Foreground="#475569" FontSize="10.5"
+                                      IsChecked="True" Checked="HwOption_Changed" Unchecked="HwOption_Changed"/>
+                        </StackPanel>
+                        <TextBlock x:Name="HwStatusText" Text="等待展台接入" Foreground="#94A3B8" FontSize="10" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Multi-Page Visual Thumbnail Preview Gallery -->
+            <Border x:Name="PageDrawer" Visibility="Collapsed" Width="384" MaxHeight="446"
+                    Background="#FCFFFFFF" BorderBrush="#2E0F172A" BorderThickness="1.2" CornerRadius="14" Padding="12,10">
+                <DockPanel>
+                    <Grid DockPanel.Dock="Top" Margin="2,0,2,8">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="白板页面" Foreground="#0F172A" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="PageCountBadge" Text="共 1 页" Foreground="#64748B" FontSize="11" Margin="8,1,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <Button Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold"
+                                Height="26" Padding="9,2" FontSize="11" HorizontalAlignment="Right" Click="AddPageFromDrawer_Click">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ctrl:LucideIcon Kind="Plus" Width="13" Height="13" Margin="0,0,4,0"/>
+                                <TextBlock Text="新建页面" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <WrapPanel x:Name="PageListPanel" HorizontalAlignment="Left"/>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+        </Canvas>
+
+        <!-- Fullscreen Camera Stage Overlay -->
+        <Grid x:Name="CameraFullscreenHost" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
+            <Grid.RenderTransform>
+                <TranslateTransform x:Name="CameraSlideTransform" X="0" Y="0"/>
+            </Grid.RenderTransform>
+            <ctrl:CameraStageControl x:Name="CameraStage"/>
+        </Grid>
+
+        <!-- Top-Left Real-Time Clock HUD (Visible in BOTH Whiteboard & Camera; click-through for writing!) -->
+        <Border x:Name="TopClockHud"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Top"
+                Margin="14,12,0,0"
+                Background="#CC0F172A"
+                BorderBrush="#2EFFFFFF"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="11,5"
+                IsHitTestVisible="False">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock x:Name="ClockTimeText" Text="00:00" Foreground="White" FontSize="18" FontWeight="Bold" FontFamily="Consolas, Segoe UI" VerticalAlignment="Center"/>
+                <TextBlock x:Name="ClockDateText" Text="" Foreground="#CBD5E1" FontSize="11" Margin="8,2,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+        </Border>
+
+        <!-- Top-Right ClassIsland Live Course HUD (Visible in BOTH Whiteboard & Camera when connected; click-through!) -->
+        <Border x:Name="TopCourseHud"
+                Visibility="Collapsed"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Top"
+                Margin="0,12,14,0"
+                Background="#CC0F172A"
+                BorderBrush="#2EFFFFFF"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="11,5"
+                IsHitTestVisible="False">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse x:Name="CourseStateDot" Width="8" Height="8" Fill="#22C55E" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                <TextBlock x:Name="CourseMainText" Text="" Foreground="White" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <TextBlock x:Name="CourseSubText" Text="" Foreground="#CBD5E1" FontSize="11.5" Margin="8,1,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+        </Border>
+
+        <!-- Bottom-Right Clean Flat Utility Pill (ALWAYS visible on top of both Whiteboard and Camera!) -->
+        <Border x:Name="BottomRightHud"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Bottom"
+                Margin="0,0,14,12"
+                Background="{StaticResource FlatSurfaceBrush}"
+                BorderBrush="#2C0F172A"
+                BorderThickness="1.2"
+                CornerRadius="11"
+                Padding="4,3">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse x:Name="HwDot" Width="6" Height="6" Fill="#CBD5E1" Margin="5,0,2,0" ToolTip="展台硬件抬臂联动状态"/>
+                <Button x:Name="ZoomResetBtn" Style="{StaticResource PillButtonStyle}" Height="32" ToolTip="点击回到画布原点 (100%)" Click="ResetView_Click">
+                    <TextBlock x:Name="ZoomText" Text="100%" FontSize="11.5" FontWeight="SemiBold"/>
+                </Button>
+                <Rectangle x:Name="ZoomDivider" Width="1" Height="18" Fill="#E2E8F0" Margin="2,0"/>
+                <Button Style="{StaticResource PillButtonStyle}" MinWidth="28" Height="32" ToolTip="最小化" Click="Minimize_Click">
+                    <ctrl:LucideIcon Kind="Minus" Width="13" Height="13"/>
+                </Button>
+                <Button Style="{StaticResource DangerPillButtonStyle}" MinWidth="28" Height="32" ToolTip="退出 OhiBoard" Click="Exit_Click">
+                    <ctrl:LucideIcon Kind="X" Width="13" Height="13"/>
+                </Button>
+            </StackPanel>
+        </Border>
+
+        <!-- Right-Edge Symmetric Swipe Zone -->
+        <Grid x:Name="RightEdgeZone"
+              HorizontalAlignment="Right"
+              VerticalAlignment="Stretch"
+              Width="22"
+              Background="#01000000"
+              MouseDown="RightEdge_MouseDown"
+              MouseMove="RightEdge_MouseMove"
+              MouseUp="RightEdge_MouseUp"
+              TouchDown="RightEdge_TouchDown"
+              TouchMove="RightEdge_TouchMove"
+              TouchUp="RightEdge_TouchUp">
+            <Border x:Name="RightEdgeHandle"
+                    Width="14"
+                    Height="64"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Center"
+                    CornerRadius="8,0,0,8"
+                    Background="#D8FFFFFF"
+                    BorderBrush="#240F172A"
+                    BorderThickness="1,1,0,1"
+                    Cursor="Hand"
+                    ToolTip="向左滑动或点击：切换展台 / 白板">
+                <ctrl:LucideIcon x:Name="RightEdgeArrow" Kind="ChevronLeft" Width="10" Height="10" Foreground="#475569"/>
+            </Border>
+        </Grid>
+
+        <!-- Bottom-Edge Symmetric Swipe Zone -->
+        <Grid x:Name="BottomEdgeZone"
+              HorizontalAlignment="Stretch"
+              VerticalAlignment="Bottom"
+              Height="14"
+              Background="#01000000"
+              MouseDown="BottomEdge_MouseDown"
+              MouseMove="BottomEdge_MouseMove"
+              MouseUp="BottomEdge_MouseUp"
+              TouchDown="BottomEdge_TouchDown"
+              TouchMove="BottomEdge_TouchMove"
+              TouchUp="BottomEdge_TouchUp">
+            <Border Width="54" Height="3" CornerRadius="1.5" Background="#55FFFFFF" VerticalAlignment="Bottom" Margin="0,0,0,2"/>
+        </Grid>
+
+        <!-- Floating Classroom Widgets (Timer, Random Picker, Touch Ruler - works over Board & Camera!) -->
+        <ctrl:ClassroomWidgetsOverlay x:Name="ClassroomWidgets"/>
+
+        <!-- Rich 4-Tab System Settings Modal -->
+        <ctrl:SettingsOverlay x:Name="SettingsModal"/>
+
+        <!-- Teaching Tools Fullscreen Overlay -->
+        <ctrl:TeachingToolsOverlay x:Name="TeachingTools"/>
+
+        <!-- Clean Flat Toast Notification Pill -->
+        <Border x:Name="ToastBanner"
+                Visibility="Collapsed"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="0,14,0,0"
+                Background="#F50F172A"
+                BorderBrush="#33FFFFFF"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="12,6"
+                IsHitTestVisible="False">
+            <TextBlock x:Name="ToastText" Text="" Foreground="White" FontSize="12"/>
+        </Border>
+    </Grid>
+</Window>

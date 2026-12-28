@@ -1,0 +1,107 @@
+<UserControl x:Class="OhiBoard.Controls.EraserPopover"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:OhiBoard.Controls"
+             Width="236">
+    <Border Background="#FCFFFFFF" BorderBrush="#2E0F172A" BorderThickness="1.2" CornerRadius="14" Padding="12">
+        <StackPanel>
+            <!-- Size header + live circle preview -->
+            <Grid Margin="0,0,0,8">
+                <TextBlock Text="橡皮大小" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <TextBlock x:Name="SizeValText" Text="28 px" Foreground="#64748B" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <Grid Width="28" Height="28">
+                        <Ellipse x:Name="SizePreviewDot" Width="16" Height="16" Fill="#1E2563EB" Stroke="#2563EB" StrokeThickness="1.5"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Grid>
+                </StackPanel>
+            </Grid>
+
+            <!-- 3 Quick size preset buttons (Small / Medium / Large) -->
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="PresetSmallBtn" Grid.Column="0" Style="{StaticResource PillButtonStyle}" Background="#F8FAFC" Height="30" Margin="0,0,3,0" Click="PresetSmall_Click">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                        <Ellipse Width="7" Height="7" Fill="#475569" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                        <TextBlock Text="小" FontSize="11" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+                <Button x:Name="PresetMedBtn" Grid.Column="1" Style="{StaticResource PillButtonStyle}" Background="#F8FAFC" Height="30" Margin="2,0" Click="PresetMed_Click">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                        <Ellipse Width="11" Height="11" Fill="#475569" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                        <TextBlock Text="中" FontSize="11" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+                <Button x:Name="PresetLargeBtn" Grid.Column="2" Style="{StaticResource PillButtonStyle}" Background="#F8FAFC" Height="30" Margin="3,0,0,0" Click="PresetLarge_Click">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                        <Ellipse Width="15" Height="15" Fill="#475569" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                        <TextBlock Text="大" FontSize="11" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+            </Grid>
+
+            <!-- Fine size slider -->
+            <Slider x:Name="SizeSlider" Minimum="10" Maximum="90" Value="28" ValueChanged="SizeSlider_ValueChanged" Margin="0,0,0,10"/>
+
+            <Rectangle Height="1" Fill="#E2E8F0" Margin="0,0,0,10"/>
+
+            <!-- Seewo-style Slide-to-Clear Track (Touch + Mouse!) -->
+            <Border x:Name="SlideTrack"
+                    Height="38"
+                    CornerRadius="19"
+                    Background="#FFF1F5F9"
+                    BorderBrush="#FFE2E8F0"
+                    BorderThickness="1"
+                    ClipToBounds="True"
+                    MouseDown="SlideTrack_MouseDown"
+                    MouseMove="SlideTrack_MouseMove"
+                    MouseUp="SlideTrack_MouseUp"
+                    TouchDown="SlideTrack_TouchDown"
+                    TouchMove="SlideTrack_TouchMove"
+                    TouchUp="SlideTrack_TouchUp">
+                <Grid>
+                    <!-- Red progress fill following thumb -->
+                    <Border x:Name="SlideFill"
+                            HorizontalAlignment="Left"
+                            Width="36"
+                            CornerRadius="19"
+                            Background="#30EF4444"/>
+
+                    <!-- Hint text -->
+                    <TextBlock x:Name="SlideHintText"
+                               Text="向右滑动清屏  ››"
+                               Foreground="#64748B"
+                               FontSize="11.5"
+                               FontWeight="SemiBold"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               Margin="18,0,0,0"
+                               IsHitTestVisible="False"/>
+
+                    <!-- Draggable round thumb -->
+                    <Border x:Name="SlideThumb"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Center"
+                            Width="32"
+                            Height="32"
+                            Margin="2,0,0,0"
+                            CornerRadius="16"
+                            Background="#FFEF4444"
+                            Cursor="Hand">
+                        <Border.RenderTransform>
+                            <TranslateTransform x:Name="ThumbTransform" X="0"/>
+                        </Border.RenderTransform>
+                        <Border.Effect>
+                            <DropShadowEffect BlurRadius="6" ShadowDepth="2" Opacity="0.22" Color="#DC2626"/>
+                        </Border.Effect>
+                        <local:LucideIcon Kind="Trash2" Width="14" Height="14" Foreground="White"/>
+                    </Border>
+                </Grid>
+            </Border>
+        </StackPanel>
+    </Border>
+</UserControl>

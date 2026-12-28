@@ -1,0 +1,166 @@
+<UserControl x:Class="OhiBoard.Controls.SettingsOverlay"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:OhiBoard.Controls"
+             Visibility="Collapsed">
+    <Grid x:Name="Backdrop" Background="#660F172A" MouseDown="Backdrop_MouseDown">
+        <Border Width="640"
+                Height="468"
+                Background="#FCFFFFFF"
+                BorderBrush="#300F172A"
+                BorderThickness="1.2"
+                CornerRadius="14"
+                ClipToBounds="True"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="46"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <!-- Header -->
+                <Grid Grid.Row="0" Background="#F8FAFC">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+                        <local:LucideIcon Kind="SlidersHorizontal" Width="16" Height="16" Foreground="#2563EB" Margin="0,0,8,0"/>
+                        <TextBlock Text="OhiBoard 系统设置" Foreground="#0F172A" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock Text="v1.3.0" Foreground="#64748B" FontSize="11" Margin="8,2,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <Button Style="{StaticResource DangerPillButtonStyle}" MinWidth="30" Height="30" HorizontalAlignment="Right" Margin="0,0,10,0" Click="Close_Click">
+                        <local:LucideIcon Kind="X" Width="14" Height="14"/>
+                    </Button>
+                    <Rectangle Height="1" Fill="#E2E8F0" VerticalAlignment="Bottom"/>
+                </Grid>
+
+                <!-- Main Body: Left Nav Rail + Right Content -->
+                <Grid Grid.Row="1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="154"/>
+                        <ColumnDefinition Width="1"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left Category Rail -->
+                    <StackPanel Grid.Column="0" Background="#F8FAFC" Margin="0" VerticalAlignment="Stretch">
+                        <StackPanel Margin="8,10,8,8">
+                            <Button x:Name="NavCiBtn" Content="ClassIsland 互联" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="34" Margin="0,2" Click="NavTab_Click" Tag="0"/>
+                            <Button x:Name="NavBoardBtn" Content="白板与触屏" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="34" Margin="0,2" Click="NavTab_Click" Tag="1"/>
+                            <Button x:Name="NavCamBtn" Content="展台与手势" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="34" Margin="0,2" Click="NavTab_Click" Tag="2"/>
+                            <Button x:Name="NavSysBtn" Content="全屏与维护" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="34" Margin="0,2" Click="NavTab_Click" Tag="3"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <Rectangle Grid.Column="1" Fill="#E2E8F0"/>
+
+                    <!-- Right Scrollable Settings Pages -->
+                    <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" Padding="18,14">
+                        <Grid>
+                            <!-- TAB 0: ClassIsland IPC & Top HUD -->
+                            <StackPanel x:Name="PageCi" Visibility="Visible">
+                                <TextBlock Text="ClassIsland 实时互联 (IPC)" Foreground="#0F172A" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+
+                                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="12,9" Margin="0,0,0,12">
+                                    <Grid>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Ellipse x:Name="CiStatusDot" Width="8" Height="8" Fill="#94A3B8" Margin="0,0,8,0"/>
+                                            <TextBlock x:Name="CiStatusLabel" Text="等待 ClassIsland 启动..." Foreground="#334155" FontSize="12"/>
+                                        </StackPanel>
+                                        <Button Content="立即重连" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB"
+                                                Height="26" FontSize="11" HorizontalAlignment="Right" Click="ReconnectCi_Click"/>
+                                    </Grid>
+                                </Border>
+
+                                <CheckBox x:Name="ChkCiSync" Content="启用 ClassIsland IPC 课表实时同步" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <Rectangle Height="1" Fill="#E2E8F0" Margin="0,10"/>
+
+                                <TextBlock Text="白板与展台顶角信息栏（不遮挡落笔，可穿透书写）" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                <CheckBox x:Name="ChkTopClock" Content="左上角显示当前时间" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkClockSec" Content="时间显示秒数 (HH:mm:ss)" FontSize="12" Foreground="#475569" Margin="20,3,0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkClockDate" Content="时间旁显示日期与星期" FontSize="12" Foreground="#475569" Margin="20,3,0,6" Checked="SettingChanged" Unchecked="SettingChanged"/>
+
+                                <CheckBox x:Name="ChkTopCourse" Content="右上角显示当前课程与下课/上课倒计时" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkNextCourse" Content="显示下节课程预告" FontSize="12" Foreground="#475569" Margin="20,3,0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkCourseTeacher" Content="显示任课教师姓名" FontSize="12" Foreground="#475569" Margin="20,3,0,8" Checked="SettingChanged" Unchecked="SettingChanged"/>
+
+                                <DockPanel Margin="0,6,0,0">
+                                    <TextBlock x:Name="HudOpacityLabel" Text="顶栏透明度: 88%" Foreground="#475569" FontSize="11.5" Width="116" VerticalAlignment="Center"/>
+                                    <Slider x:Name="HudOpacitySlider" Minimum="0.35" Maximum="1.0" Value="0.88" ValueChanged="SliderSettingChanged" VerticalAlignment="Center"/>
+                                </DockPanel>
+                            </StackPanel>
+
+                            <!-- TAB 1: Whiteboard & Touch -->
+                            <StackPanel x:Name="PageBoard" Visibility="Collapsed">
+                                <TextBlock Text="白板与触屏书写" Foreground="#0F172A" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10"/>
+
+                                <CheckBox x:Name="ChkTwoFingerPan" Content="启用双指捏合漫游与缩放（关闭后可更自由多指同写）" FontSize="12" Foreground="#1E293B" Margin="0,4,0,10" Checked="SettingChanged" Unchecked="SettingChanged"/>
+
+                                <TextBlock x:Name="PalmThreshLabel" Text="手掌橡皮擦触发面积阈值: 32 px" Foreground="#334155" FontSize="12" Margin="0,4,0,4"/>
+                                <Slider x:Name="PalmThreshSlider" Minimum="18" Maximum="68" Value="32" ValueChanged="SliderSettingChanged" Margin="0,0,0,4"/>
+                                <TextBlock Text="数值越小越容易触发手掌擦；若大屏手指较粗易误触发，可适当调大。" Foreground="#94A3B8" FontSize="10.5" Margin="0,0,0,12"/>
+
+                                <Rectangle Height="1" Fill="#E2E8F0" Margin="0,4,0,12"/>
+
+                                <TextBlock Text="默认图片与板书导出目录" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="ExportDirBox" Grid.Column="0" Height="28" IsReadOnly="True" Background="#F8FAFC" Foreground="#334155"
+                                             BorderBrush="#CBD5E1" BorderThickness="1" Padding="6,2" FontSize="11" VerticalContentAlignment="Center"/>
+                                    <Button Grid.Column="1" Content="更改..." Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="28" Margin="6,0,0,0" Click="PickExportDir_Click"/>
+                                    <Button Grid.Column="2" Content="打开" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" Height="28" Margin="4,0,0,0" Click="OpenExportDir_Click"/>
+                                </Grid>
+                            </StackPanel>
+
+                            <!-- TAB 2: Camera & Hardware Gestures -->
+                            <StackPanel x:Name="PageCam" Visibility="Collapsed">
+                                <TextBlock Text="手势与展台联动" Foreground="#0F172A" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10"/>
+
+                                <CheckBox x:Name="ChkEdgeRight" Content="屏幕右侧边缘左滑 / 点击拉手切换展台" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkEdgeBottom" Content="屏幕底部边缘上滑切换展台 / 返回白板" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+
+                                <Rectangle Height="1" Fill="#E2E8F0" Margin="0,10"/>
+
+                                <CheckBox x:Name="ChkHwArmLift" Content="高拍展台硬件抬臂自动唤出展台" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkHwCloseFold" Content="高拍展台硬件合臂自动返回白板" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+
+                                <Rectangle Height="1" Fill="#E2E8F0" Margin="0,10"/>
+
+                                <CheckBox x:Name="ChkCamWarm" Content="切回白板时保持摄像头预热（秒切展台，隐藏时零渲染消耗）" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkCamDocked" Content="展台默认以右侧分屏模式展开（与白板同屏）" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                            </StackPanel>
+
+                            <!-- TAB 3: Fullscreen Anti-Hijack & Maintenance -->
+                            <StackPanel x:Name="PageSys" Visibility="Collapsed">
+                                <TextBlock Text="窗口全屏与防遮挡增强" Foreground="#0F172A" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10"/>
+
+                                <CheckBox x:Name="ChkStartFs" Content="启动时自动进入真全屏（完整覆盖任务栏）" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkAntiHijack" Content="防弹窗全屏重申（火绒/系统弹窗结束后自动重申全屏，防止 ClassIsland 滞留前台）"
+                                          FontSize="12" Foreground="#1E293B" Margin="0,6" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <TextBlock Text="建议保持开启：当安全软件弹出摄像头访问提示后，点回白板或展台就绪后会自动触发 Windows 全屏通知，让 ClassIsland 立即自动隐藏。"
+                                           Foreground="#64748B" FontSize="10.5" TextWrapping="Wrap" Margin="20,0,0,12"/>
+
+                                <Rectangle Height="1" Fill="#E2E8F0" Margin="0,4,0,12"/>
+
+                                <TextBlock Text="数据目录与系统维护" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                <WrapPanel Margin="0,0,0,10">
+                                    <Button Content="打开配置目录" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="30" Margin="0,2,6,4" Click="OpenConfigDir_Click"/>
+                                    <Button Content="打开日志目录" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="30" Margin="0,2,6,4" Click="OpenLogsDir_Click"/>
+                                    <Button Content="编辑点名名单" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="30" Margin="0,2,6,4" Click="EditRoster_Click"/>
+                                    <Button Content="恢复默认设置" Style="{StaticResource DangerPillButtonStyle}" Background="#FEF2F2" Foreground="#DC2626" Height="30" Margin="0,2,0,4" Click="ResetDefaults_Click"/>
+                                </WrapPanel>
+
+                                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="10,8">
+                                    <TextBlock Text="OhiBoard v1.3.0 · .NET 10 ReadyToRun 多模块优化版&#x0a;专为教室一体机 4K@60Hz 优化 · 支持 ClassIsland IPC 实时互联"
+                                               Foreground="#64748B" FontSize="11" LineHeight="18"/>
+                                </Border>
+                            </StackPanel>
+                        </Grid>
+                    </ScrollViewer>
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

@@ -1,0 +1,26 @@
+# .NET / Visual Studio / Rider
+bin/
+obj/
+*.user
+*.suo
+*.cache
+*.log
+*.pdb
+.vs/
+.idea/
+
+# Build & Release Outputs
+dist/
+dist-net10-win-x64/
+output/
+cipx/
+stage_pkg/
+payload.zip
+OhiBoardLauncher.exe
+*.cipx
+*.exe
+!OhiBoard/Libs/*.dll
+
+# OS files
+Thumbs.db
+.DS_Store

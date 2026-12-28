@@ -1,0 +1,169 @@
+<UserControl x:Class="OhiBoard.Controls.ClassroomWidgetsOverlay"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:OhiBoard.Controls">
+    <Canvas x:Name="WidgetCanvas" Background="{x:Null}">
+
+        <!-- 1. Floating Classroom Timer / Stopwatch -->
+        <Border x:Name="TimerWidget"
+                Visibility="Collapsed"
+                Canvas.Left="32"
+                Canvas.Top="28"
+                Width="248"
+                Background="#FAFFFFFF"
+                BorderBrush="#2E0F172A"
+                BorderThickness="1.2"
+                CornerRadius="12"
+                Padding="12,10">
+            <StackPanel>
+                <!-- Drag Header -->
+                <Grid x:Name="TimerDragBar"
+                      Background="Transparent"
+                      Cursor="SizeAll"
+                      Margin="0,0,0,6"
+                      MouseDown="Drag_MouseDown" MouseMove="Drag_MouseMove" MouseUp="Drag_MouseUp"
+                      TouchDown="Drag_TouchDown" TouchMove="Drag_TouchMove" TouchUp="Drag_TouchUp">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="课堂计时器" Foreground="#0F172A" FontSize="12" FontWeight="SemiBold"/>
+                        <Border x:Name="TimerModeBadge" Background="#EFF6FF" CornerRadius="4" Padding="5,1" Margin="6,0,0,0" Cursor="Hand" MouseLeftButtonUp="ToggleTimerMode_Click">
+                            <TextBlock x:Name="TimerModeText" Text="倒计时" Foreground="#2563EB" FontSize="10" FontWeight="SemiBold"/>
+                        </Border>
+                    </StackPanel>
+                    <Button Style="{StaticResource DangerPillButtonStyle}" MinWidth="24" Height="24" Padding="2" HorizontalAlignment="Right" Click="CloseTimer_Click">
+                        <local:LucideIcon Kind="X" Width="12" Height="12"/>
+                    </Button>
+                </Grid>
+
+                <!-- Big Crisp Digital Readout -->
+                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="8,6" Margin="0,0,0,8">
+                    <TextBlock x:Name="TimerDisplay"
+                               Text="05:00"
+                               Foreground="#0F172A"
+                               FontSize="34"
+                               FontWeight="Bold"
+                               FontFamily="Consolas, Segoe UI"
+                               HorizontalAlignment="Center"/>
+                </Border>
+
+                <!-- Quick Presets -->
+                <UniformGrid Columns="5" Margin="0,0,0,8">
+                    <Button Content="1分" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" Padding="2" Margin="1.5,0" FontSize="10.5" Click="TimerPreset_Click" Tag="60"/>
+                    <Button Content="3分" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" Padding="2" Margin="1.5,0" FontSize="10.5" Click="TimerPreset_Click" Tag="180"/>
+                    <Button Content="5分" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" Padding="2" Margin="1.5,0" FontSize="10.5" Click="TimerPreset_Click" Tag="300"/>
+                    <Button Content="10分" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" Padding="2" Margin="1.5,0" FontSize="10.5" Click="TimerPreset_Click" Tag="600"/>
+                    <Button Content="+30s" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" Height="26" Padding="2" Margin="1.5,0" FontSize="10.5" Click="TimerAdd30_Click"/>
+                </UniformGrid>
+
+                <!-- Start / Pause & Reset -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="TimerStartBtn" Grid.Column="0" Content="开始" Style="{StaticResource DockPrimaryButtonStyle}" Height="32" MinWidth="80" FontSize="12" Margin="0,0,6,0" Click="TimerStartPause_Click"/>
+                    <Button Grid.Column="1" Content="重置" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="32" MinWidth="56" FontSize="11.5" Click="TimerReset_Click"/>
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- 2. Floating Random Student / Seat Picker -->
+        <Border x:Name="PickerWidget"
+                Visibility="Collapsed"
+                Canvas.Left="300"
+                Canvas.Top="28"
+                Width="256"
+                Background="#FAFFFFFF"
+                BorderBrush="#2E0F172A"
+                BorderThickness="1.2"
+                CornerRadius="12"
+                Padding="12,10">
+            <StackPanel>
+                <Grid x:Name="PickerDragBar"
+                      Background="Transparent"
+                      Cursor="SizeAll"
+                      Margin="0,0,0,6"
+                      MouseDown="Drag_MouseDown" MouseMove="Drag_MouseMove" MouseUp="Drag_MouseUp"
+                      TouchDown="Drag_TouchDown" TouchMove="Drag_TouchMove" TouchUp="Drag_TouchUp">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="随机点名 / 抽号" Foreground="#0F172A" FontSize="12" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="PickerPoolInfo" Text="" Foreground="#64748B" FontSize="10" Margin="6,1,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <Button Style="{StaticResource DangerPillButtonStyle}" MinWidth="24" Height="24" Padding="2" HorizontalAlignment="Right" Click="ClosePicker_Click">
+                        <local:LucideIcon Kind="X" Width="12" Height="12"/>
+                    </Button>
+                </Grid>
+
+                <!-- Result Display Card -->
+                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Height="82" Margin="0,0,0,8">
+                    <TextBlock x:Name="PickerResultText"
+                               Text="准备抽取"
+                               Foreground="#2563EB"
+                               FontSize="30"
+                               FontWeight="Bold"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"/>
+                </Border>
+
+                <!-- Range & Options -->
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="人数" Foreground="#475569" FontSize="11" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <TextBox x:Name="PickerMaxBox" Text="50" Width="42" Height="24" FontSize="11.5" TextAlignment="Center" VerticalContentAlignment="Center"
+                                 Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1"/>
+                    </StackPanel>
+                    <CheckBox x:Name="PickerNoRepeatCheck" Grid.Column="1" Content="不重复" IsChecked="True" FontSize="11" Foreground="#475569"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <Button Grid.Column="2" Content="名单" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="24" Padding="7,1" FontSize="10.5"
+                            ToolTip="打开或编辑班级名单 roster.txt（每行一个姓名）" Click="OpenRosterFile_Click"/>
+                </Grid>
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="PickerRollBtn" Grid.Column="0" Content="开始抽取" Style="{StaticResource DockPrimaryButtonStyle}" Height="32" MinWidth="90" FontSize="12" Margin="0,0,6,0" Click="PickerRoll_Click"/>
+                    <Button Grid.Column="1" Content="重置池" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="32" MinWidth="56" FontSize="11" Click="PickerResetPool_Click"/>
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- 3. Floating Interactive Touch Teaching Ruler -->
+        <Border x:Name="RulerWidget"
+                Visibility="Collapsed"
+                Canvas.Left="240"
+                Canvas.Top="260"
+                Width="520"
+                Height="76"
+                Background="#E8FFFFFF"
+                BorderBrush="#551E293B"
+                BorderThickness="1.2"
+                CornerRadius="7"
+                RenderTransformOrigin="0.5,0.5"
+                MouseDown="Drag_MouseDown" MouseMove="Drag_MouseMove" MouseUp="Drag_MouseUp"
+                TouchDown="Drag_TouchDown" TouchMove="Drag_TouchMove" TouchUp="Drag_TouchUp">
+            <Border.RenderTransform>
+                <RotateTransform x:Name="RulerRotate" Angle="0"/>
+            </Border.RenderTransform>
+            <Grid>
+                <!-- Ruler Tick Marks Drawn Dynamically -->
+                <Canvas x:Name="RulerTicksCanvas" IsHitTestVisible="False"/>
+
+                <!-- Center Controls -->
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,6">
+                    <Button Content="-15°" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="24" MinWidth="36" Padding="5,1" FontSize="10.5" Margin="2,0" Click="RulerRotateLeft_Click"/>
+                    <Button x:Name="RulerAngleBtn" Content="0°" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" Height="24" MinWidth="42" Padding="5,1" FontSize="10.5" FontWeight="SemiBold" Margin="2,0" ToolTip="点击归零" Click="RulerResetAngle_Click"/>
+                    <Button Content="+15°" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="24" MinWidth="36" Padding="5,1" FontSize="10.5" Margin="2,0" Click="RulerRotateRight_Click"/>
+                    <Button Style="{StaticResource DangerPillButtonStyle}" MinWidth="24" Height="24" Padding="2" Margin="6,0,0,0" Click="CloseRuler_Click">
+                        <local:LucideIcon Kind="X" Width="12" Height="12"/>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Canvas>
+</UserControl>

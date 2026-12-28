@@ -1,0 +1,19 @@
+<ci:ComponentBase x:Class="OhiBoard.ClassIslandPlugin.Controls.Components.OhiBoardQuickLaunchComponent"
+                  xmlns="https://github.com/avaloniaui"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                  xmlns:ci="http://classisland.tech/schemas/xaml/core">
+    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+        <Button Content="白板"
+                Padding="8,2"
+                CornerRadius="6"
+                FontSize="13"
+                ToolTip.Tip="启动 OhiBoard 无限白板"
+                Click="OpenBoard_Click"/>
+        <Button Content="展台"
+                Padding="8,2"
+                CornerRadius="6"
+                FontSize="13"
+                ToolTip.Tip="启动 OhiBoard 高拍展台"
+                Click="OpenCamera_Click"/>
+    </StackPanel>
+</ci:ComponentBase>

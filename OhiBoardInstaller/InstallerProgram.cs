@@ -1,0 +1,691 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace OhiBoardInstaller
+{
+    internal static class Program
+    {
+        public const string AppName = "OhiBoard";
+        public const string AppVersion = "1.3.0";
+        public const string ServiceName = "CustomOneKeyStart";
+        public const string UninstallRegPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OhiBoard";
+
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            bool uninstallMode = false;
+            foreach (string a in args)
+            {
+                if (string.Equals(a, "--uninstall", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(a, "/uninstall", StringComparison.OrdinalIgnoreCase))
+                {
+                    uninstallMode = true;
+                }
+            }
+
+            if (uninstallMode)
+            {
+                RunUninstall();
+            }
+            else
+            {
+                Application.Run(new SetupForm());
+            }
+        }
+
+        private static void RunUninstall()
+        {
+            DialogResult res = MessageBox.Show(
+                "确定要卸载 OhiBoard（教室无限白板与展台）以及配套的展台自启服务吗？",
+                "卸载 OhiBoard",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+
+            if (res != DialogResult.Yes) return;
+
+            string installDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+            try
+            {
+                KillProcessByName("OhiBoard");
+                RunHidden("sc.exe", "stop " + ServiceName);
+                Thread.Sleep(1000);
+                RunHidden("sc.exe", "delete " + ServiceName);
+
+                // Remove Desktop & Start Menu shortcuts
+                TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "OhiBoard.lnk"));
+                TryDeleteFile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "OhiBoard.lnk"));
+
+                string startMenuDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu), "Programs", AppName);
+                if (Directory.Exists(startMenuDir))
+                {
+                    try { Directory.Delete(startMenuDir, true); } catch { }
+                }
+
+                // Remove Uninstall registry entry
+                try { Registry.LocalMachine.DeleteSubKeyTree(UninstallRegPath, false); } catch { }
+
+                // Schedule cleanup of installDir after Uninstall.exe exits
+                string cmd = string.Format("/c ping 127.0.0.1 -n 2 >nul & rmdir /s /q \"{0}\"", installDir);
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = cmd,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    CreateNoWindow = true
+                });
+
+                MessageBox.Show("OhiBoard 已卸载完成。", "卸载完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("卸载过程中出现错误：" + ex.Message, "卸载错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        public static void KillProcessByName(string name)
+        {
+            try
+            {
+                foreach (Process p in Process.GetProcessesByName(name))
+                {
+                    try { p.Kill(); p.WaitForExit(1500); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        public static int RunHidden(string file, string args)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo
+                {
+                    FileName = file,
+                    Arguments = args,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                using (Process p = Process.Start(psi))
+                {
+                    p.WaitForExit(10000);
+                    return p.ExitCode;
+                }
+            }
+            catch
+            {
+                return -1;
+            }
+        }
+
+        private static void TryDeleteFile(string path)
+        {
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+        }
+    }
+
+    internal sealed class SetupForm : Form
+    {
+        private readonly TextBox _dirBox;
+        private readonly Button _browseBtn;
+        private readonly CheckBox _chkDesktop;
+        private readonly CheckBox _chkStartMenu;
+        private readonly CheckBox _chkService;
+        private readonly CheckBox _chkLaunch;
+        private readonly ProgressBar _progress;
+        private readonly Label _statusLabel;
+        private readonly Button _installBtn;
+        private readonly Button _closeBtn;
+        private readonly PrivateFontCollection _pfc = new PrivateFontCollection();
+        private FontFamily _brandFamily;
+        private readonly float _dpiScale = 1.0f;
+
+        private int S(int px)
+        {
+            return (int)Math.Round(px * _dpiScale);
+        }
+
+        public SetupForm()
+        {
+            using (Graphics g = CreateGraphics())
+            {
+                _dpiScale = Math.Max(1.0f, g.DpiX / 96.0f);
+            }
+
+            AutoScaleMode = AutoScaleMode.None;
+            Text = "OhiBoard 安装向导";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = true;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(S(600), S(456));
+            BackColor = Color.White;
+            Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
+
+            try
+            {
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("OhiBoard.ico"))
+                {
+                    if (s != null) Icon = new Icon(s);
+                }
+            }
+            catch { }
+
+            // Header Banner
+            Panel header = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = S(116),
+                BackColor = Color.FromArgb(24, 78, 58)
+            };
+            Controls.Add(header);
+
+            PictureBox logo = new PictureBox
+            {
+                Size = new Size(S(72), S(72)),
+                Location = new Point(S(26), S(22)),
+                SizeMode = PictureBoxSizeMode.Zoom,
+                BackColor = Color.Transparent
+            };
+            try
+            {
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("OhiBoard_256.png"))
+                {
+                    if (s != null) logo.Image = Image.FromStream(s);
+                }
+            }
+            catch { }
+            header.Controls.Add(logo);
+
+            try
+            {
+                using (Stream fs = Assembly.GetExecutingAssembly().GetManifestResourceStream("megamaru.ttf"))
+                {
+                    if (fs != null)
+                    {
+                        byte[] fontBytes = new byte[fs.Length];
+                        fs.Read(fontBytes, 0, fontBytes.Length);
+                        IntPtr ptr = Marshal.AllocCoTaskMem(fontBytes.Length);
+                        Marshal.Copy(fontBytes, 0, ptr, fontBytes.Length);
+                        _pfc.AddMemoryFont(ptr, fontBytes.Length);
+                        Marshal.FreeCoTaskMem(ptr);
+                        if (_pfc.Families.Length > 0) _brandFamily = _pfc.Families[0];
+                    }
+                }
+            }
+            catch { }
+
+            Label title = new Label
+            {
+                Text = "OhiBoard",
+                ForeColor = Color.White,
+                Font = _brandFamily != null ? new Font(_brandFamily, 20f, FontStyle.Regular) : new Font("Microsoft YaHei UI", 18f, FontStyle.Bold),
+                AutoSize = true,
+                Location = new Point(S(114), S(20))
+            };
+            header.Controls.Add(title);
+
+            // Place version badge dynamically to the right of measured OhiBoard wordmark
+            Size titleSize = TextRenderer.MeasureText(title.Text, title.Font);
+            Label ver = new Label
+            {
+                Text = "v" + Program.AppVersion,
+                ForeColor = Color.FromArgb(167, 243, 208),
+                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+                AutoSize = true,
+                Location = new Point(S(114) + titleSize.Width + S(6), S(32))
+            };
+            header.Controls.Add(ver);
+
+            Label sub = new Label
+            {
+                Text = "教室一体机无限白板 + 手势秒唤展台（.NET 10 免装版）",
+                ForeColor = Color.FromArgb(209, 250, 229),
+                Font = new Font("Microsoft YaHei UI", 9f),
+                AutoSize = true,
+                Location = new Point(S(116), S(74))
+            };
+            header.Controls.Add(sub);
+
+            int padX = S(28);
+            int contentW = ClientSize.Width - padX * 2;
+
+            // Install directory row
+            Label dirLbl = new Label
+            {
+                Text = "安装目录",
+                ForeColor = Color.FromArgb(71, 85, 105),
+                AutoSize = true,
+                Location = new Point(padX, S(136))
+            };
+            Controls.Add(dirLbl);
+
+            int browseW = S(88);
+            int rowH = S(32);
+            _dirBox = new TextBox
+            {
+                Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "OhiBoard"),
+                Location = new Point(padX, S(162)),
+                Width = contentW - browseW - S(10),
+                Height = rowH,
+                Font = new Font("Microsoft YaHei UI", 9.5f)
+            };
+            Controls.Add(_dirBox);
+
+            _browseBtn = new Button
+            {
+                Text = "浏览...",
+                Location = new Point(padX + _dirBox.Width + S(10), S(160)),
+                Size = new Size(browseW, rowH),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(241, 245, 249),
+                ForeColor = Color.FromArgb(30, 41, 59),
+                Cursor = Cursors.Hand
+            };
+            _browseBtn.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+            _browseBtn.Click += BrowseBtn_Click;
+            Controls.Add(_browseBtn);
+
+            // Checkboxes with generous vertical spacing
+            _chkDesktop = new CheckBox
+            {
+                Text = "创建桌面快捷方式 (OhiBoard)",
+                Checked = true,
+                AutoSize = true,
+                Location = new Point(padX, S(210)),
+                ForeColor = Color.FromArgb(30, 41, 59)
+            };
+            Controls.Add(_chkDesktop);
+
+            _chkStartMenu = new CheckBox
+            {
+                Text = "创建开始菜单快捷方式",
+                Checked = true,
+                AutoSize = true,
+                Location = new Point(padX, S(240)),
+                ForeColor = Color.FromArgb(30, 41, 59)
+            };
+            Controls.Add(_chkStartMenu);
+
+            _chkService = new CheckBox
+            {
+                Text = "安装展台抬臂自启服务 (展开自动打开 OhiBoard)",
+                Checked = true,
+                AutoSize = true,
+                Location = new Point(padX, S(270)),
+                ForeColor = Color.FromArgb(30, 41, 59)
+            };
+            Controls.Add(_chkService);
+
+            _chkLaunch = new CheckBox
+            {
+                Text = "安装完成后立即启动 OhiBoard",
+                Checked = true,
+                AutoSize = true,
+                Location = new Point(padX, S(300)),
+                ForeColor = Color.FromArgb(30, 41, 59)
+            };
+            Controls.Add(_chkLaunch);
+
+            // Progress & status
+            _statusLabel = new Label
+            {
+                Text = "准备就绪，点击“立即安装”开始。",
+                ForeColor = Color.FromArgb(100, 116, 139),
+                AutoSize = false,
+                Location = new Point(padX, S(340)),
+                Size = new Size(contentW, S(24))
+            };
+            Controls.Add(_statusLabel);
+
+            _progress = new ProgressBar
+            {
+                Location = new Point(padX, S(368)),
+                Size = new Size(contentW, S(14)),
+                Minimum = 0,
+                Maximum = 100
+            };
+            Controls.Add(_progress);
+
+            // Action buttons (generous width so Chinese text never clips at any DPI)
+            int cancelW = S(84);
+            int installW = S(132);
+            int btnH = S(38);
+            int btnY = S(398);
+
+            _closeBtn = new Button
+            {
+                Text = "取消",
+                Location = new Point(ClientSize.Width - padX - cancelW, btnY),
+                Size = new Size(cancelW, btnH),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(241, 245, 249),
+                ForeColor = Color.FromArgb(51, 65, 85),
+                Cursor = Cursors.Hand
+            };
+            _closeBtn.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+            _closeBtn.Click += delegate { Close(); };
+            Controls.Add(_closeBtn);
+
+            _installBtn = new Button
+            {
+                Text = "立即安装",
+                Location = new Point(_closeBtn.Left - S(10) - installW, btnY),
+                Size = new Size(installW, btnH),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(37, 99, 235),
+                ForeColor = Color.White,
+                Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            _installBtn.FlatAppearance.BorderSize = 0;
+            _installBtn.Click += InstallBtn_Click;
+            Controls.Add(_installBtn);
+        }
+
+        private void BrowseBtn_Click(object sender, EventArgs e)
+        {
+            using (FolderBrowserDialog dlg = new FolderBrowserDialog())
+            {
+                dlg.Description = "请选择 OhiBoard 安装目录";
+                dlg.SelectedPath = _dirBox.Text;
+                if (dlg.ShowDialog() == DialogResult.OK)
+                {
+                    string sel = dlg.SelectedPath;
+                    if (!sel.EndsWith("OhiBoard", StringComparison.OrdinalIgnoreCase))
+                    {
+                        sel = Path.Combine(sel, "OhiBoard");
+                    }
+                    _dirBox.Text = sel;
+                }
+            }
+        }
+
+        private void InstallBtn_Click(object sender, EventArgs e)
+        {
+            string targetDir = _dirBox.Text.Trim();
+            if (string.IsNullOrEmpty(targetDir))
+            {
+                MessageBox.Show("请先选择有效的安装路径。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            bool makeDesktop = _chkDesktop.Checked;
+            bool makeStartMenu = _chkStartMenu.Checked;
+            bool installSvc = _chkService.Checked;
+            bool launchAfter = _chkLaunch.Checked;
+
+            _installBtn.Enabled = false;
+            _browseBtn.Enabled = false;
+            _dirBox.Enabled = false;
+            _chkDesktop.Enabled = false;
+            _chkStartMenu.Enabled = false;
+            _chkService.Enabled = false;
+            _chkLaunch.Enabled = false;
+
+            Thread worker = new Thread(delegate()
+            {
+                try
+                {
+                    PerformInstall(targetDir, makeDesktop, makeStartMenu, installSvc, launchAfter);
+                }
+                catch (Exception ex)
+                {
+                    Invoke(new Action(delegate()
+                    {
+                        _statusLabel.Text = "安装失败：" + ex.Message;
+                        _installBtn.Enabled = true;
+                        _browseBtn.Enabled = true;
+                        _dirBox.Enabled = true;
+                        MessageBox.Show("安装失败：\n" + ex.Message, "安装错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }));
+                }
+            });
+            worker.IsBackground = true;
+            worker.Start();
+        }
+
+        private void UpdateProgress(int pct, string msg)
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action<int, string>(UpdateProgress), pct, msg);
+                return;
+            }
+            _progress.Value = Math.Max(0, Math.Min(100, pct));
+            _statusLabel.Text = msg;
+        }
+
+        private void PerformInstall(string targetDir, bool makeDesktop, bool makeStartMenu, bool installSvc, bool launchAfter)
+        {
+            UpdateProgress(5, "正在停止旧进程与服务...");
+            Program.KillProcessByName("OhiBoard");
+            Program.RunHidden("sc.exe", "stop " + Program.ServiceName);
+            Thread.Sleep(500);
+
+            Directory.CreateDirectory(targetDir);
+
+            // Clean legacy v1.0.x loose .NET runtime DLLs & foreign locale folders on upgrade so targetDir stays spotless!
+            UpdateProgress(8, "正在整理安装目录...");
+            CleanupLegacyLooseFiles(targetDir);
+
+            // Extract embedded payload.zip
+            UpdateProgress(10, "正在解压 OhiBoard 文件...");
+            long totalBytes = 0;
+            using (Stream zipStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
+            {
+                if (zipStream == null) throw new Exception("安装包缺少内嵌 payload.zip 资源！");
+
+                using (ZipArchive archive = new ZipArchive(zipStream, ZipArchiveMode.Read))
+                {
+                    int totalEntries = Math.Max(1, archive.Entries.Count);
+                    int done = 0;
+                    foreach (ZipArchiveEntry entry in archive.Entries)
+                    {
+                        string rel = entry.FullName.Replace('/', '\\').TrimStart('\\');
+                        if (string.IsNullOrEmpty(rel)) continue;
+                        string fullPath = Path.Combine(targetDir, rel);
+
+                        if (entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\"))
+                        {
+                            Directory.CreateDirectory(fullPath);
+                        }
+                        else
+                        {
+                            string parent = Path.GetDirectoryName(fullPath);
+                            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                            using (Stream es = entry.Open())
+                            using (FileStream fs = new FileStream(fullPath, FileMode.Create, FileAccess.Write))
+                            {
+                                es.CopyTo(fs);
+                            }
+                            totalBytes += entry.Length;
+                        }
+
+                        done++;
+                        if (done % 10 == 0 || done == totalEntries)
+                        {
+                            int pct = 10 + (int)(70.0 * done / totalEntries);
+                            UpdateProgress(pct, string.Format("正在解压文件 ({0}/{1})...", done, totalEntries));
+                        }
+                    }
+                }
+            }
+
+            string mainExe = Path.Combine(targetDir, "OhiBoard.exe");
+            string uninstallExe = Path.Combine(targetDir, "Uninstall.exe");
+
+            // Copy self as Uninstall.exe
+            UpdateProgress(82, "正在生成卸载程序与注册系统信息...");
+            string selfExe = Assembly.GetExecutingAssembly().Location;
+            if (!string.Equals(selfExe, uninstallExe, StringComparison.OrdinalIgnoreCase))
+            {
+                File.Copy(selfExe, uninstallExe, true);
+            }
+
+            // Register in Windows Add/Remove Programs
+            using (RegistryKey key = Registry.LocalMachine.CreateSubKey(Program.UninstallRegPath))
+            {
+                if (key != null)
+                {
+                    key.SetValue("DisplayName", "OhiBoard 教室无限白板与展台");
+                    key.SetValue("DisplayVersion", Program.AppVersion);
+                    key.SetValue("Publisher", "OhiBoard");
+                    key.SetValue("InstallLocation", targetDir);
+                    key.SetValue("DisplayIcon", mainExe);
+                    key.SetValue("UninstallString", "\"" + uninstallExe + "\" --uninstall");
+                    key.SetValue("EstimatedSize", (int)(totalBytes / 1024), RegistryValueKind.DWord);
+                    key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+                    key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+                }
+            }
+
+            // Create Shortcuts
+            UpdateProgress(88, "正在创建快捷方式...");
+            if (makeDesktop)
+            {
+                string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "OhiBoard.lnk");
+                CreateShortcut(desktopLnk, mainExe, "", targetDir, "OhiBoard 教室无限白板与展台");
+            }
+            if (makeStartMenu)
+            {
+                string smDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu), "Programs", Program.AppName);
+                Directory.CreateDirectory(smDir);
+                CreateShortcut(Path.Combine(smDir, "OhiBoard.lnk"), mainExe, "", targetDir, "OhiBoard 教室无限白板与展台");
+                CreateShortcut(Path.Combine(smDir, "卸载 OhiBoard.lnk"), uninstallExe, "--uninstall", targetDir, "卸载 OhiBoard");
+            }
+
+            // Optional: Configure & install CustomOneKeyStart service pointing directly to installed app\OhiBoard.exe
+            if (installSvc)
+            {
+                UpdateProgress(93, "正在配置并安装展台抬臂自启服务...");
+                string svcDir = Path.Combine(targetDir, "service");
+                string svcExe = Path.Combine(svcDir, "CustomOneKeyStart.exe");
+                string svcIni = Path.Combine(svcDir, "config.ini");
+                string realAppExe = Path.Combine(targetDir, "app", "OhiBoard.exe");
+                if (!File.Exists(realAppExe)) realAppExe = mainExe;
+                if (File.Exists(svcExe))
+                {
+                    WriteServiceConfig(svcIni, realAppExe);
+                    Program.RunHidden("sc.exe", "delete " + Program.ServiceName);
+                    Thread.Sleep(500);
+                    Program.RunHidden("sc.exe", string.Format("create {0} binPath= \"\\\"{1}\\\"\" start= auto obj= LocalSystem DisplayName= \"OhiBoard 展台抬臂自启服务\"", Program.ServiceName, svcExe));
+                    Program.RunHidden("sc.exe", string.Format("failure {0} reset= 86400 actions= restart/5000/restart/10000/restart/30000", Program.ServiceName));
+                    Program.RunHidden("sc.exe", "start " + Program.ServiceName);
+                }
+            }
+
+            UpdateProgress(100, "安装完成！");
+
+            Invoke(new Action(delegate()
+            {
+                _closeBtn.Text = "完成";
+                MessageBox.Show("OhiBoard 已成功安装到：\n" + targetDir, "安装完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (launchAfter && File.Exists(mainExe))
+                {
+                    try
+                    {
+                        // Launch OhiBoard via explorer so it starts cleanly in the interactive desktop
+                        Process.Start(new ProcessStartInfo { FileName = mainExe, WorkingDirectory = targetDir, UseShellExecute = true });
+                    }
+                    catch { }
+                }
+                Close();
+            }));
+        }
+
+        private static void CleanupLegacyLooseFiles(string targetDir)
+        {
+            try
+            {
+                string[] legacyDirs = { "cs", "de", "es", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "tr", "zh-Hans", "zh-Hant", "app" };
+                foreach (string d in legacyDirs)
+                {
+                    string full = Path.Combine(targetDir, d);
+                    if (Directory.Exists(full))
+                    {
+                        try { Directory.Delete(full, true); } catch { }
+                    }
+                }
+                foreach (string f in Directory.GetFiles(targetDir))
+                {
+                    string ext = Path.GetExtension(f).ToLowerInvariant();
+                    string name = Path.GetFileName(f);
+                    if (ext == ".dll" || ext == ".pdb" || name.EndsWith(".deps.json", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".runtimeconfig.json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { File.Delete(f); } catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void WriteServiceConfig(string iniPath, string ohiBoardExe)
+        {
+            string content =
+                "; OhiBoard 展台抬臂自启服务配置（热重载，修改保存后自动生效）\r\n" +
+                "[Target]\r\n" +
+                "ExePath=" + ohiBoardExe + "\r\n" +
+                "Arguments=--camera\r\n" +
+                "WorkingDirectory=\r\n" +
+                "ProcessName=OhiBoard\r\n" +
+                "LaunchCooldownMs=600\r\n\r\n" +
+                "[Camera]\r\n" +
+                "Enabled=true\r\n" +
+                "Mode=Zhihui\r\n" +
+                "CloseOnFold=false\r\n" +
+                "ArmLiftVid=1BCF\r\n" +
+                "ArmLiftPid=2289\r\n" +
+                "OpenKeyValues=1\r\n" +
+                "CloseKeyValues=3\r\n" +
+                "PollIntervalMs=100\r\n" +
+                "DeviceNameFilter=\r\n" +
+                "VerifyVendorSignature=true\r\n" +
+                "MaxKeyValue=15\r\n\r\n" +
+                "[Serial]\r\n" +
+                "Enabled=false\r\n" +
+                "PortName=COM1\r\n" +
+                "BaudRate=19200\r\n" +
+                "SendAck=true\r\n\r\n" +
+                "[Logging]\r\n" +
+                "Enabled=true\r\n" +
+                "LogPath=CustomOneKeyStart.log\r\n" +
+                "LogZeroValues=false\r\n";
+
+            File.WriteAllText(iniPath, content, new UTF8Encoding(false));
+        }
+
+        private static void CreateShortcut(string lnkPath, string targetPath, string args, string workDir, string description)
+        {
+            try
+            {
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                if (shellType == null) return;
+                object shell = Activator.CreateInstance(shellType);
+                object shortcut = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
+                Type scType = shortcut.GetType();
+                scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut, new object[] { targetPath });
+                scType.InvokeMember("Arguments", BindingFlags.SetProperty, null, shortcut, new object[] { args ?? "" });
+                scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, shortcut, new object[] { workDir });
+                scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, shortcut, new object[] { targetPath + ",0" });
+                scType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { description });
+                scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
+            }
+            catch { }
+        }
+    }
+}

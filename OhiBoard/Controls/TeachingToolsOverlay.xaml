@@ -1,0 +1,103 @@
+<UserControl x:Class="OhiBoard.Controls.TeachingToolsOverlay"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Visibility="Collapsed">
+    <Grid>
+        <!-- 1. Spotlight Overlay -->
+        <Grid x:Name="SpotlightLayer" Visibility="Collapsed"
+              Background="Transparent"
+              MouseDown="Spotlight_MouseDown"
+              MouseMove="Spotlight_MouseMove"
+              MouseUp="Spotlight_MouseUp"
+              MouseWheel="Spotlight_MouseWheel"
+              TouchDown="Spotlight_TouchDown"
+              TouchMove="Spotlight_TouchMove"
+              TouchUp="Spotlight_TouchUp">
+            <Path x:Name="SpotlightMask" Fill="#CC000000"/>
+            <Border HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,22"
+                    Background="{StaticResource FlatSurfaceBrush}" CornerRadius="14" Padding="10,6"
+                    BorderBrush="{StaticResource FlatSurfaceBorderBrush}" BorderThickness="1">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="20" ShadowDepth="4" Opacity="0.2" Color="#0F172A"/>
+                </Border.Effect>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="聚光灯" Foreground="#0F172A" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" Margin="6,0,10,0"/>
+                    <Button x:Name="SpotShapeBtn" Content="圆/方" Style="{StaticResource PillButtonStyle}" Height="34" Margin="2,0" Click="ToggleSpotShape_Click"/>
+                    <Button Content="放大" Style="{StaticResource PillButtonStyle}" Height="34" Margin="2,0" Click="SpotGrow_Click"/>
+                    <Button Content="缩小" Style="{StaticResource PillButtonStyle}" Height="34" Margin="2,0" Click="SpotShrink_Click"/>
+                    <Rectangle Width="1" Height="22" Fill="#E2E8F0" Margin="6,0"/>
+                    <Button Content="退出" Style="{StaticResource DangerPillButtonStyle}" Height="34" Click="CloseAllTools_Click"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- 2. Screen Curtain Overlay -->
+        <Grid x:Name="CurtainLayer" Visibility="Collapsed" Background="Transparent">
+            <Border x:Name="CurtainShade"
+                    Background="#FA1E293B"
+                    BorderBrush="#FF2563EB"
+                    BorderThickness="0,0,0,3"
+                    VerticalAlignment="Top"
+                    Height="420"
+                    Cursor="SizeNS"
+                    MouseDown="Curtain_MouseDown"
+                    MouseMove="Curtain_MouseMove"
+                    MouseUp="Curtain_MouseUp"
+                    TouchDown="Curtain_TouchDown"
+                    TouchMove="Curtain_TouchMove"
+                    TouchUp="Curtain_TouchUp">
+                <Grid>
+                    <TextBlock Text="上下拖动幕布逐步揭晓" Foreground="#64748B" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <Border Width="76" Height="6" CornerRadius="3" Background="#93C5FD" VerticalAlignment="Bottom" Margin="0,0,0,10"/>
+                </Grid>
+            </Border>
+            <Border HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,22"
+                    Background="{StaticResource FlatSurfaceBrush}" CornerRadius="14" Padding="8,5"
+                    BorderBrush="{StaticResource FlatSurfaceBorderBrush}" BorderThickness="1">
+                <StackPanel Orientation="Horizontal">
+                    <Button Content="全遮" Style="{StaticResource PillButtonStyle}" Height="34" Margin="2,0" Click="CurtainFull_Click"/>
+                    <Button Content="半遮" Style="{StaticResource PillButtonStyle}" Height="34" Margin="2,0" Click="CurtainHalf_Click"/>
+                    <Rectangle Width="1" Height="22" Fill="#E2E8F0" Margin="6,0"/>
+                    <Button Content="关闭遮幕" Style="{StaticResource DangerPillButtonStyle}" Height="34" Click="CloseAllTools_Click"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- 3. Split-Screen Comparison View (2-way / 4-way) -->
+        <Grid x:Name="CompareLayer" Visibility="Collapsed" Background="#FF0F172A">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <!-- Split Panes Container (Full-bleed top!) -->
+            <UniformGrid x:Name="CompareGrid" Grid.Row="0" Columns="2" Rows="1" Margin="8"/>
+
+            <!-- Clean Bottom Flat Control + Snapshot Picker Bar -->
+            <Border Grid.Row="1" Background="{StaticResource FlatSurfaceBrush}" Padding="14,8" BorderBrush="#1E0F172A" BorderThickness="0,1,0,0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="Split2Btn" Content="2分屏" Style="{StaticResource PillButtonStyle}" Height="38" Margin="2,0" Click="SetSplit2_Click"/>
+                        <Button x:Name="Split4Btn" Content="4分屏" Style="{StaticResource PillButtonStyle}" Height="38" Margin="2,0" Click="SetSplit4_Click"/>
+                        <ToggleButton x:Name="CompareInkBtn" Content="批注" Style="{StaticResource DockToggleStyle}" Height="38" MinWidth="56" Margin="6,0,2,0" Click="CompareInkToggle_Click"/>
+                        <Button Content="清批注" Style="{StaticResource PillButtonStyle}" Height="38" Margin="2,0" Click="ClearCompareInk_Click"/>
+                        <Button Content="导入图片" Style="{StaticResource PillButtonStyle}" Height="38" Margin="2,0" Click="ImportCompareImage_Click"/>
+                        <Rectangle Width="1" Height="24" Fill="#E2E8F0" Margin="8,0"/>
+                    </StackPanel>
+
+                    <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center">
+                        <StackPanel x:Name="CompareThumbStrip" Orientation="Horizontal"/>
+                    </ScrollViewer>
+
+                    <Button Grid.Column="2" Content="返回" Style="{StaticResource DockPrimaryButtonStyle}" Height="38" MinWidth="68" Margin="10,0,0,0" Click="CloseAllTools_Click"/>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

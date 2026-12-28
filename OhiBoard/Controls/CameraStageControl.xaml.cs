@@ -1,0 +1,919 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using OhiBoard.Hardware;
+using OhiBoard.Models;
+
+namespace OhiBoard.Controls;
+
+public partial class CameraStageControl : UserControl, IDisposable
+{
+    private readonly MediaFoundationCamera _camera = new();
+    private List<CameraDeviceDescriptor> _devices = new();
+    private List<CameraResolutionOption> _resolutions = new();
+    private bool _suppressSelection;
+
+    private WriteableBitmap? _writeableBitmap;
+    // Race-free 3-buffer pool: capture writes _writeBuf -> swaps into _readyBuf -> UI swaps into _displayBuf
+    private byte[]? _writeBuf;
+    private byte[]? _readyBuf;
+    private byte[]? _displayBuf;
+    private readonly object _frameLock = new();
+    private int _readyW, _readyH, _readyStride;
+    private volatile bool _frameDirty;
+    private int _renderQueued;
+    private volatile bool _isFrozen;
+    private volatile bool _stageVisible;
+    private int _startGeneration;
+    private readonly SemaphoreSlim _cameraOpLock = new(1, 1);
+
+    private double _zoom = 1.0;
+    private double _rotation = 0.0;
+    private bool _mirrorH = false;
+    private double _panX = 0.0;
+    private double _panY = 0.0;
+
+    // Touch / Mouse pan & pinch for live camera
+    private bool _mousePanning;
+    private Point _mouseLast;
+    private readonly Dictionary<int, Point> _touchPts = new();
+    private Point _pinchCenter;
+    private double _pinchDist;
+
+    // Camera annotation mode & quick pen colors
+    private bool _isAnnotating = false;
+    private static readonly string[] CamColorPresets =
+    [
+        "#EF4444", "#2563EB", "#FFFFFF", "#111827",
+        "#22C55E", "#F59E0B", "#FACC15", "#A855F7"
+    ];
+    private readonly List<Color> _recentCamColors =
+    [
+        (Color)ColorConverter.ConvertFromString("#FFFFFF"),
+        (Color)ColorConverter.ConvertFromString("#EF4444"),
+        (Color)ColorConverter.ConvertFromString("#2563EB")
+    ];
+
+    // FPS counter
+    private int _frameCount;
+    private DateTime _fpsTime = DateTime.UtcNow;
+
+    // Hardware slider suppression
+    private bool _suppressPropEvents;
+    private CameraPropRange _brightnessRange = new();
+    private CameraPropRange _contrastRange = new();
+    private CameraPropRange _exposureRange = new();
+    private CameraPropRange _focusRange = new();
+
+    public List<CapturedSnapshot> Snapshots { get; } = new();
+    public AppSettings Settings { get; set; } = new();
+
+    public event Action<BitmapSource>? PasteToBoardRequested;
+    public event Action? ToggleDockModeRequested;
+    public event Action? OpenCompareRequested;
+    public event Action<string>? ToastMessage;
+    public event Action<bool, bool>? StreamingStateChanged; // (isStreaming, isTransitioning)
+
+    public CameraStageControl()
+    {
+        InitializeComponent();
+
+        // Configure transparent whiteboard-grade ink canvas on camera stage
+        CamInkCanvas.Page.BackgroundColor = Colors.Transparent;
+        CamInkCanvas.PenColor = Color.FromRgb(239, 68, 68); // Red marking pen default for white paper
+        CamInkCanvas.PenThickness = 4.5;
+        CamInkCanvas.HighlighterThickness = 24.0;
+        CamInkCanvas.EraserRadius = 30.0;
+        CamInkCanvas.PalmEraserThresholdPx = 32.0;
+        CamInkCanvas.RedrawAll();
+
+        CamPenColorDot.Fill = new SolidColorBrush(CamInkCanvas.PenColor);
+        RebuildCamQuickColors();
+
+        CamPenColorPicker.ColorSelected += c => ApplyCamPenColor(c, recordRecent: true);
+        CamEraserPopover.RadiusChanged += r => CamInkCanvas.EraserRadius = r;
+        CamEraserPopover.SlideClearConfirmed += () =>
+        {
+            CamInkCanvas.ClearPage();
+            CloseCamPopovers();
+            ToastMessage?.Invoke("已清空展台批注（可点撤销恢复）");
+        };
+
+        _camera.FrameReady += Camera_FrameReady;
+        _camera.ErrorOccurred += msg => Dispatcher.BeginInvoke(() =>
+        {
+            StatusOverlay.Visibility = Visibility.Visible;
+            StatusText.Text = msg;
+        });
+    }
+
+    public void ActivateCamera()
+    {
+        _stageVisible = true;
+        CamInkCanvas.PalmEraserThresholdPx = Settings.PalmEraserThresholdPx;
+        if (_devices.Count == 0)
+        {
+            RefreshDevices(autoStart: true);
+        }
+        else if (!_camera.IsRunning && CameraCombo.SelectedItem is CameraDeviceDescriptor dev)
+        {
+            StartSelectedCamera(dev);
+        }
+    }
+
+    public async void DeactivateCamera(bool keepWarm)
+    {
+        _stageVisible = false;
+        CloseCamPopovers();
+        CamInkCanvas.ResetActiveInput();
+        if (!keepWarm)
+        {
+            int gen = Interlocked.Increment(ref _startGeneration);
+            StreamingStateChanged?.Invoke(false, true);
+            await _cameraOpLock.WaitAsync();
+            try
+            {
+                if (gen == _startGeneration)
+                {
+                    await Task.Run(() => _camera.Stop());
+                }
+            }
+            finally
+            {
+                _cameraOpLock.Release();
+                StreamingStateChanged?.Invoke(_camera.IsRunning, false);
+            }
+        }
+    }
+
+    public void UpdateDockModeLabel(bool isDocked)
+    {
+        DockModeText.Text = isDocked ? "全屏" : "分屏";
+    }
+
+    public void TriggerRotate90() => Rotate90_Click(this, new RoutedEventArgs());
+    public void TriggerZoomIn() => ZoomIn_Click(this, new RoutedEventArgs());
+    public void TriggerZoomOut() => ZoomOut_Click(this, new RoutedEventArgs());
+    public void TriggerSnapshot() => CaptureSnapshot_Click(this, new RoutedEventArgs());
+
+    public BitmapSource? GetCurrentDisplayBitmap()
+    {
+        lock (_frameLock)
+        {
+            if (_writeableBitmap == null) return null;
+            var clone = _writeableBitmap.Clone();
+            clone.Freeze();
+            return ApplyCurrentTransformToBitmap(clone);
+        }
+    }
+
+    #region Camera Whiteboard Annotation Tools & Anchored Popovers
+
+    private void SelectCamTool(BoardTool tool, bool annotate)
+    {
+        _isAnnotating = annotate;
+        CamInkCanvas.IsHitTestVisible = annotate;
+        if (annotate)
+        {
+            CamInkCanvas.CurrentTool = tool;
+        }
+        CamPenBtn.IsChecked = annotate && tool == BoardTool.Pen;
+        CamHighlightBtn.IsChecked = annotate && tool == BoardTool.Highlighter;
+        CamEraserBtn.IsChecked = annotate && tool == BoardTool.Eraser;
+        CamPanBtn.IsChecked = !annotate;
+        RebuildCamQuickColors();
+    }
+
+    private void ApplyCamPenColor(Color c, bool recordRecent)
+    {
+        CamInkCanvas.PenColor = c;
+        CamPenColorDot.Fill = new SolidColorBrush(c);
+        if (recordRecent)
+        {
+            bool exists = _recentCamColors.Any(x => x.R == c.R && x.G == c.G && x.B == c.B);
+            if (!exists)
+            {
+                _recentCamColors.Insert(0, c);
+                while (_recentCamColors.Count > 3) _recentCamColors.RemoveAt(_recentCamColors.Count - 1);
+            }
+        }
+        RebuildCamQuickColors();
+    }
+
+    private void RebuildCamQuickColors()
+    {
+        if (CamQuickColorBar == null) return;
+        CamQuickColorBar.Children.Clear();
+        Color active = CamInkCanvas.PenColor;
+
+        foreach (Color c in _recentCamColors)
+        {
+            Color col = c;
+            bool isSelected = _isAnnotating && CamInkCanvas.CurrentTool is BoardTool.Pen or BoardTool.Highlighter
+                              && active.R == col.R && active.G == col.G && active.B == col.B;
+
+            var outer = new Border
+            {
+                Width = 24,
+                Height = 24,
+                CornerRadius = new CornerRadius(12),
+                Margin = new Thickness(2, 0, 2, 0),
+                Padding = new Thickness(2),
+                Background = isSelected ? new SolidColorBrush(Color.FromRgb(235, 243, 255)) : Brushes.Transparent,
+                BorderBrush = isSelected ? new SolidColorBrush(Color.FromRgb(37, 99, 235)) : Brushes.Transparent,
+                BorderThickness = new Thickness(1.6),
+                Cursor = Cursors.Hand,
+                ToolTip = $"快捷颜色 #{col.R:X2}{col.G:X2}{col.B:X2}"
+            };
+            var dot = new Border
+            {
+                CornerRadius = new CornerRadius(9),
+                Background = new SolidColorBrush(col),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(65, 15, 23, 42)),
+                BorderThickness = new Thickness(1)
+            };
+            outer.Child = dot;
+            outer.MouseLeftButtonUp += (_, _) =>
+            {
+                if (!_isAnnotating || CamInkCanvas.CurrentTool is not (BoardTool.Pen or BoardTool.Highlighter))
+                {
+                    SelectCamTool(BoardTool.Pen, annotate: true);
+                }
+                ApplyCamPenColor(col, recordRecent: false);
+                CloseCamPopovers();
+            };
+            CamQuickColorBar.Children.Add(outer);
+        }
+    }
+
+    private void CamPen_Click(object sender, RoutedEventArgs e)
+    {
+        bool already = _isAnnotating && CamInkCanvas.CurrentTool == BoardTool.Pen;
+        SelectCamTool(BoardTool.Pen, annotate: true);
+        if (already && CamPenPopover.Visibility != Visibility.Visible)
+        {
+            CamPenColorPicker.Configure("展台画笔颜色（常用：红 / 蓝 / 白）", CamInkCanvas.PenColor, CamColorPresets, showPatterns: false);
+            CamThicknessSlider.Minimum = 1;
+            CamThicknessSlider.Maximum = 28;
+            CamThicknessSlider.Value = CamInkCanvas.PenThickness;
+            CamThicknessLabel.Text = $"画笔粗细: {CamInkCanvas.PenThickness:0}";
+            OpenCamPopover(CamPenPopover, CamPenBtn);
+        }
+        else
+        {
+            CloseCamPopovers();
+        }
+    }
+
+    private void CamHighlight_Click(object sender, RoutedEventArgs e)
+    {
+        bool already = _isAnnotating && CamInkCanvas.CurrentTool == BoardTool.Highlighter;
+        SelectCamTool(BoardTool.Highlighter, annotate: true);
+        if (already && CamPenPopover.Visibility != Visibility.Visible)
+        {
+            CamPenColorPicker.Configure("展台荧光笔颜色", CamInkCanvas.PenColor, CamColorPresets, showPatterns: false);
+            CamThicknessSlider.Minimum = 10;
+            CamThicknessSlider.Maximum = 50;
+            CamThicknessSlider.Value = CamInkCanvas.HighlighterThickness;
+            CamThicknessLabel.Text = $"荧光笔宽度: {CamInkCanvas.HighlighterThickness:0}";
+            OpenCamPopover(CamPenPopover, CamHighlightBtn);
+        }
+        else
+        {
+            CloseCamPopovers();
+        }
+    }
+
+    private void CamEraser_Click(object sender, RoutedEventArgs e)
+    {
+        bool already = _isAnnotating && CamInkCanvas.CurrentTool == BoardTool.Eraser;
+        SelectCamTool(BoardTool.Eraser, annotate: true);
+        if (already && CamEraserPopover.Visibility != Visibility.Visible)
+        {
+            CamEraserPopover.Configure(CamInkCanvas.EraserRadius, "向右滑动清空批注  ››");
+            OpenCamPopover(CamEraserPopover, CamEraserBtn);
+        }
+        else
+        {
+            CloseCamPopovers();
+        }
+    }
+
+    private void CamPan_Click(object sender, RoutedEventArgs e)
+    {
+        SelectCamTool(BoardTool.PanSelect, annotate: false);
+        CloseCamPopovers();
+    }
+
+    private void CamUndo_Click(object sender, RoutedEventArgs e) => CamInkCanvas.Undo();
+    private void CamRedo_Click(object sender, RoutedEventArgs e) => CamInkCanvas.Redo();
+
+    private void CamThicknessSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (CamInkCanvas == null || CamThicknessLabel == null) return;
+        if (CamInkCanvas.CurrentTool == BoardTool.Highlighter)
+        {
+            CamInkCanvas.HighlighterThickness = e.NewValue;
+            CamThicknessLabel.Text = $"荧光笔宽度: {e.NewValue:0}";
+        }
+        else
+        {
+            CamInkCanvas.PenThickness = e.NewValue;
+            CamThicknessLabel.Text = $"画笔粗细: {e.NewValue:0}";
+        }
+    }
+
+    private void OpenCamPopover(FrameworkElement target, FrameworkElement anchor)
+    {
+        bool wasOpen = target.Visibility == Visibility.Visible && CamPopoverBackdrop.Visibility == Visibility.Visible;
+        CloseCamPopovers();
+        if (wasOpen) return;
+
+        CamPopoverBackdrop.Visibility = Visibility.Visible;
+        target.Visibility = Visibility.Visible;
+
+        double popupW = target.Width > 0 ? target.Width : 280;
+        Point anchorTopCenter = anchor.TranslatePoint(new Point(anchor.ActualWidth * 0.5, 0), CamRootGrid);
+        double maxLeft = Math.Max(16, CamRootGrid.ActualWidth - popupW - 16);
+        double left = Math.Clamp(anchorTopCenter.X - popupW * 0.5, 16, maxLeft);
+        double bottom = Math.Max(60, CamRootGrid.ActualHeight - anchorTopCenter.Y + 10);
+
+        Canvas.SetLeft(target, left);
+        Canvas.SetBottom(target, bottom);
+        target.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(130)));
+    }
+
+    private void CloseCamPopovers()
+    {
+        CamPopoverBackdrop.Visibility = Visibility.Collapsed;
+        CamPenPopover.Visibility = Visibility.Collapsed;
+        CamEraserPopover.Visibility = Visibility.Collapsed;
+        CameraAdjustPopup.Visibility = Visibility.Collapsed;
+    }
+
+    private void CamPopoverBackdrop_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource == CamPopoverBackdrop)
+        {
+            CloseCamPopovers();
+        }
+    }
+
+    #endregion
+
+    private void RefreshDevices(bool autoStart)
+    {
+        _suppressSelection = true;
+        _devices = MediaFoundationCamera.EnumerateDevices();
+        CameraCombo.ItemsSource = _devices;
+
+        if (_devices.Count == 0)
+        {
+            StatusOverlay.Visibility = Visibility.Visible;
+            StatusText.Text = "未检测到可用摄像头/展台，请检查 USB 连接";
+            _suppressSelection = false;
+            return;
+        }
+
+        int idx = 0;
+        if (!string.IsNullOrWhiteSpace(Settings.PreferredCameraName))
+        {
+            int savedIdx = _devices.FindIndex(d => d.FriendlyName.Equals(Settings.PreferredCameraName, StringComparison.OrdinalIgnoreCase));
+            if (savedIdx >= 0) idx = savedIdx;
+        }
+        else
+        {
+            int realIdx = _devices.FindIndex(d => !d.FriendlyName.Contains("Virtual", StringComparison.OrdinalIgnoreCase) &&
+                                                  !d.FriendlyName.Contains("OBS", StringComparison.OrdinalIgnoreCase));
+            if (realIdx >= 0) idx = realIdx;
+        }
+
+        CameraCombo.SelectedIndex = idx;
+        _suppressSelection = false;
+
+        if (autoStart)
+        {
+            StartSelectedCamera(_devices[idx]);
+        }
+    }
+
+    private async void StartSelectedCamera(CameraDeviceDescriptor dev, int? reqW = null, int? reqH = null)
+    {
+        int gen = Interlocked.Increment(ref _startGeneration);
+        StatusOverlay.Visibility = Visibility.Visible;
+        StatusText.Text = $"正在切换 {dev.FriendlyName} ...";
+        _isFrozen = false;
+        FreezeBtn.IsChecked = false;
+        FreezeBadge.Visibility = Visibility.Collapsed;
+
+        int w = reqW ?? Settings.PreferredCameraWidth;
+        int h = reqH ?? Settings.PreferredCameraHeight;
+
+        StreamingStateChanged?.Invoke(false, true);
+        bool ok = false;
+        await _cameraOpLock.WaitAsync();
+        try
+        {
+            if (gen != _startGeneration) return;
+            ok = await Task.Run(() => _camera.Start(dev.SymbolicLink, w, h));
+        }
+        finally
+        {
+            _cameraOpLock.Release();
+        }
+
+        if (gen != _startGeneration) return;
+        StreamingStateChanged?.Invoke(ok, false);
+
+        if (!ok)
+        {
+            StatusOverlay.Visibility = Visibility.Visible;
+            return;
+        }
+
+        Settings.PreferredCameraName = dev.FriendlyName;
+        Settings.PreferredCameraWidth = _camera.Width;
+        Settings.PreferredCameraHeight = _camera.Height;
+        StatusOverlay.Visibility = Visibility.Visible;
+        StatusText.Text = $"已连接 {dev.FriendlyName} ({_camera.Width}×{_camera.Height} {_camera.ActiveFormatName})，等待视频画面...";
+        FpsLabel.Text = $"{_camera.Width}×{_camera.Height}";
+
+        _suppressSelection = true;
+        _resolutions = _camera.GetSupportedResolutions();
+        ResCombo.ItemsSource = _resolutions;
+        int resIdx = _resolutions.FindIndex(r => r.Width == _camera.Width && r.Height == _camera.Height);
+        if (resIdx >= 0) ResCombo.SelectedIndex = resIdx;
+        _suppressSelection = false;
+
+        LoadHardwareProps();
+    }
+
+    private void Camera_FrameReady(byte[] bgra, int w, int h, int stride)
+    {
+        // Skip all CPU copies & GPU uploads whenever frozen OR camera stage is hidden (saves 240 MB/s RAM bandwidth on 4K i5!)
+        if (_isFrozen || !_stageVisible) return;
+
+        int len = stride * h;
+        if (_writeBuf == null || _writeBuf.Length != len)
+        {
+            _writeBuf = new byte[len];
+        }
+        // Copy outside lock into dedicated capture-owned buffer
+        Buffer.BlockCopy(bgra, 0, _writeBuf, 0, len);
+
+        lock (_frameLock)
+        {
+            (_readyBuf, _writeBuf) = (_writeBuf, _readyBuf);
+            _readyW = w;
+            _readyH = h;
+            _readyStride = stride;
+            _frameDirty = true;
+        }
+
+        // Event-driven UI present (zero idle CompositionTarget.Rendering spin!)
+        if (Interlocked.CompareExchange(ref _renderQueued, 1, 0) == 0)
+        {
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, PresentLatestFrame);
+        }
+    }
+
+    private void PresentLatestFrame()
+    {
+        Interlocked.Exchange(ref _renderQueued, 0);
+        if (!_frameDirty || _isFrozen) return;
+
+        int w, h, stride;
+        lock (_frameLock)
+        {
+            if (!_frameDirty || _readyBuf == null || _readyW <= 0 || _readyH <= 0) return;
+            (_displayBuf, _readyBuf) = (_readyBuf, _displayBuf);
+            w = _readyW;
+            h = _readyH;
+            stride = _readyStride;
+            _frameDirty = false;
+        }
+
+        if (_displayBuf == null) return;
+
+        if (_writeableBitmap == null || _writeableBitmap.PixelWidth != w || _writeableBitmap.PixelHeight != h)
+        {
+            _writeableBitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null);
+            VideoImage.Source = _writeableBitmap;
+        }
+
+        _writeableBitmap.Lock();
+        try
+        {
+            unsafe
+            {
+                fixed (byte* src = _displayBuf)
+                {
+                    long byteCount = (long)stride * h;
+                    Buffer.MemoryCopy(src, _writeableBitmap.BackBuffer.ToPointer(), byteCount, byteCount);
+                }
+            }
+            _writeableBitmap.AddDirtyRect(new Int32Rect(0, 0, w, h));
+        }
+        finally
+        {
+            _writeableBitmap.Unlock();
+        }
+
+        if (StatusOverlay.Visibility == Visibility.Visible)
+        {
+            StatusOverlay.Visibility = Visibility.Collapsed;
+        }
+
+        _frameCount++;
+        double elapsed = (DateTime.UtcNow - _fpsTime).TotalSeconds;
+        if (elapsed >= 1.0)
+        {
+            double fps = _frameCount / elapsed;
+            string accel = _camera.UsingHardwareGpu ? "·硬件加速" : "";
+            FpsLabel.Text = $"{w}×{h}  {fps:0.0} FPS ({_camera.ActiveFormatName}{accel})";
+            _frameCount = 0;
+            _fpsTime = DateTime.UtcNow;
+        }
+    }
+
+    private void ApplyTransform()
+    {
+        CamScale.ScaleX = _mirrorH ? -_zoom : _zoom;
+        CamScale.ScaleY = _zoom;
+        CamRotate.Angle = _rotation;
+        CamTranslate.X = _panX;
+        CamTranslate.Y = _panY;
+    }
+
+    private BitmapSource ApplyCurrentTransformToBitmap(BitmapSource src)
+    {
+        if (Math.Abs(_rotation % 360) < 0.1 && !_mirrorH) return src;
+        var tg = new TransformGroup();
+        if (_mirrorH) tg.Children.Add(new ScaleTransform(-1, 1));
+        if (Math.Abs(_rotation % 360) > 0.1) tg.Children.Add(new RotateTransform(_rotation));
+        var tb = new TransformedBitmap(src, tg);
+        tb.Freeze();
+        return tb;
+    }
+
+    private BitmapSource? RenderCompositeFrame()
+    {
+        int w = Math.Max(640, (int)VideoStageHost.ActualWidth);
+        int h = Math.Max(480, (int)VideoStageHost.ActualHeight);
+
+        if (CamInkCanvas.Page.Strokes.Count == 0 && Math.Abs(_zoom - 1.0) < 0.02 && Math.Abs(_panX) < 2 && Math.Abs(_panY) < 2)
+        {
+            var native = GetCurrentDisplayBitmap();
+            if (native != null) return native;
+        }
+
+        var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(VideoStageHost);
+        rtb.Freeze();
+        return rtb;
+    }
+
+    private void AddToGallery(BitmapSource fullBmp)
+    {
+        double scale = 116.0 / Math.Max(1, fullBmp.PixelWidth);
+        var thumb = new TransformedBitmap(fullBmp, new ScaleTransform(scale, scale));
+        thumb.Freeze();
+
+        var snap = new CapturedSnapshot(fullBmp, thumb, $"照片 {Snapshots.Count + 1}");
+        Snapshots.Insert(0, snap);
+        if (Snapshots.Count > 24) Snapshots.RemoveAt(Snapshots.Count - 1);
+
+        RebuildGalleryUI();
+    }
+
+    private void RebuildGalleryUI()
+    {
+        GalleryList.Children.Clear();
+        GalleryPanel.Visibility = Snapshots.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        foreach (var snap in Snapshots)
+        {
+            var card = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(248, 250, 252)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(4),
+                Margin = new Thickness(0, 0, 0, 8),
+                Cursor = Cursors.Hand
+            };
+            var sp = new StackPanel();
+            sp.Children.Add(new Image { Source = snap.Thumbnail, Height = 70, Stretch = Stretch.Uniform });
+            sp.Children.Add(new TextBlock
+            {
+                Text = snap.Label + " · 贴白板",
+                Foreground = new SolidColorBrush(Color.FromRgb(71, 85, 105)),
+                FontSize = 10,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+            card.Child = sp;
+            card.MouseLeftButtonUp += (_, _) => PasteToBoardRequested?.Invoke(snap.FullImage);
+            GalleryList.Children.Add(card);
+        }
+    }
+
+    #region Camera Touch / Mouse Pan & Zoom
+
+    private void VideoStage_MouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (_isAnnotating) return;
+        _zoom = Math.Clamp(_zoom * (e.Delta > 0 ? 1.15 : 1.0 / 1.15), 0.5, 8.0);
+        ApplyTransform();
+    }
+
+    private void VideoStage_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.StylusDevice != null || _isAnnotating) return;
+        _mousePanning = true;
+        _mouseLast = e.GetPosition(VideoStageHost);
+        VideoStageHost.CaptureMouse();
+    }
+
+    private void VideoStage_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (e.StylusDevice != null || !_mousePanning) return;
+        Point cur = e.GetPosition(VideoStageHost);
+        _panX += cur.X - _mouseLast.X;
+        _panY += cur.Y - _mouseLast.Y;
+        _mouseLast = cur;
+        ApplyTransform();
+    }
+
+    private void VideoStage_MouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (e.StylusDevice != null) return;
+        _mousePanning = false;
+        VideoStageHost.ReleaseMouseCapture();
+    }
+
+    private void VideoStage_TouchDown(object sender, TouchEventArgs e)
+    {
+        if (_isAnnotating) return;
+        var pt = e.GetTouchPoint(VideoStageHost).Position;
+        _touchPts[e.TouchDevice.Id] = pt;
+        if (_touchPts.Count == 2)
+        {
+            var pts = _touchPts.Values.ToList();
+            _pinchCenter = new Point((pts[0].X + pts[1].X) * 0.5, (pts[0].Y + pts[1].Y) * 0.5);
+            _pinchDist = Math.Max(10, (pts[0] - pts[1]).Length);
+        }
+    }
+
+    private void VideoStage_TouchMove(object sender, TouchEventArgs e)
+    {
+        if (_isAnnotating || !_touchPts.ContainsKey(e.TouchDevice.Id)) return;
+        var cur = e.GetTouchPoint(VideoStageHost).Position;
+        var prev = _touchPts[e.TouchDevice.Id];
+        _touchPts[e.TouchDevice.Id] = cur;
+
+        if (_touchPts.Count == 1)
+        {
+            _panX += cur.X - prev.X;
+            _panY += cur.Y - prev.Y;
+            ApplyTransform();
+        }
+        else if (_touchPts.Count >= 2)
+        {
+            var pts = _touchPts.Values.Take(2).ToList();
+            var newCenter = new Point((pts[0].X + pts[1].X) * 0.5, (pts[0].Y + pts[1].Y) * 0.5);
+            double newDist = Math.Max(10, (pts[0] - pts[1]).Length);
+            _panX += newCenter.X - _pinchCenter.X;
+            _panY += newCenter.Y - _pinchCenter.Y;
+            _zoom = Math.Clamp(_zoom * (newDist / _pinchDist), 0.5, 8.0);
+            _pinchCenter = newCenter;
+            _pinchDist = newDist;
+            ApplyTransform();
+        }
+    }
+
+    private void VideoStage_TouchUp(object sender, TouchEventArgs e) => _touchPts.Remove(e.TouchDevice.Id);
+
+    #endregion
+
+    #region Hardware Prop Sliders
+
+    private void LoadHardwareProps()
+    {
+        _suppressPropEvents = true;
+        _brightnessRange = _camera.GetVideoProcAmp(0);
+        _contrastRange = _camera.GetVideoProcAmp(1);
+        _exposureRange = _camera.GetCameraControl(4);
+        _focusRange = _camera.GetCameraControl(6);
+
+        SetupSlider(BrightnessSlider, _brightnessRange);
+        SetupSlider(ContrastSlider, _contrastRange);
+        SetupSlider(ExposureSlider, _exposureRange);
+        SetupSlider(FocusSlider, _focusRange);
+
+        AutoExposureBox.IsEnabled = _exposureRange.Supported;
+        AutoExposureBox.IsChecked = _exposureRange.IsAuto;
+        AutoFocusBox.IsEnabled = _focusRange.Supported;
+        AutoFocusBox.IsChecked = _focusRange.IsAuto;
+        _suppressPropEvents = false;
+    }
+
+    private static void SetupSlider(Slider s, CameraPropRange r)
+    {
+        s.IsEnabled = r.Supported;
+        if (r.Supported && r.Max > r.Min)
+        {
+            s.Minimum = r.Min;
+            s.Maximum = r.Max;
+            s.SmallChange = r.Step;
+            s.Value = Math.Clamp(r.Current, r.Min, r.Max);
+        }
+    }
+
+    private void BrightnessSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_suppressPropEvents && _brightnessRange.Supported) _camera.SetVideoProcAmp(0, (int)e.NewValue);
+    }
+
+    private void ContrastSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_suppressPropEvents && _contrastRange.Supported) _camera.SetVideoProcAmp(1, (int)e.NewValue);
+    }
+
+    private void ExposureSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_suppressPropEvents && _exposureRange.Supported)
+        {
+            _suppressPropEvents = true;
+            AutoExposureBox.IsChecked = false;
+            _suppressPropEvents = false;
+            _camera.SetCameraControl(4, (int)e.NewValue, auto: false);
+        }
+    }
+
+    private void FocusSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_suppressPropEvents && _focusRange.Supported)
+        {
+            _suppressPropEvents = true;
+            AutoFocusBox.IsChecked = false;
+            _suppressPropEvents = false;
+            _camera.SetCameraControl(6, (int)e.NewValue, auto: false);
+        }
+    }
+
+    private void AutoExposure_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_suppressPropEvents && _exposureRange.Supported)
+            _camera.SetCameraControl(4, (int)ExposureSlider.Value, auto: AutoExposureBox.IsChecked == true);
+    }
+
+    private void AutoFocus_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_suppressPropEvents && _focusRange.Supported)
+            _camera.SetCameraControl(6, (int)FocusSlider.Value, auto: AutoFocusBox.IsChecked == true);
+    }
+
+    private void ResetCameraProps_Click(object sender, RoutedEventArgs e)
+    {
+        if (_brightnessRange.Supported) _camera.SetVideoProcAmp(0, _brightnessRange.Default);
+        if (_contrastRange.Supported) _camera.SetVideoProcAmp(1, _contrastRange.Default);
+        if (_exposureRange.Supported) _camera.SetCameraControl(4, _exposureRange.Default, auto: true);
+        if (_focusRange.Supported) _camera.SetCameraControl(6, _focusRange.Default, auto: true);
+        LoadHardwareProps();
+    }
+
+    #endregion
+
+    #region Toolbar Actions
+
+    private void CameraCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressSelection) return;
+        if (CameraCombo.SelectedItem is CameraDeviceDescriptor dev) StartSelectedCamera(dev);
+    }
+
+    private void ResCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressSelection) return;
+        if (CameraCombo.SelectedItem is CameraDeviceDescriptor dev && ResCombo.SelectedItem is CameraResolutionOption res)
+        {
+            Settings.PreferredCameraWidth = res.Width;
+            Settings.PreferredCameraHeight = res.Height;
+            StartSelectedCamera(dev, res.Width, res.Height);
+        }
+    }
+
+    private void RefreshCameras_Click(object sender, RoutedEventArgs e) => RefreshDevices(autoStart: true);
+
+    private void PasteToBoard_Click(object sender, RoutedEventArgs e)
+    {
+        var bmp = RenderCompositeFrame();
+        if (bmp == null)
+        {
+            ToastMessage?.Invoke("当前暂无展台画面可贴入白板");
+            return;
+        }
+        AddToGallery(bmp);
+        PasteToBoardRequested?.Invoke(bmp);
+    }
+
+    private void CaptureSnapshot_Click(object sender, RoutedEventArgs e)
+    {
+        var bmp = RenderCompositeFrame();
+        if (bmp == null)
+        {
+            ToastMessage?.Invoke("当前暂无展台画面");
+            return;
+        }
+        AddToGallery(bmp);
+        string dir = Settings.ResolveExportDirectory();
+        string file = Path.Combine(dir, $"Cam_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+        SavePng(bmp, file);
+        ToastMessage?.Invoke($"已拍照并保存到相册 ({Path.GetFileName(file)})");
+    }
+
+    private void FreezeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _isFrozen = FreezeBtn.IsChecked == true;
+        FreezeBadge.Visibility = _isFrozen ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void Rotate90_Click(object sender, RoutedEventArgs e)
+    {
+        _rotation = (_rotation + 90) % 360;
+        ApplyTransform();
+    }
+
+    private void MirrorH_Click(object sender, RoutedEventArgs e)
+    {
+        _mirrorH = !_mirrorH;
+        ApplyTransform();
+    }
+
+    private void ZoomIn_Click(object sender, RoutedEventArgs e)
+    {
+        _zoom = Math.Clamp(_zoom * 1.25, 0.5, 8.0);
+        ApplyTransform();
+    }
+
+    private void ZoomOut_Click(object sender, RoutedEventArgs e)
+    {
+        _zoom = Math.Clamp(_zoom / 1.25, 0.5, 8.0);
+        ApplyTransform();
+    }
+
+    private void ResetTransform_Click(object sender, RoutedEventArgs e)
+    {
+        _zoom = 1.0;
+        _panX = 0;
+        _panY = 0;
+        _rotation = 0;
+        _mirrorH = false;
+        ApplyTransform();
+    }
+
+    private void ToggleAdjustPopup_Click(object sender, RoutedEventArgs e)
+    {
+        LoadHardwareProps();
+        OpenCamPopover(CameraAdjustPopup, CamSettingsBtn);
+    }
+
+    private void ExportCamera_Click(object sender, RoutedEventArgs e)
+    {
+        CloseCamPopovers();
+        var bmp = RenderCompositeFrame();
+        if (bmp == null)
+        {
+            ToastMessage?.Invoke("当前暂无可导出的展台画面");
+            return;
+        }
+        string dir = Settings.ResolveExportDirectory();
+        string file = Path.Combine(dir, $"Export_Cam_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+        SavePng(bmp, file);
+        ToastMessage?.Invoke($"已导出展台图片: {file}");
+    }
+
+    private void ToggleDockMode_Click(object sender, RoutedEventArgs e) => ToggleDockModeRequested?.Invoke();
+    private void OpenCompare_Click(object sender, RoutedEventArgs e) => OpenCompareRequested?.Invoke();
+
+    public static void SavePng(BitmapSource bmp, string path)
+    {
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bmp));
+        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write);
+        encoder.Save(fs);
+    }
+
+    #endregion
+
+    public void Dispose()
+    {
+        _camera.Dispose();
+    }
+}

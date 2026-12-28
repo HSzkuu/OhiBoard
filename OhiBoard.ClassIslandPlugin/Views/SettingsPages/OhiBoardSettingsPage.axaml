@@ -1,0 +1,33 @@
+<ci:SettingsPageBase x:Class="OhiBoard.ClassIslandPlugin.Views.SettingsPages.OhiBoardSettingsPage"
+                     xmlns="https://github.com/avaloniaui"
+                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                     xmlns:ci="http://classisland.tech/schemas/xaml/core">
+    <ScrollViewer Padding="20">
+        <StackPanel Spacing="14" MaxWidth="680" HorizontalAlignment="Left">
+            <TextBlock Text="OhiBoard 互联设置" FontSize="20" FontWeight="SemiBold"/>
+            <TextBlock Text="连接 OhiBoard 教室无限白板与高拍展台：支持顶栏快捷启动、自动化行动与“OhiBoard 前台运行时隐藏”原生规则。"
+                       TextWrapping="Wrap" Opacity="0.8"/>
+
+            <Border Padding="14" CornerRadius="8" BorderThickness="1" BorderBrush="#33888888">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="OhiBoard 主程序路径（留空则自动探测 C:\Program Files\OhiBoard）" FontWeight="SemiBold"/>
+                    <TextBox x:Name="ExePathBox" Watermark="例如：C:\Program Files\OhiBoard\OhiBoard.exe"/>
+                    <TextBlock x:Name="DetectedPathText" FontSize="12" Opacity="0.75"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Content="保存路径" Click="SavePath_Click"/>
+                        <Button Content="打开白板" Click="TestBoard_Click"/>
+                        <Button Content="打开展台" Click="TestCamera_Click"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Border Padding="14" CornerRadius="8" BorderThickness="1" BorderBrush="#33888888">
+                <StackPanel Spacing="6">
+                    <TextBlock Text="防弹窗滞留提示" FontWeight="SemiBold"/>
+                    <TextBlock Text="在 ClassIsland「基本设置 → 隐藏 → 规则隐藏」中添加本插件提供的规则「OhiBoard 正在前台运行」，即可在 OhiBoard 打开期间 100% 稳定隐藏 ClassIsland，不受安全软件弹窗抢焦点影响。"
+                               TextWrapping="Wrap" Opacity="0.85"/>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</ci:SettingsPageBase>

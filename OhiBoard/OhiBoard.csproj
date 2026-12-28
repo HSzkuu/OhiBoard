@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>OhiBoard</AssemblyName>
+    <RootNamespace>OhiBoard</RootNamespace>
+    <Version>1.3.0</Version>
+    <ApplicationIcon>Assets\OhiBoard.ico</ApplicationIcon>
+    <PublishSingleFile>false</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+    <TieredPGO>true</TieredPGO>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="ClassIsland.Shared.IPC">
+      <HintPath>Libs\ClassIsland.Shared.IPC.dll</HintPath>
+    </Reference>
+    <Reference Include="ClassIsland.Shared">
+      <HintPath>Libs\ClassIsland.Shared.dll</HintPath>
+    </Reference>
+    <Reference Include="dotnetCampus.Ipc">
+      <HintPath>Libs\dotnetCampus.Ipc.dll</HintPath>
+    </Reference>
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>Libs\Newtonsoft.Json.dll</HintPath>
+    </Reference>
+    <Reference Include="CommunityToolkit.Mvvm">
+      <HintPath>Libs\CommunityToolkit.Mvvm.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\OhiBoard.ico" />
+    <Resource Include="Assets\OhiBoard_256.png" />
+    <Resource Include="Assets\Fonts\megamaru.ttf" />
+  </ItemGroup>
+
+</Project>

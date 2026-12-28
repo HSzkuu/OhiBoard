@@ -1,0 +1,282 @@
+<UserControl x:Class="OhiBoard.Controls.CameraStageControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:OhiBoard.Controls"
+             Background="#FF0F172A"
+             ClipToBounds="True">
+    <Grid x:Name="CamRootGrid">
+        <!-- Full-bleed edge-to-edge live video viewport (NO top bar!) -->
+        <Grid x:Name="VideoStageHost"
+              Background="#FF0F172A"
+              ClipToBounds="True"
+              MouseWheel="VideoStage_MouseWheel"
+              MouseDown="VideoStage_MouseDown"
+              MouseMove="VideoStage_MouseMove"
+              MouseUp="VideoStage_MouseUp"
+              TouchDown="VideoStage_TouchDown"
+              TouchMove="VideoStage_TouchMove"
+              TouchUp="VideoStage_TouchUp">
+            <Image x:Name="VideoImage"
+                   Stretch="Uniform"
+                   RenderOptions.BitmapScalingMode="Linear"
+                   RenderTransformOrigin="0.5,0.5">
+                <Image.RenderTransform>
+                    <TransformGroup>
+                        <ScaleTransform x:Name="CamScale" ScaleX="1" ScaleY="1"/>
+                        <RotateTransform x:Name="CamRotate" Angle="0"/>
+                        <TranslateTransform x:Name="CamTranslate" X="0" Y="0"/>
+                    </TransformGroup>
+                </Image.RenderTransform>
+            </Image>
+
+            <!-- Transparent whiteboard-grade annotation canvas (supports multi-touch ink, highlighter, eraser, palm eraser!) -->
+            <local:InfiniteBoardCanvas x:Name="CamInkCanvas" Visibility="Visible" IsHitTestVisible="False"/>
+
+            <!-- No camera / Status placeholder -->
+            <StackPanel x:Name="StatusOverlay" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Visible">
+                <Border Width="64" Height="64" CornerRadius="18" Background="#1E293B" Margin="0,0,0,14" HorizontalAlignment="Center">
+                    <local:LucideIcon Kind="Camera" Width="30" Height="30" Foreground="#94A3B8"/>
+                </Border>
+                <TextBlock x:Name="StatusText" Text="正在连接展台摄像头..." Foreground="#94A3B8" FontSize="14"
+                           TextWrapping="Wrap" MaxWidth="680" TextAlignment="Center" HorizontalAlignment="Center"/>
+                <Button Content="重新扫描摄像头" Style="{StaticResource PillButtonStyle}"
+                        Background="#1E293B" Foreground="#E2E8F0" Margin="0,14,0,0" HorizontalAlignment="Center" Click="RefreshCameras_Click"/>
+            </StackPanel>
+
+            <!-- Minimal Freeze indicator pill -->
+            <Border x:Name="FreezeBadge"
+                    Visibility="Collapsed"
+                    Background="#E6DC2626"
+                    CornerRadius="10"
+                    Padding="12,5"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top"
+                    Margin="18,18,0,0">
+                <TextBlock Text="画面已定格" Foreground="White" FontWeight="SemiBold" FontSize="13"/>
+            </Border>
+        </Grid>
+
+        <!-- Clean Flat Gallery Strip -->
+        <Border x:Name="GalleryPanel"
+                Visibility="Collapsed"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Center"
+                Margin="0,30,24,72"
+                Width="104"
+                MaxHeight="340"
+                Background="#F5FFFFFF"
+                BorderBrush="#1E0F172A"
+                BorderThickness="1"
+                CornerRadius="11"
+                Padding="6">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.16" Color="#0F172A"/>
+            </Border.Effect>
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Text="拍照相册" Foreground="#64748B" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,0,0,5"/>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="GalleryList"/>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+
+        <!-- Anchored Popover Canvas (Pen/Highlighter Color+Thickness & Camera Settings pop right above their buttons!) -->
+        <Canvas x:Name="CamPopoverBackdrop" Visibility="Collapsed" Background="#01000000" MouseDown="CamPopoverBackdrop_MouseDown">
+
+            <!-- Pen / Highlighter Color & Thickness Popover -->
+            <StackPanel x:Name="CamPenPopover" Visibility="Collapsed" Width="280">
+                <local:ColorPickerPopup x:Name="CamPenColorPicker"/>
+                <Border Background="#FCFFFFFF" BorderBrush="#2E0F172A" BorderThickness="1.2" CornerRadius="12" Padding="11,8" Margin="0,6,0,0">
+                    <DockPanel>
+                        <TextBlock x:Name="CamThicknessLabel" Text="画笔粗细: 4" Foreground="#334155" FontSize="11" FontWeight="SemiBold" Width="76" VerticalAlignment="Center"/>
+                        <Slider x:Name="CamThicknessSlider" Minimum="1" Maximum="36" Value="4" ValueChanged="CamThicknessSlider_ValueChanged" VerticalAlignment="Center"/>
+                    </DockPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- Camera Eraser Size + Slide-to-Clear Popover -->
+            <local:EraserPopover x:Name="CamEraserPopover" Visibility="Collapsed" Width="236"/>
+
+            <!-- Unified Camera Settings & Transform Popover -->
+            <Border x:Name="CameraAdjustPopup"
+                    Visibility="Collapsed"
+                    Width="308"
+                    Background="#FCFFFFFF"
+                    BorderBrush="#2E0F172A"
+                    BorderThickness="1.2"
+                    CornerRadius="14"
+                    Padding="12">
+                <StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <TextBlock Text="展台设备与画面设置" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="FpsLabel" Text="" Foreground="#64748B" FontSize="10" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+
+                    <DockPanel Margin="0,0,0,6">
+                        <TextBlock Text="设备" Width="38" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                        <Button DockPanel.Dock="Right" Content="刷新" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9"
+                                Height="28" Margin="5,0,0,0" Click="RefreshCameras_Click"/>
+                        <ComboBox x:Name="CameraCombo" Height="28" FontSize="11.5" VerticalContentAlignment="Center"
+                                  SelectionChanged="CameraCombo_SelectionChanged"/>
+                    </DockPanel>
+
+                    <DockPanel Margin="0,0,0,8">
+                        <TextBlock Text="分辨率" Width="38" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="ResCombo" Height="28" FontSize="11" VerticalContentAlignment="Center"
+                                  SelectionChanged="ResCombo_SelectionChanged"/>
+                    </DockPanel>
+
+                    <!-- Quick Transform & Export Actions -->
+                    <WrapPanel Margin="0,0,0,8">
+                        <Button Content="镜像" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Margin="0,2,4,2" Click="MirrorH_Click"/>
+                        <Button Content="放大 +" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Margin="0,2,4,2" Click="ZoomIn_Click"/>
+                        <Button Content="缩小 -" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Margin="0,2,4,2" Click="ZoomOut_Click"/>
+                        <Button Content="复原" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Margin="0,2,4,2" Click="ResetTransform_Click"/>
+                        <Button Content="存PNG" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" Height="26" FontSize="11" Margin="0,2,0,2" Click="ExportCamera_Click"/>
+                    </WrapPanel>
+
+                    <Rectangle Height="1" Fill="#E2E8F0" Margin="0,0,0,8"/>
+
+                    <DockPanel Margin="0,2">
+                        <TextBlock Text="亮度" Width="38" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                        <Slider x:Name="BrightnessSlider" VerticalAlignment="Center" ValueChanged="BrightnessSlider_ValueChanged"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,2">
+                        <TextBlock Text="对比度" Width="38" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                        <Slider x:Name="ContrastSlider" VerticalAlignment="Center" ValueChanged="ContrastSlider_ValueChanged"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,2">
+                        <TextBlock Text="曝光" Width="38" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                        <CheckBox x:Name="AutoExposureBox" Content="自动" Foreground="#475569" FontSize="11" DockPanel.Dock="Right" Margin="6,0,0,0" VerticalAlignment="Center" Checked="AutoExposure_Changed" Unchecked="AutoExposure_Changed"/>
+                        <Slider x:Name="ExposureSlider" VerticalAlignment="Center" ValueChanged="ExposureSlider_ValueChanged"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,2">
+                        <TextBlock Text="对焦" Width="38" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                        <CheckBox x:Name="AutoFocusBox" Content="自动" Foreground="#475569" FontSize="11" DockPanel.Dock="Right" Margin="6,0,0,0" VerticalAlignment="Center" Checked="AutoFocus_Changed" Unchecked="AutoFocus_Changed"/>
+                        <Slider x:Name="FocusSlider" VerticalAlignment="Center" ValueChanged="FocusSlider_ValueChanged"/>
+                    </DockPanel>
+
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+                        <Button Content="恢复默认画质" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Click="ResetCameraProps_Click"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Canvas>
+
+        <!-- Clean Seewo-Style Flat White Bottom Dock (Zero DropShadowEffect for 4K@60Hz iGPU speed) -->
+        <Border HorizontalAlignment="Center"
+                VerticalAlignment="Bottom"
+                Margin="10,0,10,12"
+                Background="{StaticResource FlatSurfaceBrush}"
+                BorderBrush="#2C0F172A"
+                BorderThickness="1.2"
+                CornerRadius="12"
+                Padding="6,4">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+
+                <!-- 3 Quick / Recent Pen Color Dots (Default: Red, Blue, White) left of Pen -->
+                <StackPanel x:Name="CamQuickColorBar" Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,3,0"/>
+                <Rectangle Width="1" Height="22" Fill="#E2E8F0" Margin="2,0,3,0"/>
+
+                <!-- Full Whiteboard-grade Annotation Tools on Camera -->
+                <ToggleButton x:Name="CamPenBtn" Style="{StaticResource DockToggleStyle}" MinWidth="38" Click="CamPen_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <Grid HorizontalAlignment="Center" Width="18" Height="16">
+                            <local:LucideIcon Kind="Pencil"/>
+                            <Ellipse x:Name="CamPenColorDot" Width="6" Height="6" Fill="#EF4444" Stroke="#660F172A" StrokeThickness="1"
+                                     HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
+                        </Grid>
+                        <TextBlock Text="画笔" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </ToggleButton>
+
+                <ToggleButton x:Name="CamHighlightBtn" Style="{StaticResource DockToggleStyle}" MinWidth="38" Click="CamHighlight_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <local:LucideIcon Kind="Highlighter"/>
+                        <TextBlock Text="荧光" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </ToggleButton>
+
+                <ToggleButton x:Name="CamEraserBtn" Style="{StaticResource DockToggleStyle}" MinWidth="38" Click="CamEraser_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <local:LucideIcon Kind="Eraser"/>
+                        <TextBlock Text="橡皮" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </ToggleButton>
+
+                <ToggleButton x:Name="CamPanBtn" Style="{StaticResource DockToggleStyle}" MinWidth="38" IsChecked="True" Click="CamPan_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <local:LucideIcon Kind="Hand"/>
+                        <TextBlock Text="漫游" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </ToggleButton>
+
+                <Button Style="{StaticResource DockButtonStyle}" MinWidth="36" Click="CamUndo_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <local:LucideIcon Kind="Undo2"/>
+                        <TextBlock Text="撤销" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+
+                <Button Style="{StaticResource DockButtonStyle}" MinWidth="36" Click="CamRedo_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <local:LucideIcon Kind="Redo2"/>
+                        <TextBlock Text="重做" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+
+                <Rectangle Width="1" Height="22" Fill="#E2E8F0" Margin="3,0"/>
+
+                <!-- Camera Controls -->
+                <Button Style="{StaticResource DockPrimaryButtonStyle}" MinWidth="46" Click="PasteToBoard_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <local:LucideIcon Kind="ImagePlus"/>
+                        <TextBlock Text="贴白板" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+
+                <Button Style="{StaticResource DockButtonStyle}" MinWidth="38" Click="CaptureSnapshot_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <local:LucideIcon Kind="Camera"/>
+                        <TextBlock Text="拍照" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+
+                <ToggleButton x:Name="FreezeBtn" Style="{StaticResource DockToggleStyle}" MinWidth="38" Click="FreezeBtn_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <local:LucideIcon Kind="Pause"/>
+                        <TextBlock Text="定格" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </ToggleButton>
+
+                <Button Style="{StaticResource DockButtonStyle}" MinWidth="38" Click="Rotate90_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <local:LucideIcon Kind="RotateCw"/>
+                        <TextBlock Text="旋转" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="DockModeBtn" Style="{StaticResource DockButtonStyle}" MinWidth="38" Click="ToggleDockMode_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <local:LucideIcon Kind="PanelRight"/>
+                        <TextBlock x:Name="DockModeText" Text="分屏" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+
+                <Button Style="{StaticResource DockButtonStyle}" MinWidth="38" Click="OpenCompare_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <local:LucideIcon Kind="Columns2"/>
+                        <TextBlock Text="对比" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="CamSettingsBtn" Style="{StaticResource DockButtonStyle}" MinWidth="38" Click="ToggleAdjustPopup_Click">
+                    <StackPanel HorizontalAlignment="Center">
+                        <local:LucideIcon Kind="SlidersHorizontal"/>
+                        <TextBlock Text="设置" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>
