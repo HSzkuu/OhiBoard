@@ -62,7 +62,18 @@ public partial class MainWindow : Window
         InitializeComponent();
 
         _cameraDocked = _settings.CameraDockedMode;
-        CameraStage.Settings = _settings;
+        CameraStage.ApplySettings(_settings);
+
+        // Restore persisted recent 3 whiteboard quick colors
+        if (_settings.RecentPenColors is { Count: > 0 })
+        {
+            _recentPenColors.Clear();
+            foreach (string hex in _settings.RecentPenColors.Take(3))
+            {
+                _recentPenColors.Add(ParseColor(hex, Colors.White));
+            }
+            while (_recentPenColors.Count < 3) _recentPenColors.Add(Colors.White);
+        }
 
         // Initialize first whiteboard page from saved settings
         var firstPage = new BoardPage
@@ -98,7 +109,7 @@ public partial class MainWindow : Window
         BoardCanvas.PreviewTouchDown += (_, _) => { if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers(); };
         BoardCanvas.PreviewStylusDown += (_, _) => { if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers(); };
 
-        // Wire color pickers & Procreate brush picker
+        // Wire color pickers & Procreate brush picker (with automatic debounced persistence!)
         PenColorPicker.ColorSelected += c =>
         {
             ApplyPenColor(c, recordRecent: true);
@@ -108,21 +119,25 @@ public partial class MainWindow : Window
         {
             BoardCanvas.PenBrush = style;
             _settings.DefaultBrushStyle = style;
+            _settings.SaveDebounced();
         };
         BgColorPicker.ColorSelected += c =>
         {
             BoardCanvas.SetBackgroundColor(c);
             _settings.DefaultBoardColor = $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+            _settings.SaveDebounced();
         };
         BgColorPicker.PatternSelected += pat =>
         {
             BoardCanvas.SetBackgroundPattern(pat);
             _settings.DefaultPattern = pat;
+            _settings.SaveDebounced();
         };
         BoardEraserPopover.RadiusChanged += r =>
         {
             BoardCanvas.EraserRadius = r;
             _settings.DefaultEraserRadius = r;
+            _settings.SaveDebounced();
         };
         BoardEraserPopover.SlideClearConfirmed += () =>
         {
@@ -739,6 +754,7 @@ public partial class MainWindow : Window
     {
         _cameraDocked = !_cameraDocked;
         _settings.CameraDockedMode = _cameraDocked;
+        _settings.SaveDebounced();
         ShowCameraStage(fromRight: true);
     }
 
@@ -775,7 +791,9 @@ public partial class MainWindow : Window
                 _recentPenColors.Insert(0, c);
                 while (_recentPenColors.Count > 3) _recentPenColors.RemoveAt(_recentPenColors.Count - 1);
             }
+            _settings.RecentPenColors = _recentPenColors.Select(x => $"#{x.R:X2}{x.G:X2}{x.B:X2}").ToList();
         }
+        _settings.SaveDebounced();
         RebuildQuickColorBar();
     }
 
@@ -931,6 +949,7 @@ public partial class MainWindow : Window
             _settings.DefaultPenThickness = e.NewValue;
             if (ThicknessLabel != null) ThicknessLabel.Text = $"画笔粗细: {e.NewValue:0}";
         }
+        _settings.SaveDebounced();
     }
 
     private void Undo_Click(object sender, RoutedEventArgs e) => BoardCanvas.Undo();
@@ -1458,6 +1477,7 @@ public partial class MainWindow : Window
         _settings.EnableHardwareArmLift = HwArmLiftCheck.IsChecked == true;
         _settings.CloseCameraOnFold = HwCloseOnFoldCheck.IsChecked == true;
         _uvcMonitor.Enabled = _settings.EnableHardwareArmLift;
+        _settings.SaveDebounced();
     }
 
     private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;

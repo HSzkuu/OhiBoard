@@ -104,8 +104,18 @@ public partial class CameraStageControl : UserControl, IDisposable
             ApplyCamPenColor(c, recordRecent: true);
             CamBrushPicker.Configure(CamInkCanvas.PenBrush, c);
         };
-        CamBrushPicker.BrushSelected += style => CamInkCanvas.PenBrush = style;
-        CamEraserPopover.RadiusChanged += r => CamInkCanvas.EraserRadius = r;
+        CamBrushPicker.BrushSelected += style =>
+        {
+            CamInkCanvas.PenBrush = style;
+            Settings.CameraBrushStyle = style;
+            Settings.SaveDebounced();
+        };
+        CamEraserPopover.RadiusChanged += r =>
+        {
+            CamInkCanvas.EraserRadius = r;
+            Settings.CameraEraserRadius = r;
+            Settings.SaveDebounced();
+        };
         CamEraserPopover.SlideClearConfirmed += () =>
         {
             CamInkCanvas.ClearPage();
@@ -119,6 +129,41 @@ public partial class CameraStageControl : UserControl, IDisposable
             StatusOverlay.Visibility = Visibility.Visible;
             StatusText.Text = msg;
         });
+    }
+
+    public void ApplySettings(AppSettings settings)
+    {
+        Settings = settings ?? new AppSettings();
+
+        CamInkCanvas.PenBrush = Settings.CameraBrushStyle;
+        CamInkCanvas.PenColor = ParseCamColor(Settings.CameraPenColor, Color.FromRgb(239, 68, 68));
+        CamInkCanvas.PenThickness = Math.Clamp(Settings.CameraPenThickness, 1.0, 28.0);
+        CamInkCanvas.HighlighterThickness = Math.Clamp(Settings.CameraHighlighterThickness, 10.0, 50.0);
+        CamInkCanvas.EraserRadius = Math.Clamp(Settings.CameraEraserRadius, 12.0, 90.0);
+        CamInkCanvas.PalmEraserThresholdPx = Settings.PalmEraserThresholdPx;
+
+        if (Settings.RecentCameraColors is { Count: > 0 })
+        {
+            _recentCamColors.Clear();
+            foreach (string hex in Settings.RecentCameraColors.Take(3))
+            {
+                _recentCamColors.Add(ParseCamColor(hex, Colors.White));
+            }
+            while (_recentCamColors.Count < 3) _recentCamColors.Add(Colors.White);
+        }
+
+        _rotation = Settings.DefaultCameraRotation % 360;
+        _mirrorH = Settings.CameraMirrorH;
+        ApplyTransform();
+
+        CamPenColorDot.Fill = new SolidColorBrush(CamInkCanvas.PenColor);
+        RebuildCamQuickColors();
+    }
+
+    private static Color ParseCamColor(string hex, Color fallback)
+    {
+        try { return (Color)ColorConverter.ConvertFromString(hex); }
+        catch { return fallback; }
     }
 
     public void ActivateCamera()
@@ -202,6 +247,7 @@ public partial class CameraStageControl : UserControl, IDisposable
     {
         CamInkCanvas.PenColor = c;
         CamPenColorDot.Fill = new SolidColorBrush(c);
+        Settings.CameraPenColor = $"#{c.R:X2}{c.G:X2}{c.B:X2}";
         if (recordRecent)
         {
             bool exists = _recentCamColors.Any(x => x.R == c.R && x.G == c.G && x.B == c.B);
@@ -210,7 +256,9 @@ public partial class CameraStageControl : UserControl, IDisposable
                 _recentCamColors.Insert(0, c);
                 while (_recentCamColors.Count > 3) _recentCamColors.RemoveAt(_recentCamColors.Count - 1);
             }
+            Settings.RecentCameraColors = _recentCamColors.Select(x => $"#{x.R:X2}{x.G:X2}{x.B:X2}").ToList();
         }
+        Settings.SaveDebounced();
         RebuildCamQuickColors();
     }
 
@@ -331,13 +379,16 @@ public partial class CameraStageControl : UserControl, IDisposable
         if (CamInkCanvas.CurrentTool == BoardTool.Highlighter)
         {
             CamInkCanvas.HighlighterThickness = e.NewValue;
+            Settings.CameraHighlighterThickness = e.NewValue;
             CamThicknessLabel.Text = $"荧光笔宽度: {e.NewValue:0}";
         }
         else
         {
             CamInkCanvas.PenThickness = e.NewValue;
+            Settings.CameraPenThickness = e.NewValue;
             CamThicknessLabel.Text = $"画笔粗细: {e.NewValue:0}";
         }
+        Settings.SaveDebounced();
     }
 
     private void OpenCamPopover(FrameworkElement target, FrameworkElement anchor)
@@ -451,6 +502,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         Settings.PreferredCameraName = dev.FriendlyName;
         Settings.PreferredCameraWidth = _camera.Width;
         Settings.PreferredCameraHeight = _camera.Height;
+        Settings.SaveDebounced();
         StatusOverlay.Visibility = Visibility.Visible;
         StatusText.Text = $"已连接 {dev.FriendlyName} ({_camera.Width}×{_camera.Height} {_camera.ActiveFormatName})，等待视频画面...";
         FpsLabel.Text = $"{_camera.Width}×{_camera.Height}";
@@ -818,6 +870,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         {
             Settings.PreferredCameraWidth = res.Width;
             Settings.PreferredCameraHeight = res.Height;
+            Settings.SaveDebounced();
             StartSelectedCamera(dev, res.Width, res.Height);
         }
     }
@@ -860,12 +913,16 @@ public partial class CameraStageControl : UserControl, IDisposable
     private void Rotate90_Click(object sender, RoutedEventArgs e)
     {
         _rotation = (_rotation + 90) % 360;
+        Settings.DefaultCameraRotation = (int)_rotation;
+        Settings.SaveDebounced();
         ApplyTransform();
     }
 
     private void MirrorH_Click(object sender, RoutedEventArgs e)
     {
         _mirrorH = !_mirrorH;
+        Settings.CameraMirrorH = _mirrorH;
+        Settings.SaveDebounced();
         ApplyTransform();
     }
 
@@ -888,6 +945,9 @@ public partial class CameraStageControl : UserControl, IDisposable
         _panY = 0;
         _rotation = 0;
         _mirrorH = false;
+        Settings.DefaultCameraRotation = 0;
+        Settings.CameraMirrorH = false;
+        Settings.SaveDebounced();
         ApplyTransform();
     }
 

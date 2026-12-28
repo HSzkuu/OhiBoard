@@ -8,18 +8,28 @@ public sealed class AppSettings
     public string DefaultBoardColor { get; set; } = "#1B4332"; // Classic eye-care blackboard green
     public BackgroundPattern DefaultPattern { get; set; } = BackgroundPattern.None;
     public string DefaultPenColor { get; set; } = "#FFFFFF";
-    public BrushStyle DefaultBrushStyle { get; set; } = BrushStyle.Calligraphy;
+    public BrushStyle DefaultBrushStyle { get; set; } = BrushStyle.Monoline;
     public double DefaultPenThickness { get; set; } = 4.5;
     public double DefaultHighlighterThickness { get; set; } = 24.0;
     public double DefaultEraserRadius { get; set; } = 28.0;
+    public List<string> RecentPenColors { get; set; } = ["#FFFFFF", "#EF4444", "#2563EB"];
     public double PalmEraserThresholdPx { get; set; } = 32.0;
     public bool EnableTwoFingerPanZoom { get; set; } = true;
+
+    // Camera Annotation Preferences (persisted independently from whiteboard!)
+    public string CameraPenColor { get; set; } = "#EF4444";
+    public BrushStyle CameraBrushStyle { get; set; } = BrushStyle.Monoline;
+    public double CameraPenThickness { get; set; } = 4.5;
+    public double CameraHighlighterThickness { get; set; } = 24.0;
+    public double CameraEraserRadius { get; set; } = 30.0;
+    public List<string> RecentCameraColors { get; set; } = ["#FFFFFF", "#EF4444", "#2563EB"];
 
     // Camera & Hardware
     public string PreferredCameraName { get; set; } = "";
     public int PreferredCameraWidth { get; set; } = 1920;
     public int PreferredCameraHeight { get; set; } = 1080;
     public int DefaultCameraRotation { get; set; } = 0;
+    public bool CameraMirrorH { get; set; } = false;
     public bool EnableHardwareArmLift { get; set; } = true;
     public bool CloseCameraOnFold { get; set; } = true;
     public bool KeepCameraWarm { get; set; } = false;
@@ -113,16 +123,43 @@ public sealed class AppSettings
         return new AppSettings();
     }
 
+    private readonly object _saveLock = new();
+    private int _saveGen;
+
     public void Save()
     {
         try
         {
             var opts = new JsonSerializerOptions { WriteIndented = true };
-            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(this, opts));
+            string json = JsonSerializer.Serialize(this, opts);
+            lock (_saveLock)
+            {
+                string target = SettingsPath;
+                string tmp = target + ".tmp";
+                File.WriteAllText(tmp, json);
+                File.Move(tmp, target, overwrite: true);
+            }
         }
         catch
         {
         }
+    }
+
+    /// <summary>
+    /// Coalesced background auto-save (350ms debounce) so slider drags never spam disk,
+    /// yet every brush/size/color/camera change survives sudden classroom power-off!
+    /// </summary>
+    public void SaveDebounced()
+    {
+        int gen = Interlocked.Increment(ref _saveGen);
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(350);
+            if (gen == Volatile.Read(ref _saveGen))
+            {
+                Save();
+            }
+        });
     }
 
     public string ResolveExportDirectory()

@@ -91,7 +91,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     // Active tool state
     public BoardTool CurrentTool { get; set; } = BoardTool.Pen;
-    public BrushStyle PenBrush { get; set; } = BrushStyle.Calligraphy;
+    public BrushStyle PenBrush { get; set; } = BrushStyle.Monoline;
     public Color PenColor { get; set; } = Colors.White;
     public double PenThickness { get; set; } = 4.5;
     public double HighlighterThickness { get; set; } = 24.0;

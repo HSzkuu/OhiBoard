@@ -9,7 +9,7 @@ namespace OhiBoard.Controls;
 
 public partial class BrushPickerStrip : UserControl
 {
-    private BrushStyle _selected = BrushStyle.Calligraphy;
+    private BrushStyle _selected = BrushStyle.Monoline;
     private Color _previewColor = Colors.White;
 
     public event Action<BrushStyle>? BrushSelected;

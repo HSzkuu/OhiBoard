@@ -9,7 +9,7 @@
         <StackPanel>
             <Grid Margin="2,0,2,6">
                 <TextBlock Text="画笔笔触" Foreground="#334155" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                <TextBlock x:Name="ActiveBrushDesc" Text="钢笔 · 压感笔锋" Foreground="#2563EB" FontSize="10.5" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                <TextBlock x:Name="ActiveBrushDesc" Text="单线 · 均匀流畅矢量" Foreground="#2563EB" FontSize="10.5" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
             </Grid>
             <UniformGrid x:Name="BrushGrid" Columns="3"/>
         </StackPanel>

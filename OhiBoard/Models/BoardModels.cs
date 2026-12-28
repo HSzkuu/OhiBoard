@@ -58,7 +58,7 @@ public sealed class StrokeItem
     public double BaseThickness { get; set; } = 4.0;
     public bool IsHighlighter { get; set; }
     public BoardTool ShapeKind { get; set; } = BoardTool.Pen; // Pen/Highlighter for freehand, or Line/Arrow/Rectangle/Ellipse
-    public BrushStyle Brush { get; set; } = BrushStyle.Calligraphy;
+    public BrushStyle Brush { get; set; } = BrushStyle.Monoline;
     public int TextureSeed { get; set; } = Random.Shared.Next(1, 100000);
     public List<StrokePoint> Points { get; } = new();
 
