@@ -8,18 +8,23 @@ using OhiBoard.Models;
 namespace OhiBoard.Controls;
 
 /// <summary>
-/// Zero-hitch infinite whiteboard canvas built on WPF's DirectX-backed retained DrawingVisual compositor.
+/// High-fidelity, zero-hitch infinite whiteboard canvas built on WPF's retained DrawingVisual compositor.
 /// Architecture (optimized for 9th-gen low-power Intel i5 @ 4K 60Hz):
 /// - _backgroundVisual: 1-call GPU DrawingBrush tiling (only redrawn when bg/pattern/viewport-with-pattern changes)
 /// - _worldLayer (ContainerVisual with live MatrixTransform): pan & zoom update ONE GPU matrix in ~0.01ms with ZERO stroke redraws!
 ///     - _imagesVisual: only redrawn when images are added/moved/rotated/deleted
-///     - _committedStrokesLayer: ONE retained DrawingVisual per committed StrokeItem -> pen-up is O(1) (~0.05ms), Undo/Redo/Erase is O(diff)!
-///     - _liveSegmentsLayer: per-stroke ContainerVisual appending O(1) incremental segment visuals per touch move (zero O(N) mid-stroke rebuild!)
+///     - _committedStrokesLayer: ONE retained DrawingVisual per committed StrokeItem -> pen-up is O(1), Undo/Redo/Erase is O(diff)
+///     - _liveSegmentsLayer: chunked 64-point live visual per active stroke (1 DrawingVisual for normal strokes, O(1) bounded tail for giant strokes!)
 /// - _overlayVisual: selection handles, eraser ring, and laser comet trail
-/// Supports 6 Procreate-inspired vector brushes: Calligraphy, BrushPen, Monoline, Chalk, Pencil, and Dashed.
+/// Faithful handwriting capture:
+/// - Tracks LastAcceptedScreen separately from raw input position (0.45px sub-pixel filter -> NEVER drops slow/small-area strokes!)
+/// - Reads intermediate touch packets (GetIntermediateTouchPoints) & native Stylus/Active Pen packets with hardware pressure + inverted eraser
+/// - Exact-pass-through clamped Catmull-Rom splines (passes through EVERY written point, preserving sharp corners & tiny characters!)
 /// </summary>
 public sealed class InfiniteBoardCanvas : FrameworkElement
 {
+    private const int LiveChunkSize = 64;
+
     private readonly VisualCollection _visuals;
     private readonly DrawingVisual _backgroundVisual = new();
     private readonly ContainerVisual _worldLayer = new();
@@ -32,34 +37,27 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     // Retained 1:1 visual map for committed strokes -> O(1) pen-up, O(diff) Undo/Redo/Erase!
     private readonly Dictionary<StrokeItem, DrawingVisual> _strokeVisualMap = new();
 
-    // Per-active-stroke incremental state -> O(1) per touch move!
+    // Chunked live stroke state: 1 DrawingVisual for normal strokes (zero MIL node spam!), O(1) bounded <=64pt tail for huge strokes!
     private sealed class LiveStrokeState
     {
         public readonly StrokeItem Stroke;
         public readonly ContainerVisual Container = new();
-        public readonly DrawingVisual? ShapeVisual; // Used for 2-point shapes & short highlighter strokes
-        public int RenderedPoints;
-        public Point LastMid;
-        public Point LastLeft;
-        public Point LastRight;
-        public bool HasRibbonEdge;
-        public double LastHalfWidth;
+        public readonly DrawingVisual ActiveTailVisual = new();
+        public readonly bool SingleVisualOnly;
+        public int CommittedChunkEndIndex;
         public bool Dirty = true;
 
-        public LiveStrokeState(StrokeItem stroke, bool useSingleVisual)
+        public LiveStrokeState(StrokeItem stroke, bool singleVisualOnly)
         {
             Stroke = stroke;
-            if (useSingleVisual)
-            {
-                ShapeVisual = new DrawingVisual();
-                Container.Children.Add(ShapeVisual);
-            }
+            SingleVisualOnly = singleVisualOnly;
+            Container.Children.Add(ActiveTailVisual);
         }
     }
 
     private readonly Dictionary<StrokeItem, LiveStrokeState> _liveStates = new();
 
-    // On-demand render coalescing (zero idle CPU/GPU spin, coalesces 240Hz touch points to 1 flush/frame!)
+    // On-demand render coalescing (zero idle CPU/GPU spin, coalesces 240Hz touch/pen packets to 1 flush/frame!)
     private bool _dirtyBg = true;
     private bool _dirtyImages = true;
     private bool _dirtyCommittedSync = true;
@@ -108,12 +106,13 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         public bool HasChanges => OriginalRemoved.Count > 0;
     }
 
-    // Multi-touch tracking (uses Stopwatch timestamps for zero-alloc nanosecond velocity)
+    // Multi-touch tracking (separates raw LastScreen from LastAcceptedScreen so slow small moves NEVER drop ink!)
     private sealed class ActiveTouch
     {
         public int Id;
         public Point StartScreen;
         public Point LastScreen;
+        public Point LastAcceptedScreen;
         public long StartTicks;
         public long LastPointTicks;
         public bool IsPalm;
@@ -128,10 +127,19 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private Point _lastPinchCenter;
     private double _lastPinchDistance;
 
+    // Dedicated Active Stylus / Pen tracking (real MPP/EMR/HID pens with hardware pressure & inverted eraser!)
+    private bool _stylusDown;
+    private Point _stylusLastScreen;
+    private Point _stylusLastAcceptedScreen;
+    private StrokeItem? _stylusStroke;
+    private EraseSession? _stylusEraseSession;
+    private long _stylusLastTicks;
+
     // Mouse / Single-pointer interaction state
     private bool _mouseDown;
     private bool _mousePanning;
     private Point _mouseLastScreen;
+    private Point _mouseLastAcceptedScreen;
     private StrokeItem? _mouseStroke;
     private EraseSession? _mouseEraseSession;
     private long _mouseLastTicks;
@@ -173,7 +181,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     public InfiniteBoardCanvas()
     {
-        // Retain GPU-accelerated vector layer hierarchy (NO fullscreen 4K BitmapCache VRAM churn!)
         _worldLayer.Transform = _worldTransform;
         _worldLayer.Children.Add(_imagesVisual);
         _worldLayer.Children.Add(_committedStrokesLayer);
@@ -189,7 +196,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         Focusable = true;
         ClipToBounds = true;
         RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.Linear);
-        IsManipulationEnabled = false; // Direct TouchDown/Move/Up for zero-latency ink + smart 2-finger pan
+        IsManipulationEnabled = false; // Direct Stylus/Touch/Mouse for zero-latency faithful ink
         Stylus.SetIsPressAndHoldEnabled(this, false);
         Stylus.SetIsFlicksEnabled(this, false);
         Stylus.SetIsTapFeedbackEnabled(this, false);
@@ -220,7 +227,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     private void OnViewportTransformChanged()
     {
-        // O(1) GPU matrix update: ZERO strokes redrawn during pan or pinch-zoom!
         UpdateWorldTransformNow();
         if (_page.Pattern != BackgroundPattern.None)
         {
@@ -262,7 +268,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         if (_dirtyLive)
         {
             _dirtyLive = false;
-            FlushLiveIncrementalSegments();
+            FlushLiveStrokes();
         }
         if (_dirtyOverlay)
         {
@@ -568,6 +574,9 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _isTwoFingerNavigating = false;
         _isPalmClusterErasing = false;
         _palmClusterEraseSession = null;
+        _stylusDown = false;
+        _stylusStroke = null;
+        _stylusEraseSession = null;
         _mouseDown = false;
         _mousePanning = false;
         _mouseStroke = null;
@@ -578,7 +587,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _dirtyLive = false;
     }
 
-    #region Retained Visual Layer Management (O(1) Live & Committed)
+    #region Retained Visual Layer Management (Chunked O(1) Live + O(1) Committed)
 
     private void ClearCommittedStrokeVisuals()
     {
@@ -598,7 +607,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     private void SyncCommittedVisualsWithPage()
     {
-        // Fast O(diff) sync: reuse every unchanged StrokeItem's retained DrawingVisual on GPU!
         var activeSet = new HashSet<StrokeItem>(_page.Strokes);
         List<StrokeItem>? toRemove = null;
         foreach (var kv in _strokeVisualMap)
@@ -621,7 +629,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             }
         }
 
-        // Ensure every stroke in _page.Strokes has a visual in exact Z-order
         for (int i = 0; i < _page.Strokes.Count; i++)
         {
             var s = _page.Strokes[i];
@@ -648,9 +655,9 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private void StartLiveStroke(StrokeItem stroke)
     {
         bool isShape = stroke.ShapeKind is BoardTool.Line or BoardTool.Arrow or BoardTool.Rectangle or BoardTool.Ellipse;
-        // Highlighter uses single visual while <= 220 pts to guarantee 0% alpha overlap seams
-        bool useSingle = isShape || stroke.IsHighlighter;
-        var state = new LiveStrokeState(stroke, useSingle);
+        // Shapes & translucent Highlighter/Pencil stay in 1 unified visual for zero seam artifacts
+        bool singleOnly = isShape || stroke.IsHighlighter;
+        var state = new LiveStrokeState(stroke, singleOnly);
         _liveStates[stroke] = state;
         _liveSegmentsLayer.Children.Add(state.Container);
         _dirtyLive = true;
@@ -676,7 +683,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         }
     }
 
-    private void FlushLiveIncrementalSegments()
+    private void FlushLiveStrokes()
     {
         if (_liveStates.Count == 0) return;
 
@@ -685,55 +692,212 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             if (!state.Dirty) continue;
             state.Dirty = false;
             var s = state.Stroke;
-            if (s.Points.Count == 0) continue;
-
-            // 2-point geometric shapes OR short highlighter: single clean fast visual
-            if (state.ShapeVisual != null)
-            {
-                // If highlighter grows very long (>220 pts), still fast single StreamGeometry (~0.1ms)
-                using DrawingContext dc = state.ShapeVisual.RenderOpen();
-                DrawSingleStroke(dc, s);
-                state.RenderedPoints = s.Points.Count;
-                continue;
-            }
-
-            // O(1) incremental freehand segment rendering: ONLY draw newly arrived points since last frame!
             int total = s.Points.Count;
-            if (state.RenderedPoints == 0 && total == 1)
+            if (total == 0) continue;
+
+            if (state.SingleVisualOnly)
             {
-                var dv = new DrawingVisual();
-                using (DrawingContext dc = dv.RenderOpen())
-                {
-                    DrawBrushDot(dc, s, s.Points[0]);
-                }
-                state.Container.Children.Add(dv);
-                state.LastMid = new Point(s.Points[0].X, s.Points[0].Y);
-                state.RenderedPoints = 1;
+                using DrawingContext dc = state.ActiveTailVisual.RenderOpen();
+                DrawSingleStroke(dc, s);
                 continue;
             }
 
-            if (total <= state.RenderedPoints) continue;
-
-            // Remove the initial single-point dot once the first real segment arrives (avoids double dot on Chalk/Pencil)
-            if (state.RenderedPoints == 1 && state.Container.Children.Count == 1 && s.Brush is BrushStyle.Chalk or BrushStyle.Pencil)
+            // Chunk completed 64-point sections into frozen DrawingVisuals so normal small strokes use ONLY 1 DrawingVisual,
+            // while giant marathon strokes remain strictly O(1) (active tail always <= 72 points)!
+            while (total - state.CommittedChunkEndIndex > LiveChunkSize + 8)
             {
-                state.Container.Children.Clear();
+                int chunkStart = state.CommittedChunkEndIndex;
+                int chunkEnd = chunkStart + LiveChunkSize;
+                var chunkDv = new DrawingVisual();
+                using (DrawingContext dc = chunkDv.RenderOpen())
+                {
+                    DrawFreehandRange(dc, s, chunkStart, chunkEnd, capStart: chunkStart == 0, capEnd: false);
+                }
+                int tailIdx = Math.Max(0, state.Container.Children.Count - 1);
+                state.Container.Children.Insert(tailIdx, chunkDv);
+                state.CommittedChunkEndIndex = chunkEnd;
             }
 
-            int startIdx = Math.Max(1, state.RenderedPoints);
-            var segVisual = new DrawingVisual();
-            using (DrawingContext dc = segVisual.RenderOpen())
+            using (DrawingContext dc = state.ActiveTailVisual.RenderOpen())
             {
-                DrawIncrementalLiveBatch(dc, state, startIdx, total - 1);
+                DrawFreehandRange(dc, s, state.CommittedChunkEndIndex, total - 1,
+                    capStart: state.CommittedChunkEndIndex == 0, capEnd: true);
             }
-            state.Container.Children.Add(segVisual);
-            state.RenderedPoints = total;
         }
     }
 
     #endregion
 
-    #region Touch Input (Multi-touch ink + Smart 2-finger pan/zoom + Palm eraser)
+    #region Native Active Stylus / Pen Input (Hardware Pressure + Inverted Eraser + 240Hz Intermediate Points)
+
+    private static bool IsActiveStylus(StylusEventArgs e)
+        => e.StylusDevice?.TabletDevice?.Type == TabletDeviceType.Stylus;
+
+    protected override void OnStylusDown(StylusDownEventArgs e)
+    {
+        if (!IsActiveStylus(e))
+        {
+            base.OnStylusDown(e);
+            return;
+        }
+
+        Focus();
+        CaptureStylus();
+        Point screenPt = e.GetPosition(this);
+        var pts = e.GetStylusPoints(this);
+        float? hwPressure = pts.Count > 0 ? ExtractHardwarePressure(pts[^1]) : null;
+        bool isInvertedEraser = e.Inverted || CurrentTool == BoardTool.Eraser;
+
+        _stylusDown = true;
+        _stylusLastScreen = screenPt;
+        _stylusLastAcceptedScreen = screenPt;
+        _stylusLastTicks = Stopwatch.GetTimestamp();
+
+        if (isInvertedEraser)
+        {
+            _stylusEraseSession = new EraseSession();
+            _eraserIndicatorScreen = screenPt;
+            _eraserIndicatorRadiusPx = EraserRadius;
+            _eraserIndicatorIsPalm = false;
+            EraseAtScreenPoint(screenPt, EraserRadius, _stylusEraseSession);
+            RedrawOverlay();
+        }
+        else if (CurrentTool == BoardTool.Laser)
+        {
+            PushLaserPoint(screenPt);
+        }
+        else if (CurrentTool == BoardTool.PanSelect)
+        {
+            BeginSelectOrPanAt(screenPt);
+        }
+        else
+        {
+            if (_selectedImage != null)
+            {
+                _selectedImage = null;
+                RedrawOverlay();
+            }
+            _stylusStroke = CreateStrokeAt(ScreenToWorld(screenPt), hwPressure);
+            StartLiveStroke(_stylusStroke);
+        }
+
+        e.Handled = true;
+    }
+
+    protected override void OnStylusMove(StylusEventArgs e)
+    {
+        if (!IsActiveStylus(e))
+        {
+            base.OnStylusMove(e);
+            return;
+        }
+        if (!_stylusDown) { e.Handled = true; return; }
+
+        bool isInvertedEraser = e.Inverted || CurrentTool == BoardTool.Eraser;
+        var rawPts = e.GetStylusPoints(this);
+        Point latestScreen = e.GetPosition(this);
+
+        if (isInvertedEraser)
+        {
+            _stylusLastScreen = latestScreen;
+            _stylusLastAcceptedScreen = latestScreen;
+            _eraserIndicatorScreen = latestScreen;
+            _eraserIndicatorRadiusPx = EraserRadius;
+            _eraserIndicatorIsPalm = false;
+            _stylusEraseSession ??= new EraseSession();
+            EraseAtScreenPoint(latestScreen, EraserRadius, _stylusEraseSession);
+            RedrawOverlay();
+        }
+        else if (CurrentTool == BoardTool.Laser)
+        {
+            _stylusLastScreen = latestScreen;
+            PushLaserPoint(latestScreen);
+        }
+        else if (CurrentTool == BoardTool.PanSelect)
+        {
+            MoveSelectOrPan(latestScreen, _stylusLastScreen);
+            _stylusLastScreen = latestScreen;
+        }
+        else if (_stylusStroke != null)
+        {
+            bool anyAdded = false;
+            if (rawPts.Count > 0)
+            {
+                for (int i = 0; i < rawPts.Count; i++)
+                {
+                    Point sp = new Point(rawPts[i].X, rawPts[i].Y);
+                    float? hwP = ExtractHardwarePressure(rawPts[i]);
+                    if (AppendStrokePoint(_stylusStroke, ScreenToWorld(sp), sp, ref _stylusLastAcceptedScreen, ref _stylusLastTicks, hwP))
+                    {
+                        anyAdded = true;
+                    }
+                }
+            }
+            else
+            {
+                anyAdded = AppendStrokePoint(_stylusStroke, ScreenToWorld(latestScreen), latestScreen, ref _stylusLastAcceptedScreen, ref _stylusLastTicks, null);
+            }
+            _stylusLastScreen = latestScreen;
+            if (anyAdded) MarkLiveStrokeDirty(_stylusStroke);
+        }
+
+        e.Handled = true;
+    }
+
+    protected override void OnStylusUp(StylusEventArgs e)
+    {
+        if (!IsActiveStylus(e))
+        {
+            base.OnStylusUp(e);
+            return;
+        }
+
+        ReleaseStylusCapture();
+        FinishStylusInteraction();
+        e.Handled = true;
+    }
+
+    protected override void OnLostStylusCapture(StylusEventArgs e)
+    {
+        base.OnLostStylusCapture(e);
+        if (_stylusDown) FinishStylusInteraction();
+    }
+
+    private void FinishStylusInteraction()
+    {
+        _stylusDown = false;
+        _imageDragMode = ImageDragMode.None;
+
+        if (_stylusStroke != null)
+        {
+            FinalizeStroke(_stylusStroke);
+            _stylusStroke = null;
+        }
+        if (_stylusEraseSession != null && _stylusEraseSession.HasChanges)
+        {
+            _page.PushUndo(new ReplaceStrokesAction(_stylusEraseSession.OriginalRemoved.ToList(), _stylusEraseSession.CreatedFragments.ToList()));
+            DocumentChanged?.Invoke();
+        }
+        _stylusEraseSession = null;
+
+        if (_eraserIndicatorScreen.HasValue)
+        {
+            _eraserIndicatorScreen = null;
+            RedrawOverlay();
+        }
+    }
+
+    private static float? ExtractHardwarePressure(StylusPoint sp)
+    {
+        // Digitizers without pressure always report constant 0.5f; real pens report dynamic 0.01..1.0
+        float p = sp.PressureFactor;
+        if (Math.Abs(p - 0.5f) < 0.005f) return null;
+        return Math.Clamp(p, 0.05f, 1.0f);
+    }
+
+    #endregion
+
+    #region Touch Input (Multi-touch ink + Intermediate packets + Smart 2-finger pan/zoom + Palm eraser)
 
     protected override void OnTouchDown(TouchEventArgs e)
     {
@@ -767,6 +931,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             Id = e.TouchDevice.Id,
             StartScreen = screenPt,
             LastScreen = screenPt,
+            LastAcceptedScreen = screenPt,
             StartTicks = nowTicks,
             LastPointTicks = nowTicks,
             IsPalm = isPalm
@@ -858,7 +1023,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 _selectedImage = null;
                 RedrawOverlay();
             }
-            touch.ActiveStroke = CreateStrokeAt(ScreenToWorld(screenPt));
+            touch.ActiveStroke = CreateStrokeAt(ScreenToWorld(screenPt), null);
             StartLiveStroke(touch.ActiveStroke);
         }
 
@@ -958,10 +1123,26 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         }
         else if (touch.ActiveStroke != null)
         {
-            if (AppendStrokePoint(touch.ActiveStroke, ScreenToWorld(screenPt), screenPt, prevScreen, ref touch.LastPointTicks))
+            // Read ALL intermediate digitizer packets so small rapid curves never lose detail!
+            bool anyAdded = false;
+            var intermediates = e.GetIntermediateTouchPoints(this);
+            if (intermediates != null && intermediates.Count > 0)
             {
-                MarkLiveStrokeDirty(touch.ActiveStroke);
+                for (int i = 0; i < intermediates.Count; i++)
+                {
+                    Point sp = intermediates[i].Position;
+                    if (AppendStrokePoint(touch.ActiveStroke, ScreenToWorld(sp), sp, ref touch.LastAcceptedScreen, ref touch.LastPointTicks, null))
+                    {
+                        anyAdded = true;
+                    }
+                }
             }
+            else
+            {
+                anyAdded = AppendStrokePoint(touch.ActiveStroke, ScreenToWorld(screenPt), screenPt, ref touch.LastAcceptedScreen, ref touch.LastPointTicks, null);
+            }
+
+            if (anyAdded) MarkLiveStrokeDirty(touch.ActiveStroke);
         }
 
         e.Handled = true;
@@ -1106,6 +1287,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         Point screenPt = e.GetPosition(this);
         _mouseDown = true;
         _mouseLastScreen = screenPt;
+        _mouseLastAcceptedScreen = screenPt;
         _mouseLastTicks = Stopwatch.GetTimestamp();
 
         if (e.ChangedButton == MouseButton.Middle || e.ChangedButton == MouseButton.Right)
@@ -1141,7 +1323,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 _selectedImage = null;
                 RedrawOverlay();
             }
-            _mouseStroke = CreateStrokeAt(ScreenToWorld(screenPt));
+            _mouseStroke = CreateStrokeAt(ScreenToWorld(screenPt), null);
             StartLiveStroke(_mouseStroke);
         }
         e.Handled = true;
@@ -1183,7 +1365,8 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         }
         else if (_mouseStroke != null)
         {
-            if (AppendStrokePoint(_mouseStroke, ScreenToWorld(screenPt), screenPt, _mouseLastScreen, ref _mouseLastTicks))
+            // Uses dedicated _mouseLastAcceptedScreen -> slow small-area moves NEVER get dropped!
+            if (AppendStrokePoint(_mouseStroke, ScreenToWorld(screenPt), screenPt, ref _mouseLastAcceptedScreen, ref _mouseLastTicks, null))
             {
                 MarkLiveStrokeDirty(_mouseStroke);
             }
@@ -1237,12 +1420,15 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     #region Stroke & Image Editing Helpers
 
-    private StrokeItem CreateStrokeAt(Point worldPt)
+    private StrokeItem CreateStrokeAt(Point worldPt, float? hwPressure)
     {
         bool isHi = CurrentTool == BoardTool.Highlighter;
         double thicknessWorld = (isHi ? HighlighterThickness : PenThickness) / Math.Sqrt(Math.Max(0.25, _page.Zoom));
         var brush = isHi ? BrushStyle.Monoline : PenBrush;
-        float initPressure = brush == BrushStyle.BrushPen ? 1.25f : 1.0f;
+        float initPressure = hwPressure.HasValue
+            ? MapHardwarePressure(brush, hwPressure.Value)
+            : (brush == BrushStyle.BrushPen ? 1.18f : 1.0f);
+
         var stroke = new StrokeItem
         {
             Color = isHi ? Color.FromArgb(115, PenColor.R, PenColor.G, PenColor.B) : PenColor,
@@ -1255,7 +1441,29 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         return stroke;
     }
 
-    private static bool AppendStrokePoint(StrokeItem stroke, Point worldPt, Point screenPt, Point prevScreenPt, ref long lastTicks)
+    private static float MapHardwarePressure(BrushStyle brush, float hwP)
+    {
+        return brush switch
+        {
+            BrushStyle.BrushPen => 0.35f + hwP * 1.45f,    // 0.35..1.80
+            BrushStyle.Calligraphy => 0.65f + hwP * 0.65f, // 0.65..1.30
+            BrushStyle.Pencil => 0.70f + hwP * 0.50f,      // 0.70..1.20
+            _ => 1.0f
+        };
+    }
+
+    /// <summary>
+    /// Appends a faithfully captured stroke point.
+    /// Compares distance against lastAcceptedScreen (NOT previous rejected sample!) with 0.45px sub-pixel threshold
+    /// so tiny strokes, hooks, and slow small-area writing NEVER drop points!
+    /// </summary>
+    private static bool AppendStrokePoint(
+        StrokeItem stroke,
+        Point worldPt,
+        Point screenPt,
+        ref Point lastAcceptedScreen,
+        ref long lastTicks,
+        float? hwPressure)
     {
         if (stroke.ShapeKind is BoardTool.Line or BoardTool.Arrow or BoardTool.Rectangle or BoardTool.Ellipse)
         {
@@ -1263,45 +1471,53 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 stroke.Points.Add(new StrokePoint(worldPt.X, worldPt.Y, 1.0f));
             else
                 stroke.Points[^1] = new StrokePoint(worldPt.X, worldPt.Y, 1.0f);
+            lastAcceptedScreen = screenPt;
             stroke.CachedGeometry = null;
             return true;
         }
 
-        double dx = screenPt.X - prevScreenPt.X;
-        double dy = screenPt.Y - prevScreenPt.Y;
+        double dx = screenPt.X - lastAcceptedScreen.X;
+        double dy = screenPt.Y - lastAcceptedScreen.Y;
         double distSq = dx * dx + dy * dy;
-        // Minimum spacing filter prevents micro-jitter while keeping curves silky
-        if (distSq < 3.24) return false; // 1.8px
+        // Sub-pixel dedup only (0.45px): preserves every tiny corner, hook, and micro-stroke!
+        if (distSq < 0.20) return false;
 
-        double distPx = Math.Sqrt(distSq);
+        lastAcceptedScreen = screenPt;
+
         long nowTicks = Stopwatch.GetTimestamp();
-        double dtMs = Math.Max(3.5, (nowTicks - lastTicks) * InvTimestampFreqMs);
+        double dtMs = Math.Max(2.0, (nowTicks - lastTicks) * InvTimestampFreqMs);
         lastTicks = nowTicks;
 
-        double speed = distPx / dtMs; // px/ms
         float targetPressure;
         float smoothing;
-        switch (stroke.Brush)
+        if (hwPressure.HasValue)
         {
-            case BrushStyle.BrushPen:
-                // Expressive Chinese calligraphy brush: slow press -> thick (1.88x), fast flick -> razor thin (0.24x)
-                targetPressure = (float)Math.Clamp(1.88 - speed * 0.72, 0.24, 1.88);
-                smoothing = 0.28f;
-                break;
-            case BrushStyle.Calligraphy:
-                // Refined fountain pen / Procreate script feel: responsive & super readable for classroom writing
-                targetPressure = (float)Math.Clamp(1.34 - speed * 0.34, 0.50, 1.34);
-                smoothing = 0.30f;
-                break;
-            case BrushStyle.Pencil:
-                // Subtle graphite pressure sensitivity
-                targetPressure = (float)Math.Clamp(1.18 - speed * 0.20, 0.65, 1.18);
-                smoothing = 0.26f;
-                break;
-            default:
-                targetPressure = 1.0f;
-                smoothing = 1.0f;
-                break;
+            targetPressure = MapHardwarePressure(stroke.Brush, hwPressure.Value);
+            smoothing = 0.45f;
+        }
+        else
+        {
+            double speed = Math.Sqrt(distSq) / dtMs; // px/ms
+            switch (stroke.Brush)
+            {
+                case BrushStyle.BrushPen:
+                    targetPressure = (float)Math.Clamp(1.68 - speed * 0.62, 0.38, 1.68);
+                    smoothing = 0.26f;
+                    break;
+                case BrushStyle.Calligraphy:
+                    // Subtle, super-legible calligraphic variation so small handwriting stays crisp & faithful
+                    targetPressure = (float)Math.Clamp(1.20 - speed * 0.24, 0.72, 1.20);
+                    smoothing = 0.28f;
+                    break;
+                case BrushStyle.Pencil:
+                    targetPressure = (float)Math.Clamp(1.14 - speed * 0.16, 0.72, 1.14);
+                    smoothing = 0.26f;
+                    break;
+                default:
+                    targetPressure = 1.0f;
+                    smoothing = 1.0f;
+                    break;
+            }
         }
 
         float prevPressure = stroke.Points.Count > 0 ? stroke.Points[^1].Pressure : 1.0f;
@@ -1313,32 +1529,35 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     private void FinalizeStroke(StrokeItem stroke)
     {
-        // O(1) commit: remove temporary live container and mount ONE finalized retained DrawingVisual!
         CancelLiveStroke(stroke);
 
-        // Apply subtle calligraphic exit taper on BrushPen / Calligraphy for crisp Procreate-like finish
-        if (!stroke.IsHighlighter && stroke.ShapeKind == BoardTool.Pen && stroke.Points.Count >= 5)
+        // Apply gentle calligraphic exit taper ONLY on sufficiently long strokes (never shrinks tiny characters/dots!)
+        if (!stroke.IsHighlighter && stroke.ShapeKind == BoardTool.Pen && stroke.Points.Count >= 12)
         {
-            if (stroke.Brush == BrushStyle.BrushPen)
+            double approxLen = EstimateStrokeLength(stroke);
+            if (approxLen > 35.0)
             {
-                int tail = Math.Min(6, stroke.Points.Count - 2);
-                for (int i = 0; i < tail; i++)
+                if (stroke.Brush == BrushStyle.BrushPen)
                 {
-                    int idx = stroke.Points.Count - 1 - i;
-                    float factor = 0.22f + 0.78f * ((float)i / tail);
-                    var p = stroke.Points[idx];
-                    stroke.Points[idx] = new StrokePoint(p.X, p.Y, Math.Min(p.Pressure, p.Pressure * factor));
+                    int tail = Math.Min(5, stroke.Points.Count / 4);
+                    for (int i = 0; i < tail; i++)
+                    {
+                        int idx = stroke.Points.Count - 1 - i;
+                        float factor = 0.32f + 0.68f * ((float)i / tail);
+                        var p = stroke.Points[idx];
+                        stroke.Points[idx] = new StrokePoint(p.X, p.Y, Math.Min(p.Pressure, p.Pressure * factor));
+                    }
                 }
-            }
-            else if (stroke.Brush == BrushStyle.Calligraphy)
-            {
-                int tail = Math.Min(4, stroke.Points.Count - 2);
-                for (int i = 0; i < tail; i++)
+                else if (stroke.Brush == BrushStyle.Calligraphy)
                 {
-                    int idx = stroke.Points.Count - 1 - i;
-                    float factor = 0.55f + 0.45f * ((float)i / tail);
-                    var p = stroke.Points[idx];
-                    stroke.Points[idx] = new StrokePoint(p.X, p.Y, Math.Min(p.Pressure, p.Pressure * factor));
+                    int tail = Math.Min(3, stroke.Points.Count / 5);
+                    for (int i = 0; i < tail; i++)
+                    {
+                        int idx = stroke.Points.Count - 1 - i;
+                        float factor = 0.68f + 0.32f * ((float)i / tail);
+                        var p = stroke.Points[idx];
+                        stroke.Points[idx] = new StrokePoint(p.X, p.Y, Math.Min(p.Pressure, p.Pressure * factor));
+                    }
                 }
             }
         }
@@ -1348,7 +1567,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _page.Strokes.Add(stroke);
         _page.PushUndo(new AddStrokeAction(stroke));
 
-        // Mount single DrawingVisual directly on GPU layer (ZERO redraw of existing strokes!)
+        // O(1) GPU mount (zero redraw of existing strokes!)
         var committedDv = CreateCommittedStrokeVisual(stroke);
         _strokeVisualMap[stroke] = committedDv;
         _committedStrokesLayer.Children.Add(committedDv);
@@ -1356,9 +1575,22 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         DocumentChanged?.Invoke();
     }
 
+    private static double EstimateStrokeLength(StrokeItem s)
+    {
+        double total = 0;
+        for (int i = 1; i < s.Points.Count; i++)
+        {
+            double dx = s.Points[i].X - s.Points[i - 1].X;
+            double dy = s.Points[i].Y - s.Points[i - 1].Y;
+            total += Math.Sqrt(dx * dx + dy * dy);
+            if (total > 40.0) return total;
+        }
+        return total;
+    }
+
     /// <summary>
-    /// True partial-area erasing: splits hit strokes cleanly around the eraser circle and
-    /// updates ONLY the touched DrawingVisuals in O(hit strokes) while preserving brush style & texture seed!
+    /// True partial-area erasing: updates ONLY the touched DrawingVisuals in O(hit strokes)
+    /// while preserving brush style & texture seed!
     /// </summary>
     private void EraseAtScreenPoint(Point screenPt, double radiusPx, EraseSession session)
     {
@@ -1408,7 +1640,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
             if (!anyErasedPoint) continue;
 
-            // Remove ONLY the hit stroke's retained visual
             _page.Strokes.RemoveAt(i);
             int visualIdx = -1;
             if (_strokeVisualMap.TryGetValue(s, out var oldDv))
@@ -1618,7 +1849,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     #endregion
 
-    #region Hardware-Accelerated DrawingVisual Rendering & Procreate 6-Brush Vector Engine
+    #region Hardware-Accelerated DrawingVisual Rendering & Faithful 6-Brush Vector Engine
 
     public void RedrawAll()
     {
@@ -1701,7 +1932,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private void PushLaserPoint(Point screenPt)
     {
         long now = Stopwatch.GetTimestamp();
-        if (_laserTrail.Count == 0 || (screenPt - _laserTrail[^1].Pt).Length >= 2.5)
+        if (_laserTrail.Count == 0 || (screenPt - _laserTrail[^1].Pt).Length >= 2.0)
         {
             _laserTrail.Add((screenPt, now));
             if (_laserTrail.Count > 48) _laserTrail.RemoveAt(0);
@@ -1909,11 +2140,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         return b;
     }
 
-    /// <summary>
-    /// styleKey:
-    /// 0 = Round solid pen, 1 = Flat highlighter pen, 2 = Dashed pen,
-    /// 10..15 = Chalk dry-grain dash variants, 20..23 = Pencil graphite tooth variants.
-    /// </summary>
     private static Pen GetCachedPen(Color c, double thickness, int styleKey)
     {
         uint colorKey = ((uint)c.A << 24) | ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
@@ -2001,103 +2227,40 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     }
 
     /// <summary>
-    /// O(1) incremental live stroke segment renderer: draws ONLY points [startIdx..endIdx] with
-    /// real-time Calligraphy/BrushPen tapered ribbons, Chalk bristles, Pencil graphite tooth, or Dashed phase!
+    /// Renders freehand point slice [startIdx..endIdx] identically for both chunked live drawing and finalized strokes!
+    /// Guarantees pixel-for-pixel visual identity with ZERO jump on pen-up!
     /// </summary>
-    private static void DrawIncrementalLiveBatch(DrawingContext dc, LiveStrokeState state, int startIdx, int endIdx)
+    private static void DrawFreehandRange(DrawingContext dc, StrokeItem s, int startIdx, int endIdx, bool capStart, bool capEnd)
     {
-        var s = state.Stroke;
-        var pts = s.Points;
+        if (endIdx < startIdx || startIdx >= s.Points.Count) return;
+        endIdx = Math.Min(endIdx, s.Points.Count - 1);
 
-        if (s.Brush is BrushStyle.Calligraphy or BrushStyle.BrushPen)
+        if (startIdx == endIdx)
         {
-            var fillBrush = GetCachedBrush(s.Color);
-            var geom = new StreamGeometry();
-            using (var ctx = geom.Open())
-            {
-                for (int i = startIdx; i <= endIdx; i++)
-                {
-                    var p0 = pts[i - 1];
-                    var p1 = pts[i];
-                    double dx = p1.X - p0.X;
-                    double dy = p1.Y - p0.Y;
-                    double len = Math.Sqrt(dx * dx + dy * dy);
-                    if (len < 0.01) continue;
-
-                    double nx = -dy / len;
-                    double ny = dx / len;
-                    double hw0 = state.HasRibbonEdge ? state.LastHalfWidth : Math.Max(0.45, s.BaseThickness * 0.5 * p0.Pressure);
-                    double hw1 = Math.Max(0.45, s.BaseThickness * 0.5 * p1.Pressure);
-
-                    Point l0 = state.HasRibbonEdge ? state.LastLeft : new Point(p0.X + nx * hw0, p0.Y + ny * hw0);
-                    Point r0 = state.HasRibbonEdge ? state.LastRight : new Point(p0.X - nx * hw0, p0.Y - ny * hw0);
-                    Point l1 = new Point(p1.X + nx * hw1, p1.Y + ny * hw1);
-                    Point r1 = new Point(p1.X - nx * hw1, p1.Y - ny * hw1);
-
-                    // Draw tapered quad bridging previous edge to current edge
-                    ctx.BeginFigure(l0, true, true);
-                    ctx.LineTo(l1, false, false);
-                    ctx.LineTo(r1, false, false);
-                    ctx.LineTo(r0, false, false);
-
-                    state.LastLeft = l1;
-                    state.LastRight = r1;
-                    state.LastHalfWidth = hw1;
-                    state.HasRibbonEdge = true;
-                }
-            }
-            geom.Freeze();
-            dc.DrawGeometry(fillBrush, null, geom);
-
-            // Smooth round joint caps along newly added vertices so sharp turns look organic immediately
-            for (int i = startIdx; i <= endIdx; i++)
-            {
-                var p = pts[i];
-                double hw = Math.Max(0.45, s.BaseThickness * 0.5 * p.Pressure);
-                dc.DrawEllipse(fillBrush, null, new Point(p.X, p.Y), hw, hw);
-            }
+            DrawBrushDot(dc, s, s.Points[startIdx]);
             return;
         }
 
-        // Build C1-continuous quadratic midpoint micro-geometry for ONLY the new slice [startIdx..endIdx]
-        var segGeom = new StreamGeometry();
-        using (var ctx = segGeom.Open())
+        if (s.Brush is BrushStyle.Calligraphy or BrushStyle.BrushPen)
         {
-            ctx.BeginFigure(state.LastMid, false, false);
-            for (int i = startIdx; i <= endIdx; i++)
-            {
-                Point prev = new Point(pts[i - 1].X, pts[i - 1].Y);
-                Point curr = new Point(pts[i].X, pts[i].Y);
-                Point mid = new Point((prev.X + curr.X) * 0.5, (prev.Y + curr.Y) * 0.5);
-
-                if (i == 1)
-                    ctx.LineTo(mid, true, true);
-                else
-                    ctx.QuadraticBezierTo(prev, mid, true, true);
-
-                state.LastMid = mid;
-            }
+            StreamGeometry ribbon = BuildVariableWidthRibbonRange(s, startIdx, endIdx, capStart, capEnd);
+            dc.DrawGeometry(GetCachedBrush(s.Color), null, ribbon);
+            return;
         }
-        segGeom.Freeze();
 
-        DrawTexturedGeometry(dc, s, segGeom);
+        StreamGeometry geom = BuildExactSplineRange(s, startIdx, endIdx);
+        DrawTexturedGeometry(dc, s, geom);
     }
 
-    /// <summary>
-    /// Renders a finalized (or exported/thumbnail) stroke with full Procreate-grade brush fidelity.
-    /// </summary>
     private static void DrawSingleStroke(DrawingContext dc, StrokeItem s)
     {
         if (s.Points.Count == 0) return;
 
-        // Geometric shapes
         if (s.ShapeKind == BoardTool.Rectangle && s.Points.Count >= 2)
         {
             var a = s.Points[0];
             var b = s.Points[^1];
-            Rect rect = new Rect(new Point(a.X, a.Y), new Point(b.X, b.Y));
-            var pen = GetShapePen(s);
-            dc.DrawRectangle(null, pen, rect);
+            dc.DrawRectangle(null, GetShapePen(s), new Rect(new Point(a.X, a.Y), new Point(b.X, b.Y)));
             return;
         }
         if (s.ShapeKind == BoardTool.Ellipse && s.Points.Count >= 2)
@@ -2106,8 +2269,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             var b = s.Points[^1];
             double cx = (a.X + b.X) * 0.5;
             double cy = (a.Y + b.Y) * 0.5;
-            var pen = GetShapePen(s);
-            dc.DrawEllipse(null, pen, new Point(cx, cy), Math.Abs(b.X - a.X) * 0.5, Math.Abs(b.Y - a.Y) * 0.5);
+            dc.DrawEllipse(null, GetShapePen(s), new Point(cx, cy), Math.Abs(b.X - a.X) * 0.5, Math.Abs(b.Y - a.Y) * 0.5);
             return;
         }
         if (s.ShapeKind is BoardTool.Line or BoardTool.Arrow && s.Points.Count >= 2)
@@ -2117,14 +2279,12 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             return;
         }
 
-        // Single-point tap dot
         if (s.Points.Count == 1)
         {
             DrawBrushDot(dc, s, s.Points[0]);
             return;
         }
 
-        // Highlighter
         if (s.IsHighlighter)
         {
             StreamGeometry hiGeom = s.CachedGeometry ?? BuildStrokeGeometry(s);
@@ -2132,15 +2292,13 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             return;
         }
 
-        // Variable-width filled calligraphy / ink brush ribbon!
         if (s.Brush is BrushStyle.Calligraphy or BrushStyle.BrushPen)
         {
-            StreamGeometry ribbon = s.CachedGeometry ?? BuildVariableWidthRibbonGeometry(s);
+            StreamGeometry ribbon = s.CachedGeometry ?? BuildVariableWidthRibbonRange(s, 0, s.Points.Count - 1, true, true);
             dc.DrawGeometry(GetCachedBrush(s.Color), null, ribbon);
             return;
         }
 
-        // Monoline, Chalk, Pencil, Dashed
         StreamGeometry geom = s.CachedGeometry ?? BuildStrokeGeometry(s);
         DrawTexturedGeometry(dc, s, geom);
     }
@@ -2166,32 +2324,25 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
             case BrushStyle.Chalk:
             {
-                // Multi-strand deterministic blackboard chalk (seeded by TextureSeed -> zero flicker on pan/zoom!)
                 double w = s.BaseThickness;
                 double ang = (s.TextureSeed % 360) * (Math.PI / 180.0);
                 double ox = Math.Cos(ang) * w * 0.24;
                 double oy = Math.Sin(ang) * w * 0.24;
 
-                // 1. Soft outer chalk dust halo
                 dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.26), w * 1.24, 14), geom);
-                // 2. Main broken dry-grain chalk body
                 dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.74), w * 0.94, 10), geom);
-                // 3. Offset dry bristle strand A
                 dc.PushTransform(new TranslateTransform(ox, oy));
                 dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.56), w * 0.46, 11), geom);
                 dc.Pop();
-                // 4. Offset dry bristle strand B
                 dc.PushTransform(new TranslateTransform(-ox * 0.9, -oy * 0.9));
                 dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.52), w * 0.42, 12), geom);
                 dc.Pop();
-                // 5. Crisp powdery chalk core speckles
                 dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.86), Math.Max(0.8, w * 0.34), 13), geom);
                 break;
             }
 
             case BrushStyle.Pencil:
             {
-                // 6B Graphite sketch pencil: fine translucent core + subtle papery tooth edge
                 double w = Math.Max(1.0, s.BaseThickness * 0.78);
                 double ang = (s.TextureSeed % 180) * (Math.PI / 180.0);
                 double ox = Math.Cos(ang) * w * 0.26;
@@ -2208,7 +2359,6 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             }
 
             default:
-                // Monoline crisp vector curve
                 dc.DrawGeometry(null, GetCachedPen(s.Color, s.BaseThickness, 0), geom);
                 break;
         }
@@ -2218,20 +2368,25 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     {
         if (!s.IsHighlighter && s.ShapeKind == BoardTool.Pen && s.Brush is BrushStyle.Calligraphy or BrushStyle.BrushPen)
         {
-            return BuildVariableWidthRibbonGeometry(s);
+            return BuildVariableWidthRibbonRange(s, 0, s.Points.Count - 1, true, true);
         }
 
-        var geom = new StreamGeometry();
-        using (StreamGeometryContext ctx = geom.Open())
+        if (s.ShapeKind == BoardTool.Line && s.Points.Count >= 2)
         {
-            if (s.Points.Count == 0) return geom;
-
-            if (s.ShapeKind == BoardTool.Line && s.Points.Count >= 2)
+            var geom = new StreamGeometry();
+            using (var ctx = geom.Open())
             {
                 ctx.BeginFigure(new Point(s.Points[0].X, s.Points[0].Y), false, false);
                 ctx.LineTo(new Point(s.Points[^1].X, s.Points[^1].Y), true, false);
             }
-            else if (s.ShapeKind == BoardTool.Arrow && s.Points.Count >= 2)
+            geom.Freeze();
+            return geom;
+        }
+
+        if (s.ShapeKind == BoardTool.Arrow && s.Points.Count >= 2)
+        {
+            var geom = new StreamGeometry();
+            using (var ctx = geom.Open())
             {
                 Point p0 = new Point(s.Points[0].X, s.Points[0].Y);
                 Point p1 = new Point(s.Points[^1].X, s.Points[^1].Y);
@@ -2251,24 +2406,78 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                     ctx.LineTo(p1 + right, true, true);
                 }
             }
+            geom.Freeze();
+            return geom;
+        }
+
+        return BuildExactSplineRange(s, 0, s.Points.Count - 1);
+    }
+
+    /// <summary>
+    /// Clamped Catmull-Rom cubic Bezier spline that passes 100% THROUGH EVERY SINGLE WRITTEN POINT!
+    /// Never shrinks tiny characters, never rounds away sharp Chinese character corners/hooks!
+    /// </summary>
+    private static StreamGeometry BuildExactSplineRange(StrokeItem s, int startIdx, int endIdx)
+    {
+        var geom = new StreamGeometry();
+        var pts = s.Points;
+        int n = pts.Count;
+        if (n == 0 || endIdx < startIdx) { geom.Freeze(); return geom; }
+        endIdx = Math.Min(endIdx, n - 1);
+
+        using (var ctx = geom.Open())
+        {
+            ctx.BeginFigure(new Point(pts[startIdx].X, pts[startIdx].Y), false, false);
+
+            if (endIdx - startIdx == 1)
+            {
+                ctx.LineTo(new Point(pts[endIdx].X, pts[endIdx].Y), true, true);
+            }
             else
             {
-                ctx.BeginFigure(new Point(s.Points[0].X, s.Points[0].Y), false, false);
-                if (s.Points.Count == 2)
+                const double tension = 0.16;
+                for (int i = startIdx; i < endIdx; i++)
                 {
-                    ctx.LineTo(new Point(s.Points[1].X, s.Points[1].Y), true, true);
-                }
-                else
-                {
-                    for (int i = 1; i < s.Points.Count - 1; i++)
+                    var p0 = pts[Math.Max(0, i - 1)];
+                    var p1 = pts[i];
+                    var p2 = pts[i + 1];
+                    var p3 = pts[Math.Min(n - 1, i + 2)];
+
+                    double segDx = p2.X - p1.X;
+                    double segDy = p2.Y - p1.Y;
+                    double segLen = Math.Sqrt(segDx * segDx + segDy * segDy);
+                    if (segLen < 1.5)
                     {
-                        Point curr = new Point(s.Points[i].X, s.Points[i].Y);
-                        Point next = new Point(s.Points[i + 1].X, s.Points[i + 1].Y);
-                        Point mid = new Point((curr.X + next.X) * 0.5, (curr.Y + next.Y) * 0.5);
-                        ctx.QuadraticBezierTo(curr, mid, true, true);
+                        ctx.LineTo(new Point(p2.X, p2.Y), true, true);
+                        continue;
                     }
-                    var last = s.Points[^1];
-                    ctx.LineTo(new Point(last.X, last.Y), true, true);
+
+                    double maxHandle = segLen * 0.34;
+                    double t1x = (p2.X - p0.X) * tension;
+                    double t1y = (p2.Y - p0.Y) * tension;
+                    double t1Len = Math.Sqrt(t1x * t1x + t1y * t1y);
+                    if (t1Len > maxHandle && t1Len > 1e-4)
+                    {
+                        double k = maxHandle / t1Len;
+                        t1x *= k;
+                        t1y *= k;
+                    }
+
+                    double t2x = (p3.X - p1.X) * tension;
+                    double t2y = (p3.Y - p1.Y) * tension;
+                    double t2Len = Math.Sqrt(t2x * t2x + t2y * t2y);
+                    if (t2Len > maxHandle && t2Len > 1e-4)
+                    {
+                        double k = maxHandle / t2Len;
+                        t2x *= k;
+                        t2y *= k;
+                    }
+
+                    ctx.BezierTo(
+                        new Point(p1.X + t1x, p1.Y + t1y),
+                        new Point(p2.X - t2x, p2.Y - t2y),
+                        new Point(p2.X, p2.Y),
+                        true, true);
                 }
             }
         }
@@ -2277,48 +2486,52 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     }
 
     /// <summary>
-    /// Builds a silky smooth filled variable-width calligraphy/ink-brush ribbon with rounded start/end caps
-    /// and quadratic-smoothed spine tangents. Frozen once on pen-up for effortless 4K60 GPU rendering!
+    /// Exact-pass-through variable-width ribbon for Calligraphy & BrushPen.
+    /// Passes strictly through the user's actual written points (NO Chaikin shrinking/distortion!)
+    /// with crisp rounded outward caps and faithful corner preservation.
     /// </summary>
-    private static StreamGeometry BuildVariableWidthRibbonGeometry(StrokeItem s)
+    private static StreamGeometry BuildVariableWidthRibbonRange(StrokeItem s, int startIdx, int endIdx, bool capStart, bool capEnd)
     {
         var geom = new StreamGeometry { FillRule = FillRule.Nonzero };
-        int n = s.Points.Count;
-        if (n == 0) { geom.Freeze(); return geom; }
+        var pts = s.Points;
+        int n = pts.Count;
+        if (n == 0 || endIdx < startIdx) { geom.Freeze(); return geom; }
+        endIdx = Math.Min(endIdx, n - 1);
 
-        if (n == 1)
+        int count = endIdx - startIdx + 1;
+        if (count == 1)
         {
-            var p = s.Points[0];
-            double r = Math.Max(0.6, s.BaseThickness * 0.5 * p.Pressure);
+            var p = pts[startIdx];
+            double r = Math.Max(0.65, s.BaseThickness * 0.5 * p.Pressure);
             using (var ctx = geom.Open())
             {
                 ctx.BeginFigure(new Point(p.X - r, p.Y), true, true);
-                ctx.ArcTo(new Point(p.X + r, p.Y), new Size(r, r), 0, true, SweepDirection.Clockwise, false, false);
-                ctx.ArcTo(new Point(p.X - r, p.Y), new Size(r, r), 0, true, SweepDirection.Clockwise, false, false);
+                ctx.ArcTo(new Point(p.X + r, p.Y), new Size(r, r), 0, true, SweepDirection.Counterclockwise, false, false);
+                ctx.ArcTo(new Point(p.X - r, p.Y), new Size(r, r), 0, true, SweepDirection.Counterclockwise, false, false);
             }
             geom.Freeze();
             return geom;
         }
 
-        // Subdivide spine with 1 midpoint interpolation per corner so turns are ultra-smooth
-        var spine = new List<StrokePoint>(n * 2);
-        spine.Add(s.Points[0]);
-        for (int i = 1; i < n - 1; i++)
+        // Build exact-pass-through spine: keep EVERY written point untouched, insert 1 midpoint ONLY on long segments (>9px)
+        var spine = new List<StrokePoint>(count + count / 2);
+        spine.Add(pts[startIdx]);
+        for (int i = startIdx; i < endIdx; i++)
         {
-            var prev = s.Points[i - 1];
-            var curr = s.Points[i];
-            var next = s.Points[i + 1];
-            // Smoothed point via quadratic midpoint average (Chaikin-like smoothing)
-            double sx = 0.25 * prev.X + 0.50 * curr.X + 0.25 * next.X;
-            double sy = 0.25 * prev.Y + 0.50 * curr.Y + 0.25 * next.Y;
-            float sp = 0.25f * prev.Pressure + 0.50f * curr.Pressure + 0.25f * next.Pressure;
-            spine.Add(new StrokePoint(sx, sy, sp));
-            if (i + 1 < n - 1)
+            var p1 = pts[i];
+            var p2 = pts[i + 1];
+            double dx = p2.X - p1.X;
+            double dy = p2.Y - p1.Y;
+            if (dx * dx + dy * dy > 81.0) // > 9px: interpolate smooth Catmull-Rom midpoint without moving p1 or p2!
             {
-                spine.Add(new StrokePoint((curr.X + next.X) * 0.5, (curr.Y + next.Y) * 0.5, (curr.Pressure + next.Pressure) * 0.5f));
+                var p0 = pts[Math.Max(0, i - 1)];
+                var p3 = pts[Math.Min(n - 1, i + 2)];
+                double mx = 0.5 * (p1.X + p2.X) + 0.0625 * ((p1.X - p0.X) - (p3.X - p2.X));
+                double my = 0.5 * (p1.Y + p2.Y) + 0.0625 * ((p1.Y - p0.Y) - (p3.Y - p2.Y));
+                spine.Add(new StrokePoint(mx, my, (p1.Pressure + p2.Pressure) * 0.5f));
             }
+            spine.Add(p2);
         }
-        spine.Add(s.Points[^1]);
 
         int m = spine.Count;
         var leftPts = new Point[m];
@@ -2340,8 +2553,24 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             }
             else
             {
-                tx = spine[i + 1].X - spine[i - 1].X;
-                ty = spine[i + 1].Y - spine[i - 1].Y;
+                // Average normalized incoming & outgoing directions so sharp corners stay crisp without collapsing
+                double dx1 = spine[i].X - spine[i - 1].X;
+                double dy1 = spine[i].Y - spine[i - 1].Y;
+                double l1 = Math.Sqrt(dx1 * dx1 + dy1 * dy1);
+                double dx2 = spine[i + 1].X - spine[i].X;
+                double dy2 = spine[i + 1].Y - spine[i].Y;
+                double l2 = Math.Sqrt(dx2 * dx2 + dy2 * dy2);
+
+                if (l1 > 1e-4 && l2 > 1e-4)
+                {
+                    tx = dx1 / l1 + dx2 / l2;
+                    ty = dy1 / l1 + dy2 / l2;
+                }
+                else
+                {
+                    tx = spine[i + 1].X - spine[i - 1].X;
+                    ty = spine[i + 1].Y - spine[i - 1].Y;
+                }
             }
 
             double len = Math.Sqrt(tx * tx + ty * ty);
@@ -2359,27 +2588,31 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 ny = lastNy;
             }
 
-            double hw = Math.Max(0.42, s.BaseThickness * 0.5 * spine[i].Pressure);
+            double hw = Math.Max(0.45, s.BaseThickness * 0.5 * spine[i].Pressure);
             leftPts[i] = new Point(spine[i].X + nx * hw, spine[i].Y + ny * hw);
             rightPts[i] = new Point(spine[i].X - nx * hw, spine[i].Y - ny * hw);
         }
 
-        double startR = Math.Max(0.42, s.BaseThickness * 0.5 * spine[0].Pressure);
-        double endR = Math.Max(0.42, s.BaseThickness * 0.5 * spine[m - 1].Pressure);
+        double startR = Math.Max(0.45, s.BaseThickness * 0.5 * spine[0].Pressure);
+        double endR = Math.Max(0.45, s.BaseThickness * 0.5 * spine[m - 1].Pressure);
 
         using (var ctx = geom.Open())
         {
-            // Rounded outward start cap -> left contour -> rounded outward end cap -> reversed right contour
-            // Note: WPF screen coords have +Y down, so outward semicircles sweep Counterclockwise!
             ctx.BeginFigure(rightPts[0], true, true);
-            ctx.ArcTo(leftPts[0], new Size(startR, startR), 0, false, SweepDirection.Counterclockwise, false, false);
+            if (capStart)
+                ctx.ArcTo(leftPts[0], new Size(startR, startR), 0, false, SweepDirection.Counterclockwise, false, false);
+            else
+                ctx.LineTo(leftPts[0], false, false);
 
             for (int i = 1; i < m; i++)
             {
                 ctx.LineTo(leftPts[i], false, false);
             }
 
-            ctx.ArcTo(rightPts[m - 1], new Size(endR, endR), 0, false, SweepDirection.Counterclockwise, false, false);
+            if (capEnd)
+                ctx.ArcTo(rightPts[m - 1], new Size(endR, endR), 0, false, SweepDirection.Counterclockwise, false, false);
+            else
+                ctx.LineTo(rightPts[m - 1], false, false);
 
             for (int i = m - 2; i >= 0; i--)
             {

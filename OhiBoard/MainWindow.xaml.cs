@@ -264,6 +264,18 @@ public partial class MainWindow : Window
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         const int WM_GETMINMAXINFO = 0x0024;
+        const int WM_TABLET_QUERYSYSTEMGESTURESTATUS = 0x02CC;
+
+        // Disable Windows Ink press-and-hold, tap-slop, flicks & smooth-scroll deadzone so small-area pen/touch writing has ZERO lag or dropped strokes!
+        if (msg == WM_TABLET_QUERYSYSTEMGESTURESTATUS)
+        {
+            handled = true;
+            // TABLET_DISABLE_PRESSANDHOLD(0x1) | PENTAPFEEDBACK(0x8) | PENBARRELFEEDBACK(0x10) |
+            // TOUCHUIFORCEON(0x100) | TOUCHSWITCH(0x8000) | FLICKS(0x10000) |
+            // SMOOTHSCROLLING(0x80000) | SMOOTHZOOMING(0x100000)
+            return new IntPtr(0x00198119);
+        }
+
         if (msg == WM_GETMINMAXINFO && _isFullscreen)
         {
             IntPtr hMonitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
