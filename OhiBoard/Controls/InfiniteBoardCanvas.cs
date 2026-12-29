@@ -51,7 +51,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private bool _committedBoundsDirty = true;
     private long _lastLiveFlushTicks;
     private long _lastInkMoveLogTicks;
-    private static readonly long MinSyncLiveFlushTicks = (long)(Stopwatch.Frequency * 0.004); // 4ms (~250Hz cap) for instant pen-to-photon!
+    private long _minSyncLiveFlushTicks = (long)(Stopwatch.Frequency * 0.004); // Dynamic: 2.5ms on >=120Hz, 4ms on 60Hz, 5.5ms on UltraLight
     private static readonly long MinInkMoveLogTicks = (long)(Stopwatch.Frequency * 0.080); // 80ms throttle for move logs so writing never floods queue
     private HardwareTuningPlan _tuning = SystemPerformanceProfiler.Current.AutoTuning;
 
@@ -66,6 +66,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         if (plan == null) return;
         _tuning = plan;
         ActiveSplineStraightFastPathPx = plan.SplineStraightFastPathPx;
+        _minSyncLiveFlushTicks = (long)(Stopwatch.Frequency * Math.Clamp(plan.LiveInkFlushIntervalMs, 1.5, 10.0) / 1000.0);
         if (_cacheScaleDebounceTimer != null)
         {
             _cacheScaleDebounceTimer.Interval = TimeSpan.FromMilliseconds(plan.CommittedCacheDebounceMs);
@@ -933,9 +934,9 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         {
             state.Dirty = true;
             long now = Stopwatch.GetTimestamp();
-            // Flush live ink synchronously on input thread (capped at <=250Hz / 4ms) so WPF MIL picks it up
-            // in the CURRENT VSync frame instead of waiting for next DispatcherPriority.Render (+16.7ms saved!)
-            if (_tuning.EnableLowLatencySyncInk && now - _lastLiveFlushTicks >= MinSyncLiveFlushTicks)
+            // Flush live ink synchronously on input thread (rate adapts to monitor Hz & CPU tier) so WPF MIL picks it up
+            // in the CURRENT VSync frame instead of waiting for next DispatcherPriority.Render
+            if (_tuning.EnableLowLatencySyncInk && now - _lastLiveFlushTicks >= _minSyncLiveFlushTicks)
             {
                 _dirtyLive = false;
                 FlushLiveStrokes();

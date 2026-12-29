@@ -97,6 +97,12 @@ public partial class CameraStageControl : UserControl, IDisposable
     // FPS counter
     private int _frameCount;
     private DateTime _fpsTime = DateTime.UtcNow;
+    public double CurrentCameraFps { get; private set; }
+    public int CurrentCameraWidth => _camera.Width;
+    public int CurrentCameraHeight => _camera.Height;
+    public string CurrentCameraFormat => _camera.ActiveFormatName;
+    public bool IsCameraHardwareAccel => _camera.UsingHardwareGpu;
+    public bool IsStationaryPowerSaveActive => _isStationaryPowerSave;
 
     // Hardware slider suppression
     private bool _suppressPropEvents;
@@ -1150,6 +1156,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         if (elapsed >= 1.0)
         {
             double fps = _frameCount / elapsed;
+            CurrentCameraFps = fps;
             string accel = _camera.UsingHardwareGpu ? "·硬件加速" : "";
             string stateTag = _isStationaryPowerSave ? " · 静止节能(移动瞬时唤醒)" : "";
             FpsLabel.Text = $"{w}×{h}  {fps:0.0} FPS ({_camera.ActiveFormatName}{accel}{stateTag})";

@@ -136,6 +136,8 @@ public static class OhiBoardBenchmarkEngine
     {
         var prof = SystemPerformanceProfiler.Current;
         bool hasRealGpu = !prof.PrimaryGpu.IsSoftware;
+        bool isLowRes = prof.Display.PhysicalHeight <= 900;
+        bool isHighRes = prof.Display.PhysicalHeight >= 1400;
 
         s.LastBenchmarkedHardwareId = rec.HardwareId;
         s.LastBenchmarkResult = rec;
@@ -148,7 +150,7 @@ public static class OhiBoardBenchmarkEngine
                 s.PreferredCameraWidth = 1280;
                 s.PreferredCameraHeight = 960;
                 s.EnableInkGpuCache = true;
-                s.InkCacheMaxTextureDim = prof.PrimaryGpu.IsSoftware ? 1600 : 2048;
+                s.InkCacheMaxTextureDim = (prof.PrimaryGpu.IsSoftware || isLowRes) ? 1600 : 2048;
                 s.InkCacheMinStrokes = 4;
                 s.EnableLowLatencySyncInk = true;
                 s.InkSampleSpacingMode = "PowerSave";
@@ -162,10 +164,10 @@ public static class OhiBoardBenchmarkEngine
 
             case "HighPerformance":
                 s.AutoSelectCameraResolution = true;
-                s.PreferredCameraWidth = 2048;
-                s.PreferredCameraHeight = 1536;
+                s.PreferredCameraWidth = isLowRes ? 1600 : 2048;
+                s.PreferredCameraHeight = isLowRes ? 1200 : 1536;
                 s.EnableInkGpuCache = true;
-                s.InkCacheMaxTextureDim = 3584;
+                s.InkCacheMaxTextureDim = isHighRes ? 3584 : 3072;
                 s.InkCacheMinStrokes = 12;
                 s.EnableLowLatencySyncInk = true;
                 s.InkSampleSpacingMode = "Fine";
@@ -179,10 +181,10 @@ public static class OhiBoardBenchmarkEngine
 
             case "Extreme":
                 s.AutoSelectCameraResolution = true;
-                s.PreferredCameraWidth = 2592;
-                s.PreferredCameraHeight = 1944;
+                s.PreferredCameraWidth = isHighRes ? 2592 : 2048;
+                s.PreferredCameraHeight = isHighRes ? 1944 : 1536;
                 s.EnableInkGpuCache = true;
-                s.InkCacheMaxTextureDim = 4096;
+                s.InkCacheMaxTextureDim = isHighRes ? 4096 : 3584;
                 s.InkCacheMinStrokes = 16;
                 s.EnableLowLatencySyncInk = true;
                 s.InkSampleSpacingMode = "Fine";
@@ -196,10 +198,10 @@ public static class OhiBoardBenchmarkEngine
 
             default: // Balanced
                 s.AutoSelectCameraResolution = true;
-                s.PreferredCameraWidth = 1600;
-                s.PreferredCameraHeight = 1200;
+                s.PreferredCameraWidth = isLowRes ? 1280 : 1600;
+                s.PreferredCameraHeight = isLowRes ? 960 : 1200;
                 s.EnableInkGpuCache = true;
-                s.InkCacheMaxTextureDim = 3072;
+                s.InkCacheMaxTextureDim = isLowRes ? 2048 : (isHighRes ? 3072 : 2560);
                 s.InkCacheMinStrokes = 8;
                 s.EnableLowLatencySyncInk = true;
                 s.InkSampleSpacingMode = "Standard";

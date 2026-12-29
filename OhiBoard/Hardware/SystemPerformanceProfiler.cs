@@ -40,6 +40,16 @@ public sealed record GpuAdapterInfo(
     bool IsDiscrete,
     bool IsSoftware);
 
+public sealed record DisplayEnvironmentInfo(
+    int PhysicalWidth,
+    int PhysicalHeight,
+    int RefreshRateHz,
+    double DpiScale)
+{
+    public long PixelCount => (long)PhysicalWidth * PhysicalHeight;
+    public string ShortLabel => $"{PhysicalWidth}×{PhysicalHeight}@{RefreshRateHz}Hz (DPI {DpiScale * 100:0}%)";
+}
+
 public sealed record HardwareTuningPlan(
     PerformanceTier EffectiveTier,
     string ModeLabel,
@@ -54,6 +64,7 @@ public sealed record HardwareTuningPlan(
     double CommittedCacheMaxScale,
     int CommittedCacheDebounceMs,
     bool EnableLowLatencySyncInk,
+    double LiveInkFlushIntervalMs,
     double MinPointSpacingPx,
     double SplineStraightFastPathPx,
     bool UseHighQualityVideoScaling,
@@ -63,6 +74,7 @@ public sealed record HardwareTuningPlan(
     double CameraPowerSaveDeepSec,
     double CameraPowerSaveDeepIntervalMs,
     bool EnableSlideAnimations,
+    int NativeDisplayRefreshHz,
     int PaperDetectorGridWidth);
 
 public sealed record SystemHardwareProfile(
@@ -75,6 +87,7 @@ public sealed record SystemHardwareProfile(
     double TotalRamGb,
     GpuAdapterInfo PrimaryGpu,
     IReadOnlyList<GpuAdapterInfo> AllGpus,
+    DisplayEnvironmentInfo Display,
     HardwareTuningPlan AutoTuning,
     string SummaryText,
     string DetailedSummaryText)
@@ -115,7 +128,7 @@ public static class SystemPerformanceProfiler
             _ => prof.DetectedTier
         };
 
-        return BuildTuningPlan(effective, prof.PrimaryGpu, prof.LogicalCores, prof.TotalRamGb,
+        return BuildTuningPlan(effective, prof.PrimaryGpu, prof.LogicalCores, prof.TotalRamGb, prof.Display,
             isExtreme: string.Equals(performanceMode, "Extreme", StringComparison.OrdinalIgnoreCase));
     }
 
@@ -264,6 +277,7 @@ public static class SystemPerformanceProfiler
 
         var allGpus = EnumerateDxgiAdapters();
         var primaryGpu = SelectPrimaryGpu(allGpus);
+        var display = DetectPrimaryDisplay();
 
         int cpuScore = ScoreCpu(cpuName, cpuVendor, cores, hasAvx2);
         int gpuScore = ScoreGpu(primaryGpu);
@@ -284,7 +298,7 @@ public static class SystemPerformanceProfiler
             tier = PerformanceTier.Balanced;
         }
 
-        var plan = BuildTuningPlan(tier, primaryGpu, cores, ramGb);
+        var plan = BuildTuningPlan(tier, primaryGpu, cores, ramGb, display);
         string tierLabel = tier switch
         {
             PerformanceTier.UltraLight => "轻量节能档",
@@ -294,11 +308,11 @@ public static class SystemPerformanceProfiler
 
         string gpuBadge = FormatGpuShort(primaryGpu);
         string cpuShort = ShortCpuName(cpuName);
-        string summary = $"本机：{cpuShort} ({cores}线程/{ramGb:0.#}GB) + {gpuBadge} → 推荐 {plan.RecommendedCamWidth}×{plan.RecommendedCamHeight} [4:3]（{tierLabel}）";
+        string summary = $"本机：{cpuShort} ({cores}线程/{ramGb:0.#}GB) + {gpuBadge} · {display.PhysicalWidth}×{display.PhysicalHeight}@{display.RefreshRateHz}Hz → 推荐展台 {plan.RecommendedCamWidth}×{plan.RecommendedCamHeight}（{tierLabel}）";
         string detail =
             $"CPU：{cpuShort}（{cpuVendor} · {cores} 逻辑核心 · {(hasAvx2 ? "AVX2 矢量加速" : "基础 SIMD")}）\n" +
             $"GPU：{primaryGpu.Name}（{FormatGpuVendorTag(primaryGpu)} · 独显显存 {primaryGpu.DedicatedVramMb} MB）\n" +
-            $"内存：{ramGb:0.#} GB · 自动性能档位：{tierLabel}（缓存上限 {(int)plan.CommittedCacheMaxDimPx}px · 展台推荐 {plan.RecommendedCamWidth}×{plan.RecommendedCamHeight}）";
+            $"屏幕：{display.ShortLabel} · 内存 {ramGb:0.#} GB · 推荐档位：{tierLabel}（缓存上限 {(int)plan.CommittedCacheMaxDimPx}px · 展台 {plan.RecommendedCamWidth}×{plan.RecommendedCamHeight}）";
 
         return new SystemHardwareProfile(
             tier,
@@ -310,21 +324,57 @@ public static class SystemPerformanceProfiler
             ramGb,
             primaryGpu,
             allGpus,
+            display,
             plan,
             summary,
             detail);
     }
 
-    private static HardwareTuningPlan BuildTuningPlan(PerformanceTier tier, GpuAdapterInfo gpu, int cores, double ramGb, bool isExtreme = false)
+    private static HardwareTuningPlan BuildTuningPlan(
+        PerformanceTier tier,
+        GpuAdapterInfo gpu,
+        int cores,
+        double ramGb,
+        DisplayEnvironmentInfo display,
+        bool isExtreme = false)
     {
         bool strongDiscrete = (gpu.IsDiscrete && gpu.DedicatedVramMb >= 3072 && !gpu.IsSoftware) || isExtreme;
         bool hasRealGpu = !gpu.IsSoftware && gpu.Vendor != GpuVendor.Unknown;
+        int hz = Math.Clamp(display.RefreshRateHz, 60, 360);
+        int longEdge = Math.Max(display.PhysicalWidth, display.PhysicalHeight);
+        bool isLowResDisplay = display.PhysicalHeight <= 900;   // 720p / 768p / 900p
+        bool isHighResDisplay = display.PhysicalHeight >= 1400; // 2K / 1440p / 4K
+
+        // Refresh-rate & CPU-aware live ink flush interval:
+        // - High-Hz monitors (>=120Hz) on capable CPUs flush up to ~400Hz (2.5ms) for native high-Hz pen tracking!
+        // - Standard 60~90Hz screens flush at 4.0ms (~250Hz)
+        // - Weak dual/quad-core UltraLight CPUs use 5.5ms to prevent UI dispatcher saturation
+        double flushMs = (tier == PerformanceTier.UltraLight && (cores <= 4 || gpu.IsSoftware))
+            ? 5.5
+            : (hz >= 120 ? 2.5 : 4.0);
+
+        // Display-aware GPU texture cache budget (never waste 4K VRAM on a 1080p/768p screen, and scale cleanly up to 4K!)
+        double ultraLightTex = gpu.IsSoftware ? 1600.0 : (isLowResDisplay ? 1600.0 : 2048.0);
+        double balancedTex = isLowResDisplay ? 2048.0 : (isHighResDisplay ? (gpu.DedicatedVramMb >= 2048 ? 3584.0 : 3072.0) : 2560.0);
+        double highPerfTex = strongDiscrete
+            ? (isHighResDisplay ? 4096.0 : 3584.0)
+            : (isHighResDisplay ? 3584.0 : 3072.0);
+
+        // Display-aware + hardware-aware camera stream resolution (always prefers crisp 4:3 A4 ratio without wasted downscaling)
+        (int balCamW, int balCamH, int balBudget) = isLowResDisplay
+            ? (1280, 960, 1_400_000)
+            : (1600, 1200, 2_250_000);
+        (int hpCamW, int hpCamH, int hpBudget) = isLowResDisplay
+            ? (1600, 1200, 2_250_000)
+            : (strongDiscrete && isHighResDisplay
+                ? (2592, 1944, 5_200_000)
+                : (2048, 1536, 3_400_000));
 
         return tier switch
         {
             PerformanceTier.UltraLight => new HardwareTuningPlan(
                 EffectiveTier: PerformanceTier.UltraLight,
-                ModeLabel: "极简节能档（低性能 CPU / 老旧显卡优化）",
+                ModeLabel: "极简节能档（低性能 CPU / 老旧显卡优先流畅）",
                 RecommendedCamWidth: 1280,
                 RecommendedCamHeight: 960,
                 CamMaxPixelBudget: 1_350_000,
@@ -332,10 +382,11 @@ public static class SystemPerformanceProfiler
                 EnableCameraHardwareMft: hasRealGpu,
                 EnableInkGpuCache: true,
                 CommittedCacheMinStrokes: 4,
-                CommittedCacheMaxDimPx: gpu.IsSoftware ? 1600.0 : 2048.0,
-                CommittedCacheMaxScale: gpu.IsSoftware ? 1.0 : 1.35,
+                CommittedCacheMaxDimPx: ultraLightTex,
+                CommittedCacheMaxScale: gpu.IsSoftware ? 1.0 : Math.Max(1.0, Math.Min(1.4, display.DpiScale)),
                 CommittedCacheDebounceMs: 240,
                 EnableLowLatencySyncInk: true,
+                LiveInkFlushIntervalMs: flushMs,
                 MinPointSpacingPx: 1.05,
                 SplineStraightFastPathPx: 3.0,
                 UseHighQualityVideoScaling: false,
@@ -345,26 +396,28 @@ public static class SystemPerformanceProfiler
                 CameraPowerSaveDeepSec: 1.5,
                 CameraPowerSaveDeepIntervalMs: 500.0,
                 EnableSlideAnimations: hasRealGpu,
+                NativeDisplayRefreshHz: hz,
                 PaperDetectorGridWidth: 180),
 
             PerformanceTier.HighPerformance => new HardwareTuningPlan(
                 EffectiveTier: PerformanceTier.HighPerformance,
                 ModeLabel: isExtreme
-                    ? $"满血旗舰档（{FormatGpuVendorTag(gpu)} 全画质加速）"
+                    ? $"满血旗舰档（{FormatGpuVendorTag(gpu)} · {hz}Hz 原生刷新率）"
                     : (strongDiscrete
-                        ? $"高性能独显档（{FormatGpuVendorTag(gpu)} 硬件满血加速）"
-                        : "高性能画质档（多核处理器 + 高性能核显）"),
-                RecommendedCamWidth: strongDiscrete ? 2592 : 2048,
-                RecommendedCamHeight: strongDiscrete ? 1944 : 1536,
-                CamMaxPixelBudget: strongDiscrete ? 5_200_000 : 3_400_000,
+                        ? $"高性能独显档（{FormatGpuVendorTag(gpu)} · {hz}Hz 原生加速）"
+                        : $"高性能画质档（多核处理器 + 核显 · {hz}Hz）"),
+                RecommendedCamWidth: hpCamW,
+                RecommendedCamHeight: hpCamH,
+                CamMaxPixelBudget: hpBudget,
                 CamMinPreferredFps: 24.0,
                 EnableCameraHardwareMft: hasRealGpu,
                 EnableInkGpuCache: true,
                 CommittedCacheMinStrokes: strongDiscrete ? 14 : 10,
-                CommittedCacheMaxDimPx: strongDiscrete ? 4096.0 : 3584.0,
-                CommittedCacheMaxScale: strongDiscrete ? 2.5 : 2.0,
+                CommittedCacheMaxDimPx: highPerfTex,
+                CommittedCacheMaxScale: strongDiscrete ? Math.Max(2.0, display.DpiScale * 1.25) : Math.Max(1.5, display.DpiScale),
                 CommittedCacheDebounceMs: 120,
                 EnableLowLatencySyncInk: true,
+                LiveInkFlushIntervalMs: flushMs,
                 MinPointSpacingPx: isExtreme ? 0.58 : 0.65,
                 SplineStraightFastPathPx: 1.8,
                 UseHighQualityVideoScaling: strongDiscrete,
@@ -374,22 +427,24 @@ public static class SystemPerformanceProfiler
                 CameraPowerSaveDeepSec: isExtreme ? 4.0 : 2.2,
                 CameraPowerSaveDeepIntervalMs: isExtreme ? 200.0 : 500.0,
                 EnableSlideAnimations: true,
+                NativeDisplayRefreshHz: hz,
                 PaperDetectorGridWidth: isExtreme ? 260 : 240),
 
             _ => new HardwareTuningPlan(
                 EffectiveTier: PerformanceTier.Balanced,
-                ModeLabel: $"主流均衡档（{FormatGpuVendorTag(gpu)} 硬件加速）",
-                RecommendedCamWidth: 1600,
-                RecommendedCamHeight: 1200,
-                CamMaxPixelBudget: 2_250_000,
+                ModeLabel: $"主流均衡档（{FormatGpuVendorTag(gpu)} · {longEdge}p/{hz}Hz 自适应）",
+                RecommendedCamWidth: balCamW,
+                RecommendedCamHeight: balCamH,
+                CamMaxPixelBudget: balBudget,
                 CamMinPreferredFps: 24.0,
                 EnableCameraHardwareMft: hasRealGpu,
                 EnableInkGpuCache: true,
                 CommittedCacheMinStrokes: 8,
-                CommittedCacheMaxDimPx: gpu.DedicatedVramMb >= 2048 ? 3584.0 : 3072.0,
-                CommittedCacheMaxScale: 2.0,
+                CommittedCacheMaxDimPx: balancedTex,
+                CommittedCacheMaxScale: Math.Clamp(display.DpiScale * 1.15, 1.25, 2.0),
                 CommittedCacheDebounceMs: 180,
                 EnableLowLatencySyncInk: true,
+                LiveInkFlushIntervalMs: flushMs,
                 MinPointSpacingPx: 0.75,
                 SplineStraightFastPathPx: 2.2,
                 UseHighQualityVideoScaling: false,
@@ -399,6 +454,7 @@ public static class SystemPerformanceProfiler
                 CameraPowerSaveDeepSec: 2.2,
                 CameraPowerSaveDeepIntervalMs: 500.0,
                 EnableSlideAnimations: true,
+                NativeDisplayRefreshHz: hz,
                 PaperDetectorGridWidth: 220)
         };
     }
@@ -666,6 +722,83 @@ public static class SystemPerformanceProfiler
         public ulong ullAvailVirtual;
         public ulong ullAvailExtendedVirtual;
     }
+
+    private static DisplayEnvironmentInfo DetectPrimaryDisplay()
+    {
+        int w = 1920, h = 1080, hz = 60;
+        double dpiScale = 1.0;
+        try
+        {
+            var dm = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
+            if (EnumDisplaySettings(null, ENUM_CURRENT_SETTINGS, ref dm))
+            {
+                if (dm.dmPelsWidth > 0 && dm.dmPelsHeight > 0)
+                {
+                    w = dm.dmPelsWidth;
+                    h = dm.dmPelsHeight;
+                }
+                if (dm.dmDisplayFrequency >= 30 && dm.dmDisplayFrequency <= 540)
+                {
+                    hz = dm.dmDisplayFrequency;
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            uint dpi = GetDpiForSystem();
+            if (dpi >= 72 && dpi <= 480) dpiScale = dpi / 96.0;
+        }
+        catch { }
+
+        return new DisplayEnvironmentInfo(w, h, Math.Max(60, hz), dpiScale);
+    }
+
+    private const int ENUM_CURRENT_SETTINGS = -1;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DEVMODE
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmDeviceName;
+        public short dmSpecVersion;
+        public short dmDriverVersion;
+        public short dmSize;
+        public short dmDriverExtra;
+        public int dmFields;
+        public int dmPositionX;
+        public int dmPositionY;
+        public int dmDisplayOrientation;
+        public int dmDisplayFixedOutput;
+        public short dmColor;
+        public short dmDuplex;
+        public short dmYResolution;
+        public short dmTTOption;
+        public short dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmFormName;
+        public short dmLogPixels;
+        public int dmBitsPerPel;
+        public int dmPelsWidth;
+        public int dmPelsHeight;
+        public int dmDisplayFlags;
+        public int dmDisplayFrequency;
+        public int dmICMMethod;
+        public int dmICMIntent;
+        public int dmMediaType;
+        public int dmDitherType;
+        public int dmReserved1;
+        public int dmReserved2;
+        public int dmPanningWidth;
+        public int dmPanningHeight;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool EnumDisplaySettings(string? lpszDeviceName, int iModeNum, ref DEVMODE lpDevMode);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForSystem();
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

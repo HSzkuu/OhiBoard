@@ -43,6 +43,13 @@ public partial class MainWindow : Window
     private readonly string _sessionAutoSaveFileName = $"AutoSave_{DateTime.Now:yyyyMMdd_HHmmss}.ohib";
     private string _lastSavedFingerprint = "";
 
+    // Live rendered FPS counter (ONLY subscribed to CompositionTarget.Rendering when status HUD is ON -> 0ns cost when OFF!)
+    private bool _fpsHookAttached;
+    private int _fpsRenderFrames;
+    private long _fpsWindowStartTicks;
+    private double _measuredRenderFps;
+    private double _measuredFrameMs;
+
     // Bottom edge-swipe gesture tracking (right edge is now a click-only button!)
     private Point? _bottomEdgeStart;
 
@@ -963,8 +970,10 @@ public partial class MainWindow : Window
                     EasingFunction = ease,
                     FillBehavior = FillBehavior.HoldEnd
                 };
-                Timeline.SetDesiredFrameRate(slideIn, 60);
-                Timeline.SetDesiredFrameRate(fadeIn, 60);
+                // Run at monitor's native refresh rate (60/120/144/165/240Hz — never capped at 60!)
+                int nativeHz = Math.Clamp(SystemPerformanceProfiler.Current.Display.RefreshRateHz, 60, 360);
+                Timeline.SetDesiredFrameRate(slideIn, nativeHz);
+                Timeline.SetDesiredFrameRate(fadeIn, nativeHz);
 
                 slideIn.Completed += (_, _) =>
                 {
@@ -985,6 +994,7 @@ public partial class MainWindow : Window
         }
 
         CameraStage.ActivateCamera();
+        UpdatePerfHudLayout();
         _pluginManager?.NotifyCameraVisibilityChanged(true);
         SchedulePostCameraFullscreenReassert();
     }
@@ -1013,6 +1023,7 @@ public partial class MainWindow : Window
             CameraFullscreenHost.Visibility = Visibility.Collapsed;
             SetWhiteboardChromeVisible(true);
             CameraStage.DeactivateCamera(_settings.KeepCameraWarm);
+            UpdatePerfHudLayout();
             return;
         }
 
@@ -1041,8 +1052,9 @@ public partial class MainWindow : Window
             EasingFunction = easeOut,
             FillBehavior = FillBehavior.HoldEnd
         };
-        Timeline.SetDesiredFrameRate(slideOut, 60);
-        Timeline.SetDesiredFrameRate(fadeOut, 60);
+        int hideNativeHz = Math.Clamp(SystemPerformanceProfiler.Current.Display.RefreshRateHz, 60, 360);
+        Timeline.SetDesiredFrameRate(slideOut, hideNativeHz);
+        Timeline.SetDesiredFrameRate(fadeOut, hideNativeHz);
 
         slideOut.Completed += (_, _) =>
         {
@@ -1056,6 +1068,7 @@ public partial class MainWindow : Window
             CameraSlideTransform.Y = 0;
             CameraFullscreenHost.Opacity = 1.0;
             CameraStage.DeactivateCamera(_settings.KeepCameraWarm);
+            UpdatePerfHudLayout();
         };
 
         CameraSlideTransform.BeginAnimation(prop, slideOut);
@@ -1699,8 +1712,7 @@ public partial class MainWindow : Window
         var tuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings);
         BoardCanvas.ApplyHardwareTuning(tuning);
         CameraStage.ApplyHardwareTuning(tuning);
-        if (DebugPerfHud != null)
-            DebugPerfHud.Visibility = _settings.DebugShowPerfHud ? Visibility.Visible : Visibility.Collapsed;
+        ConfigurePerfStatusHud(_settings.DebugShowPerfHud);
 
         BoardCanvas.PalmEraserThresholdPx = _settings.PalmEraserThresholdPx;
         BoardCanvas.EnableTwoFingerPanZoom = _settings.EnableTwoFingerPanZoom;
@@ -1723,8 +1735,105 @@ public partial class MainWindow : Window
             RightEdgeSwitchBtn.Visibility = _settings.EnableEdgeSwipeRight ? Visibility.Visible : Visibility.Collapsed;
         ApplyToolbarLayouts();
         ConfigureAutoSaveTimer();
+        UpdatePerfHudLayout();
         UpdateClockHud();
         UpdateClassIslandHud(_ciBridge.Latest);
+    }
+
+    private void ConfigurePerfStatusHud(bool enabled)
+    {
+        if (DebugPerfHud != null)
+        {
+            DebugPerfHud.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+            double s = Math.Clamp(_settings.DebugPerfHudScale, 0.70, 1.60);
+            if (DebugPerfHudScale != null)
+            {
+                DebugPerfHudScale.ScaleX = s;
+                DebugPerfHudScale.ScaleY = s;
+            }
+        }
+
+        if (enabled && !_fpsHookAttached)
+        {
+            _fpsRenderFrames = 0;
+            _fpsWindowStartTicks = Stopwatch.GetTimestamp();
+            _measuredRenderFps = 0;
+            _measuredFrameMs = 0;
+            CompositionTarget.Rendering += OnPerfHudCompositionRendering;
+            _fpsHookAttached = true;
+            RefreshPerfHudText();
+        }
+        else if (!enabled && _fpsHookAttached)
+        {
+            CompositionTarget.Rendering -= OnPerfHudCompositionRendering;
+            _fpsHookAttached = false;
+        }
+    }
+
+    private void UpdatePerfHudLayout()
+    {
+        if (DebugPerfHud == null) return;
+        double s = Math.Clamp(_settings.DebugPerfHudScale, 0.70, 1.60);
+        if (DebugPerfHudScale != null)
+        {
+            DebugPerfHudScale.ScaleX = s;
+            DebugPerfHudScale.ScaleY = s;
+        }
+        // Sit snugly in bottom-left; lift cleanly above PageBar / BottomLeft dock in whiteboard mode so nothing overlaps!
+        bool bottomLeftOccupied = !_cameraVisible &&
+            (string.Equals(_settings.PageBarPosition, "BottomLeft", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(_settings.MainDockPosition, "BottomLeft", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(_settings.UtilityHudPosition, "BottomLeft", StringComparison.OrdinalIgnoreCase));
+        double bottomMargin = bottomLeftOccupied ? Math.Round(66 * Math.Clamp(_settings.PageBarScale, 0.75, 1.35)) + 8 : 16;
+        DebugPerfHud.HorizontalAlignment = HorizontalAlignment.Left;
+        DebugPerfHud.VerticalAlignment = VerticalAlignment.Bottom;
+        DebugPerfHud.Margin = new Thickness(16, 0, 0, bottomMargin);
+    }
+
+    private void OnPerfHudCompositionRendering(object? sender, EventArgs e)
+    {
+        _fpsRenderFrames++;
+        long now = Stopwatch.GetTimestamp();
+        double sec = (now - _fpsWindowStartTicks) / (double)Stopwatch.Frequency;
+        if (sec >= 0.5)
+        {
+            _measuredRenderFps = _fpsRenderFrames / sec;
+            _measuredFrameMs = _measuredRenderFps > 0.1 ? 1000.0 / _measuredRenderFps : 0;
+            _fpsRenderFrames = 0;
+            _fpsWindowStartTicks = now;
+            RefreshPerfHudText();
+        }
+    }
+
+    private void RefreshPerfHudText()
+    {
+        if (!_settings.DebugShowPerfHud || DebugPerfHud == null || DebugPerfText == null) return;
+        DebugPerfHud.Visibility = Visibility.Visible;
+        var activeCanvas = _cameraVisible ? CameraStage.CamInkCanvas : BoardCanvas;
+        int strokes = activeCanvas.Page.Strokes.Count;
+        int nativeHz = SystemPerformanceProfiler.Current.Display.RefreshRateHz;
+        double memMb = Process.GetCurrentProcess().WorkingSet64 / (1024.0 * 1024.0);
+        string fpsPart = _measuredRenderFps > 0.5
+            ? $"{_measuredRenderFps:0} FPS/{nativeHz}Hz ({_measuredFrameMs:0.0}ms)"
+            : $"-- FPS/{nativeHz}Hz";
+        string cacheTag = activeCanvas.IsCommittedGpuCacheActive
+            ? $"GPU缓存 {activeCanvas.CommittedCacheScale:0.0}x"
+            : "直绘";
+        string logTag = OhiBoardDebugLogger.Enabled ? " | LOG:ON" : "";
+
+        if (_cameraVisible)
+        {
+            string camState = CameraStage.IsStationaryPowerSaveActive ? "静止节能" : "实时";
+            string hwTag = CameraStage.IsCameraHardwareAccel ? "硬解" : "软解";
+            string camPart = CameraStage.CurrentCameraWidth > 0
+                ? $"展台 {CameraStage.CurrentCameraWidth}×{CameraStage.CurrentCameraHeight} {CameraStage.CurrentCameraFps:0.0}fps({hwTag}·{camState})"
+                : "展台等待";
+            DebugPerfText.Text = $"{fpsPart} | {camPart} | 活笔 {activeCanvas.LastLiveFlushMs:0.0}ms | {strokes}笔 | {memMb:0}MB{logTag}";
+        }
+        else
+        {
+            DebugPerfText.Text = $"{fpsPart} | 活笔 {activeCanvas.LastLiveFlushMs:0.0}ms · 抬笔 {activeCanvas.LastCommitMs:0.0}ms | {cacheTag} | {strokes}笔 | {memMb:0}MB{logTag}";
+        }
     }
 
     private void ConfigureAutoSaveTimer()
@@ -1951,15 +2060,9 @@ public partial class MainWindow : Window
             ClockDateText.Visibility = Visibility.Collapsed;
         }
 
-        if (_settings.DebugShowPerfHud && DebugPerfHud != null && DebugPerfText != null)
+        if (_settings.DebugShowPerfHud)
         {
-            DebugPerfHud.Visibility = Visibility.Visible;
-            var activeCanvas = _cameraVisible ? CameraStage.CamInkCanvas : BoardCanvas;
-            int strokes = activeCanvas.Page.Strokes.Count;
-            double memMb = Process.GetCurrentProcess().WorkingSet64 / (1024.0 * 1024.0);
-            string cacheTag = activeCanvas.IsCommittedGpuCacheActive ? $"GPU缓存ON({activeCanvas.CommittedCacheScale:0.0}x)" : "GPU缓存OFF";
-            string logTag = OhiBoardDebugLogger.Enabled ? "LOG:ON" : "LOG:OFF";
-            DebugPerfText.Text = $"DEBUG [书写优先] | 活笔 {activeCanvas.LastLiveFlushMs:0.00}ms · 抬笔 {activeCanvas.LastCommitMs:0.00}ms | {cacheTag} | {strokes}笔 | {memMb:0}MB | {logTag}";
+            RefreshPerfHudText();
         }
     }
 
@@ -2457,6 +2560,7 @@ public partial class MainWindow : Window
         _pluginManager.Dispose();
         _settings.Save();
         OhiBoardDebugLogger.Log("SHUTDOWN", "OhiBoard closing cleanly.");
+        ConfigurePerfStatusHud(false);
         OhiBoardDebugLogger.FlushAndStop();
         _ciBridge.Dispose();
         _uvcMonitor.Dispose();

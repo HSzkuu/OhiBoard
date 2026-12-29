@@ -3,6 +3,8 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using OhiBoard.Hardware;
 
 namespace OhiBoard;
 
@@ -50,8 +52,16 @@ public partial class App : Application
             args.Handled = true;
         };
 
-        // Keep full hardware acceleration enabled for smooth 60fps ink & 4K camera rendering
+        // Keep full hardware acceleration enabled & unlock WPF animation frame rate to monitor's native Hz (60/120/144/165/240Hz — never capped at 60!)
         RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.Default;
+        try
+        {
+            int nativeHz = Math.Clamp(SystemPerformanceProfiler.Current.Display.RefreshRateHz, 60, 360);
+            Timeline.DesiredFrameRateProperty.OverrideMetadata(
+                typeof(Timeline),
+                new FrameworkPropertyMetadata(nativeHz));
+        }
+        catch { }
         base.OnStartup(e);
     }
 

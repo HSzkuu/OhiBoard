@@ -87,7 +87,7 @@ public sealed class AppSettings
 
     // Granular Runtime Performance Controls (auto-configured by benchmark, freely customizable!)
     public bool EnableInkGpuCache { get; set; } = true;
-    public int InkCacheMaxTextureDim { get; set; } = 3072; // 1600 | 2048 | 3072 | 3584 | 4096
+    public int InkCacheMaxTextureDim { get; set; } = 3072; // 1600 | 2048 | 2560 | 3072 | 3584 | 4096
     public int InkCacheMinStrokes { get; set; } = 8;       // 4 | 8 | 12 | 16 | 24
     public bool EnableLowLatencySyncInk { get; set; } = true;
     /// <summary>Fine (0.55px) | Standard (0.75px) | PowerSave (1.05px)</summary>
@@ -109,11 +109,12 @@ public sealed class AppSettings
     public int AutoSaveIntervalMinutes { get; set; } = 2;
     public int AutoSaveMaxKeep { get; set; } = 24;
 
-    // Debug & Diagnostic Logging (lock-free async off-UI thread; Writing Smoothness remains Priority #1!)
+    // Debug & Diagnostic Logging + Bottom-Left FPS Status HUD (lock-free async; Writing Smoothness remains Priority #1!)
     public bool EnableDebugLogging { get; set; } = false;
     public bool DebugLogInkEvents { get; set; } = true;
     public bool DebugLogCameraEvents { get; set; } = true;
     public bool DebugShowPerfHud { get; set; } = false;
+    public double DebugPerfHudScale { get; set; } = 1.0; // 0.70 .. 1.60
 
     // Plugin System
     public List<string> DisabledPluginIds { get; set; } = new();

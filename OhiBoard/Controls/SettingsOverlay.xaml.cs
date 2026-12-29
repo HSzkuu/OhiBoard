@@ -253,6 +253,11 @@ public partial class SettingsOverlay : UserControl
         if (ChkDebugLogInk != null) ChkDebugLogInk.IsChecked = s.DebugLogInkEvents;
         if (ChkDebugLogCam != null) ChkDebugLogCam.IsChecked = s.DebugLogCameraEvents;
         if (ChkDebugPerfHud != null) ChkDebugPerfHud.IsChecked = s.DebugShowPerfHud;
+        if (SldDebugPerfHudScale != null)
+        {
+            SldDebugPerfHudScale.Value = Math.Clamp(s.DebugPerfHudScale, 0.70, 1.60);
+            if (TxtDebugPerfHudScale != null) TxtDebugPerfHudScale.Text = $"{SldDebugPerfHudScale.Value * 100:0}%";
+        }
         if (TxtDataRootPath != null) TxtDataRootPath.Text = $"程序数据目录（与 core 同级）：{AppSettings.UserDataRoot}";
         ChkStartFs.IsChecked = s.StartInFullscreen;
         ChkAntiHijack.IsChecked = s.AutoReassertFullscreen;
@@ -461,6 +466,7 @@ public partial class SettingsOverlay : UserControl
         if (ChkDebugLogInk != null) _settings.DebugLogInkEvents = ChkDebugLogInk.IsChecked == true;
         if (ChkDebugLogCam != null) _settings.DebugLogCameraEvents = ChkDebugLogCam.IsChecked == true;
         if (ChkDebugPerfHud != null) _settings.DebugShowPerfHud = ChkDebugPerfHud.IsChecked == true;
+        if (SldDebugPerfHudScale != null) _settings.DebugPerfHudScale = Math.Clamp(SldDebugPerfHudScale.Value, 0.70, 1.60);
 
         if (_settings.AutoSelectCameraResolution)
         {
@@ -589,6 +595,8 @@ public partial class SettingsOverlay : UserControl
             HudOpacityLabel.Text = $"信息栏透明度: {HudOpacitySlider.Value * 100:0}%";
         if (PalmThreshLabel != null && PalmThreshSlider != null)
             PalmThreshLabel.Text = $"手掌橡皮擦触发面积阈值: {PalmThreshSlider.Value:0} px";
+        if (TxtDebugPerfHudScale != null && SldDebugPerfHudScale != null)
+            TxtDebugPerfHudScale.Text = $"{SldDebugPerfHudScale.Value * 100:0}%";
         WriteBackAndNotify();
     }
 
@@ -1105,6 +1113,7 @@ public partial class SettingsOverlay : UserControl
         _settings.DebugLogInkEvents = def.DebugLogInkEvents;
         _settings.DebugLogCameraEvents = def.DebugLogCameraEvents;
         _settings.DebugShowPerfHud = def.DebugShowPerfHud;
+        _settings.DebugPerfHudScale = def.DebugPerfHudScale;
         _settings.StartInFullscreen = def.StartInFullscreen;
         _settings.AutoReassertFullscreen = def.AutoReassertFullscreen;
         _settings.ExportDirectory = "";
