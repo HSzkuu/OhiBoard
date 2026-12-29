@@ -67,14 +67,18 @@ flowchart LR
     EXT -->|"IOhiBoardPlugin"| Plg
 ```
 
-## 🚀 快速安装
+## 🚀 快速安装（多发行版任选）
 
-1. 前往 [**Releases**](https://github.com/HSzkuu/OhiBoard/releases/latest) 下载：
-   - **`OhiBoard-Setup-x.x.x.exe`**：一键安装主程序（内置精简 `.NET 10` 运行时、`.ohib` 文件双击关联、可选安装高拍展台抬臂自启服务，安装目录**根目录零 DLL**）。
-   - **`OhiBoard.ClassIslandPlugin.cipx`**（可选）：在 ClassIsland「插件市场 / 本地安装插件」中导入即可开启实时课表互联与自动隐藏规则。
-2. 安装后启动 **OhiBoard** 即可直接全屏书写；点击右侧边栏按钮、底部边缘上滑，或直接抬起高拍仪展臂即可丝滑切换展台。
+前往 [**Releases**](https://github.com/HSzkuu/OhiBoard/releases/latest) 按教室/个人场景任选其一（全部内置 `.NET 10` 运行时，目标电脑**无需预装任何环境**）：
 
-> 详细操作手势、快捷键与课堂技巧请参阅 [**用户使用指南**](docs/user-guide.md)。
+| 发行版本 | 文件名 | 适用场景 |
+| :--- | :--- | :--- |
+| 💿 **标准安装版（推荐）** | `OhiBoard-Setup-x.x.x.exe` | 教室一体机长期部署：含向导安装、`.ohib` 文件关联、可选安装 **OhiDesktop 桌面小组件** 与 **展台抬臂自启服务**、升级换目录自动迁移清理、根目录零 DLL |
+| 🎒 **绿色便携版** | `OhiBoard-Portable-x.x.x-win-x64.zip` | 免安装 U 盘随身携带：解压即用，内置 `OhiBoard.exe` + `OhiDesktop.exe` + `config\` 独立配置目录（配置随身保存，不写入系统盘） |
+| ⚡ **单文件独立版** | `OhiBoard-SingleFile-x.x.x-win-x64.exe` | 极简临时讲课/多机拷贝：仅一个 `.exe` 文件，双击直接打开白板与展台 |
+| 🧩 **ClassIsland 插件** | `OhiBoard.ClassIslandPlugin-x.x.x.cipx` | 可选：在 ClassIsland「本地安装插件」导入，启用 WS/HTTP 实时课表、精确时间偏移同步与全屏自动隐藏规则 |
+
+> 安装/打开后即可直接全屏书写；点击右侧边栏按钮、底部边缘上滑或抬起高拍仪展臂即可丝滑切换展台。详细操作手势、快捷键与课堂技巧请参阅 [**用户使用指南**](docs/user-guide.md)。
 
 ## 📚 文档中心
 
@@ -86,12 +90,12 @@ flowchart LR
 | 🧩 [**插件开发指南**](docs/plugin-dev.md) | `IOhiBoardPlugin` / `IOhiBoardPluginContext` 完整 API 文档、从零开发示例与打包部署 |
 | 📦 [**`.ohib` 文件格式规范**](docs/ohib-format.md) | 开放式 ZIP + JSON 多页板书容器结构、矢量点位压缩编码与第三方解析说明 |
 
-## 🧩 插件扩展生态
+## 🧩 插件扩展生态（Plugin SDK v2.0）
 
-OhiBoard v1.8.0 起内置原生 `.NET 10` 插件宿主，支持在不修改主程序的情况下扩展「课堂百宝箱」工具与跨白板/展台的悬浮教学组件：
+OhiBoard 自 v1.9.0 起提供参考 **ClassIsland** 开放理念设计的 **Plugin SDK v2.0**，支持白板完整读写、展台取帧、底部工具栏快捷按钮、顶部 HUD 实时组件、系统设置独立设置页、全局快捷键与命令总线：
 
-- **安装插件**：将插件文件夹（含 `plugin.json` 与 `.dll`）或单文件 `.dll` 放入 `%LOCALAPPDATA%\OhiBoard\plugins\` 或 `<安装目录>\plugins\`，在 **系统设置 → 插件扩展** 中点击 **「重新扫描」** 即可热启用。
-- **官方示例插件**：参阅 [`samples/OhiBoard.SamplePlugin`](samples/OhiBoard.SamplePlugin)（演示注册「日期标题卡」贴图工具与可拖拽「悬浮便签」组件），5 分钟即可上手开发自己的课堂插件！
+- **一键安装插件**：在 **系统设置 → 插件扩展** 点击 **「安装插件 (.ohip / .dll)」** 即可直接导入 `.ohip` / `.zip` 插件包或单文件 `.dll` 并热重载生效。
+- **官方示例插件**：参阅 [`samples/OhiBoard.SamplePlugin`](samples/OhiBoard.SamplePlugin)（完整演示 `OhiBoardPluginBase`、底栏按钮、顶栏 HUD、独立设置页与配置持久化），5 分钟即可上手开发自己的课堂插件！
 
 ## 📂 仓库目录结构
 
@@ -112,16 +116,10 @@ OhiBoard/
 需要 **Windows 10/11 x64** 与 **.NET 10 SDK**：
 
 ```powershell
-# 1. 发布 OhiBoard 主程序（ReadyToRun 预编译）
-dotnet publish OhiBoard\OhiBoard.csproj -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -o OhiBoard\dist-net10-win-x64
+# 一键构建全部发行产物（标准安装版 Setup + 绿色便携版 ZIP + 单文件版 EXE + ClassIsland .cipx）
+powershell -ExecutionPolicy Bypass -File OhiBoardInstaller\build_release_all.ps1
 
-# 2. 构建分层便携版（OhiBoard\dist-clean\）与 Windows 安装包
-OhiBoardInstaller\build_installer.bat
-
-# 3. 编译 ClassIsland 2.x 互联插件（输出 .cipx）
-dotnet build OhiBoard.ClassIslandPlugin\OhiBoard.ClassIslandPlugin.csproj -c Release
-
-# 4. 编译官方示例插件
+# 或单独编译官方示例插件
 dotnet build samples\OhiBoard.SamplePlugin\OhiBoard.SamplePlugin.csproj -c Release
 ```
 

@@ -107,18 +107,25 @@ public sealed class AppSettings
     {
         get
         {
-            // Portable override: if a writable config\ folder exists next to OhiBoard.exe, use it
-            string portableCfg = Path.Combine(AppContext.BaseDirectory, "config");
-            if (Directory.Exists(portableCfg))
+            // Portable override: if a writable config\ folder exists in install/portable root (or next to exe), use it
+            string[] portableCandidates =
+            [
+                Path.Combine(InstallRootDir, "config"),
+                Path.Combine(AppContext.BaseDirectory, "config")
+            ];
+            foreach (string portableCfg in portableCandidates.Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                try
+                if (Directory.Exists(portableCfg))
                 {
-                    string probe = Path.Combine(portableCfg, ".write_test");
-                    File.WriteAllText(probe, "");
-                    File.Delete(probe);
-                    return portableCfg;
+                    try
+                    {
+                        string probe = Path.Combine(portableCfg, ".write_test");
+                        File.WriteAllText(probe, "");
+                        File.Delete(probe);
+                        return portableCfg;
+                    }
+                    catch { }
                 }
-                catch { }
             }
             string dir = Path.Combine(UserDataRoot, "config");
             Directory.CreateDirectory(dir);
@@ -131,7 +138,9 @@ public sealed class AppSettings
         get
         {
             string baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            if (Path.GetFileName(baseDir).Equals("runtime", StringComparison.OrdinalIgnoreCase))
+            string leaf = Path.GetFileName(baseDir);
+            if (leaf.Equals("core", StringComparison.OrdinalIgnoreCase) ||
+                leaf.Equals("runtime", StringComparison.OrdinalIgnoreCase))
             {
                 return Directory.GetParent(baseDir)?.FullName ?? baseDir;
             }
