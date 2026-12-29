@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.11.00-20261229",
+    [string]$Version = "1.11.01-20261229",
     [string]$PluginVersion = "1.2.0",
     [string]$DotnetExe = "C:\Users\HShiz\AppData\Local\Microsoft\dotnet-sdk10\dotnet.exe"
 )
@@ -103,11 +103,9 @@ $manifest = [ordered]@{
     publishedAt = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ssK")
     releasePageUrl = "https://github.com/HSzkuu/OhiBoard/releases/tag/$tag"
     notes = @"
-• 全新 32 笔独立分桶 GPU 缓存（千笔满屏抬笔与局部擦除均达 O(1) 零卡顿）
-• 多核并行几何预构（大板书打开与多页切换自动调度全核 CPU 并行构建冻结矢量）
-• 原生零依赖 Direct3D 11 + D3DImage 展台显存直通呈现（消除 WriteableBitmap CPU 帧拷贝，支持故障无缝回退）
-• 真实 Direct2D 1.1 GPU 500 笔硬件实测引擎（使用 D3D11 Event Fence 测量真实显卡光栅化毫秒耗时）
-• 左下角状态栏实时显示 GPU 分桶数与 D3D11 展台直通状态
+• 修复检查更新时部分 CDN 边缘缓存延迟与 UTF-8 BOM 导致的版本检测滞后问题
+• 优化国内镜像默认优先级（gh-proxy.com / ghproxy.net 实时源优先于静态 CDN）并严格尊重「GitHub 直连」选择
+• 包含 v1.11.00 全部原生 D3D11/Direct2D 1.1 GPU 引擎、32 笔分桶缓存与 Win10 2019 兼容升级
 "@
     setup = Build-AssetEntry $setupDst
     portable = Build-AssetEntry $portableZip

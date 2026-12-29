@@ -554,7 +554,7 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    string okMsg = $"当前已是最新版本 v{result.CurrentVersion}";
+                    string okMsg = $"已是最新版本 v{result.CurrentVersion}（{result.SourceMirrorName}）";
                     SettingsModal.SetUpdateStatusText(okMsg);
                     if (userInitiated)
                         ShowToast(okMsg);

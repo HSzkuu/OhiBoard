@@ -79,9 +79,9 @@ public static class UpdateService
 
     public static readonly IReadOnlyList<UpdateMirrorPreset> BuiltinMirrors =
     [
-        new("ghfast", "ghfast.top（国内加速 · 推荐）", "https://ghfast.top/", true),
-        new("ghproxy_com", "gh-proxy.com（国内加速）", "https://gh-proxy.com/", true),
+        new("ghproxy_com", "gh-proxy.com（国内加速 · 推荐）", "https://gh-proxy.com/", true),
         new("ghproxy_net", "ghproxy.net（国内加速）", "https://ghproxy.net/", true),
+        new("ghfast", "ghfast.top（国内加速）", "https://ghfast.top/", true),
         new("mirror_ghproxy", "mirror.ghproxy.com（国内加速）", "https://mirror.ghproxy.com/", true),
         new("gh_llkk", "gh.llkk.cc（国内加速）", "https://gh.llkk.cc/", true),
         new("direct", "GitHub 官方直连", "", false)
@@ -89,13 +89,13 @@ public static class UpdateService
 
     private static readonly (string Name, string Url)[] ManifestSources =
     [
-        ("ghfast.top 镜像", $"https://ghfast.top/https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json"),
         ("gh-proxy.com 镜像", $"https://gh-proxy.com/https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json"),
         ("ghproxy.net 镜像", $"https://ghproxy.net/https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json"),
+        ("ghfast.top 镜像", $"https://ghfast.top/https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json"),
+        ("GitHub Raw 直连", $"https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json"),
         ("jsDelivr Fastly CDN", $"https://fastly.jsdelivr.net/gh/{RepoOwner}/{RepoName}@main/update.json"),
-        ("jsDelivr Gcore CDN", $"https://gcore.jsdelivr.net/gh/{RepoOwner}/{RepoName}@main/update.json"),
         ("jsDelivr Cloudflare CDN", $"https://testingcf.jsdelivr.net/gh/{RepoOwner}/{RepoName}@main/update.json"),
-        ("GitHub Raw 直连", $"https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json")
+        ("jsDelivr Gcore CDN", $"https://gcore.jsdelivr.net/gh/{RepoOwner}/{RepoName}@main/update.json")
     ];
 
     private static readonly HttpClient SharedHttp = CreateHttpClient();
@@ -129,7 +129,7 @@ public static class UpdateService
                 return info.Trim().TrimStart('v', 'V');
             }
             var v = asm.GetName().Version;
-            if (v == null) return "1.11.00-20261229";
+            if (v == null) return "1.11.01-20261229";
             return $"{v.Major}.{v.Minor:00}.{Math.Max(0, v.Build):00}";
         }
     }
@@ -255,6 +255,7 @@ public static class UpdateService
 
         // Try each manifest endpoint with short 4.5s timeout so blocked sources skip cleanly!
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        UpdateCheckResult? bestFallback = null;
         foreach (var (name, url) in candidates)
         {
             if (!seen.Add(url)) continue;
@@ -273,9 +274,17 @@ public static class UpdateService
                 if (manifest != null && !string.IsNullOrWhiteSpace(manifest.Version))
                 {
                     var asset = SelectAssetForEdition(manifest, edition);
-                    bool hasUpdate = IsNewerVersion(manifest.Version, curVer);
-                    OhiBoardDebugLogger.Log("UPDATE", $"Manifest OK via {name}: latest=v{manifest.Version} hasUpdate={hasUpdate}");
-                    return new UpdateCheckResult(true, hasUpdate, curVer, manifest.Version.TrimStart('v', 'V'), name, manifest, asset, null);
+                    string verStr = manifest.Version.TrimStart('v', 'V');
+                    bool hasUpdate = IsNewerVersion(verStr, curVer);
+                    var candidateRes = new UpdateCheckResult(true, hasUpdate, curVer, verStr, name, manifest, asset, null);
+                    // Never trust a stale CDN cache reporting "no update" if a real-time source hasn't been checked yet!
+                    bool isCdn = url.Contains("jsdelivr.net", StringComparison.OrdinalIgnoreCase);
+                    if (hasUpdate || !isCdn)
+                    {
+                        OhiBoardDebugLogger.Log("UPDATE", $"Manifest OK via {name}: latest=v{verStr} hasUpdate={hasUpdate}");
+                        return candidateRes;
+                    }
+                    bestFallback ??= candidateRes;
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -286,6 +295,7 @@ public static class UpdateService
             {
             }
         }
+        if (bestFallback != null) return bestFallback;
 
         // 4. Final fallback: GitHub Releases API (direct)
         try

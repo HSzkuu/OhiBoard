@@ -24,7 +24,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
                         <local:LucideIcon Kind="SlidersHorizontal" Width="16" Height="16" Foreground="#2563EB" Margin="0,0,8,0"/>
                         <TextBlock Text="OhiBoard 系统设置与界面定制" Foreground="#0F172A" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                        <TextBlock Text="v1.11.00-20261229" Foreground="#64748B" FontSize="11" Margin="8,2,0,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="v1.11.01-20261229" Foreground="#64748B" FontSize="11" Margin="8,2,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
                     <Button Style="{StaticResource DangerPillButtonStyle}" MinWidth="30" Height="30" HorizontalAlignment="Right" Margin="0,0,10,0" Click="Close_Click">
                         <local:LucideIcon Kind="X" Width="14" Height="14"/>
@@ -726,7 +726,7 @@
                                 <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
                                     <StackPanel>
                                         <Grid Margin="0,0,0,6">
-                                            <TextBlock x:Name="TxtCurrentVersionEdition" Text="v1.11.00-20261229" Foreground="#0F172A" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="TxtCurrentVersionEdition" Text="v1.11.01-20261229" Foreground="#0F172A" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                                 <Button x:Name="BtnProbeMirrors" Content="镜像测速" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#334155" Height="27" FontSize="11" Margin="0,0,6,0" Click="ProbeMirrors_Click"/>
                                                 <Button x:Name="BtnCheckUpdatesNow" Content="检查更新" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold" Height="27" FontSize="11" Click="CheckUpdatesNow_Click"/>
@@ -772,7 +772,7 @@
                                     <Button Content="恢复默认设置" Style="{StaticResource DangerPillButtonStyle}" Background="#FEF2F2" Foreground="#DC2626" Height="29" Margin="0,2,0,4" Click="ResetDefaults_Click"/>
                                 </WrapPanel>
 
-                                <TextBlock Text="OhiBoard v1.11.00-20261229" Foreground="#94A3B8" FontSize="10.5" Margin="2,0,0,4"/>
+                                <TextBlock Text="OhiBoard v1.11.01-20261229" Foreground="#94A3B8" FontSize="10.5" Margin="2,0,0,4"/>
                             </StackPanel>
 
                             <!-- ==================== TAB 5: Third-Party Plugin Manager ==================== -->
