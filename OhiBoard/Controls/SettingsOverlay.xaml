@@ -24,7 +24,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
                         <local:LucideIcon Kind="SlidersHorizontal" Width="16" Height="16" Foreground="#2563EB" Margin="0,0,8,0"/>
                         <TextBlock Text="OhiBoard 系统设置与界面定制" Foreground="#0F172A" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                        <TextBlock Text="v1.7.0" Foreground="#64748B" FontSize="11" Margin="8,2,0,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="v1.8.0" Foreground="#64748B" FontSize="11" Margin="8,2,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
                     <Button Style="{StaticResource DangerPillButtonStyle}" MinWidth="30" Height="30" HorizontalAlignment="Right" Margin="0,0,10,0" Click="Close_Click">
                         <local:LucideIcon Kind="X" Width="14" Height="14"/>
@@ -71,6 +71,12 @@
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <local:LucideIcon Kind="Settings" Width="15" Height="15" Margin="0,0,9,0"/>
                                     <TextBlock Text="全屏与维护" FontSize="12" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="NavPluginsBtn" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="38" Margin="0,2" Padding="10,0" Click="NavTab_Click" Tag="5">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <local:LucideIcon Kind="Puzzle" Width="15" Height="15" Margin="0,0,9,0"/>
+                                    <TextBlock Text="插件扩展" FontSize="12" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
                         </StackPanel>
@@ -580,8 +586,38 @@
                                 </WrapPanel>
 
                                 <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="10,8">
-                                    <TextBlock Text="OhiBoard v1.7.0 · .NET 10 ReadyToRun 分层架构版&#x0a;可视化工具栏定制 · 三级调色盘 · 可配启动默认 · .ohib 板书格式 · ClassIsland WS/HTTP 互联"
+                                    <TextBlock Text="OhiBoard v1.8.0 · .NET 10 ReadyToRun 分层架构版&#x0a;原生插件系统 · 可视化工具栏定制 · 三级调色盘 · .ohib 文件库 · ClassIsland 互联"
                                                Foreground="#64748B" FontSize="11" LineHeight="18"/>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- ==================== TAB 5: Third-Party Plugin Manager ==================== -->
+                            <StackPanel x:Name="PagePlugins" Visibility="Collapsed">
+                                <Grid Margin="0,0,0,10">
+                                    <StackPanel>
+                                        <TextBlock Text="OhiBoard 插件扩展管理" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold"/>
+                                        <TextBlock Text="将第三方 .NET 10 插件（.dll 或含 plugin.json 的文件夹）放入插件目录即可扩展百宝箱与浮窗工具" Foreground="#64748B" FontSize="10.5" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Button Content="重新扫描" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold"
+                                            Height="28" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center" Click="ReloadPlugins_Click"/>
+                                </Grid>
+
+                                <WrapPanel Margin="0,0,0,10">
+                                    <Button Content="打开用户插件目录" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="28" FontSize="11" Margin="0,2,6,2" Click="OpenUserPluginsDir_Click"/>
+                                    <Button Content="打开程序 plugins 目录" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="28" FontSize="11" Margin="0,2,6,2" Click="OpenBuiltinPluginsDir_Click"/>
+                                </WrapPanel>
+
+                                <StackPanel x:Name="PluginsListPanel"/>
+
+                                <Border x:Name="PluginsEmptyState" Visibility="Collapsed" Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="18,20" Margin="0,4,0,0">
+                                    <StackPanel HorizontalAlignment="Center">
+                                        <Border Width="42" Height="42" CornerRadius="11" Background="#EFF6FF" HorizontalAlignment="Center" Margin="0,0,0,8">
+                                            <local:LucideIcon Kind="Puzzle" Width="20" Height="20" Foreground="#2563EB"/>
+                                        </Border>
+                                        <TextBlock Text="尚未安装 OhiBoard 扩展插件" Foreground="#334155" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                                        <TextBlock Text="支持将插件文件夹或 .dll 放入用户插件目录，重启或点击「重新扫描」即刻生效&#x0a;开发者可查阅仓库 docs/plugin-dev.md 与 samples/OhiBoard.SamplePlugin"
+                                                   Foreground="#94A3B8" FontSize="10.5" TextAlignment="Center" Margin="0,5,0,0" LineHeight="17"/>
+                                    </StackPanel>
                                 </Border>
                             </StackPanel>
                         </Grid>

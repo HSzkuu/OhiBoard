@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using OhiBoard.Models;
+using OhiBoard.Plugins;
 using OhiBoard.Services;
 
 namespace OhiBoard.Controls;
@@ -12,6 +13,7 @@ namespace OhiBoard.Controls;
 public partial class SettingsOverlay : UserControl
 {
     private AppSettings? _settings;
+    private PluginManager? _pluginManager;
     private bool _suppress;
 
     private static readonly string[] StartupPenSwatches =
@@ -42,11 +44,13 @@ public partial class SettingsOverlay : UserControl
         _suppress = false;
     }
 
-    public void Open(AppSettings settings, ClassIslandSnapshot latestCi)
+    public void Open(AppSettings settings, ClassIslandSnapshot latestCi, PluginManager? pluginManager = null)
     {
         _settings = settings;
+        _pluginManager = pluginManager;
         LoadIntoUi(settings);
         UpdateClassIslandStatus(latestCi);
+        RefreshPluginsUi();
         Visibility = Visibility.Visible;
     }
 
@@ -518,8 +522,9 @@ public partial class SettingsOverlay : UserControl
         PageCam.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
         PageCi.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
         PageSys.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
+        PagePlugins.Visibility = index == 5 ? Visibility.Visible : Visibility.Collapsed;
 
-        Button[] btns = [NavLayoutBtn, NavStartupBtn, NavCamBtn, NavCiBtn, NavSysBtn];
+        Button[] btns = [NavLayoutBtn, NavStartupBtn, NavCamBtn, NavCiBtn, NavSysBtn, NavPluginsBtn];
         for (int i = 0; i < btns.Length; i++)
         {
             bool active = i == index;
@@ -527,7 +532,140 @@ public partial class SettingsOverlay : UserControl
             btns[i].Foreground = active ? new SolidColorBrush(Color.FromRgb(37, 99, 235)) : new SolidColorBrush(Color.FromRgb(51, 65, 85));
             btns[i].FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         }
+        if (index == 5) RefreshPluginsUi();
     }
+
+    private void RefreshPluginsUi()
+    {
+        if (PluginsListPanel == null || PluginsEmptyState == null) return;
+        PluginsListPanel.Children.Clear();
+
+        var list = _pluginManager?.Plugins;
+        if (list == null || list.Count == 0)
+        {
+            PluginsEmptyState.Visibility = Visibility.Visible;
+            return;
+        }
+        PluginsEmptyState.Visibility = Visibility.Collapsed;
+
+        foreach (var p in list)
+        {
+            var card = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(248, 250, 252)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var left = new StackPanel();
+            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            titleRow.Children.Add(new TextBlock
+            {
+                Text = p.Name,
+                Foreground = new SolidColorBrush(Color.FromRgb(15, 23, 42)),
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            titleRow.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(239, 246, 255)),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(6, 1, 6, 1),
+                Margin = new Thickness(7, 0, 0, 0),
+                Child = new TextBlock
+                {
+                    Text = $"v{p.Version}",
+                    Foreground = new SolidColorBrush(Color.FromRgb(37, 99, 235)),
+                    FontSize = 10,
+                    FontWeight = FontWeights.SemiBold
+                }
+            });
+            if (!string.IsNullOrWhiteSpace(p.Author))
+            {
+                titleRow.Children.Add(new TextBlock
+                {
+                    Text = $"by {p.Author}",
+                    Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
+                    FontSize = 10.5,
+                    Margin = new Thickness(7, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+            left.Children.Add(titleRow);
+
+            if (!string.IsNullOrWhiteSpace(p.Description))
+            {
+                left.Children.Add(new TextBlock
+                {
+                    Text = p.Description,
+                    Foreground = new SolidColorBrush(Color.FromRgb(71, 85, 105)),
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 4, 12, 0)
+                });
+            }
+
+            if (!string.IsNullOrWhiteSpace(p.ErrorMessage))
+            {
+                left.Children.Add(new TextBlock
+                {
+                    Text = "异常: " + p.ErrorMessage,
+                    Foreground = new SolidColorBrush(Color.FromRgb(220, 38, 38)),
+                    FontSize = 10.5,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 3, 12, 0)
+                });
+            }
+            else
+            {
+                left.Children.Add(new TextBlock
+                {
+                    Text = $"ID: {p.Id} · 状态: {(p.IsLoaded ? "运行中" : "已停用")}",
+                    Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+                    FontSize = 10,
+                    Margin = new Thickness(0, 3, 0, 0)
+                });
+            }
+
+            Grid.SetColumn(left, 0);
+            grid.Children.Add(left);
+
+            var toggle = new CheckBox
+            {
+                IsChecked = p.IsEnabled,
+                VerticalAlignment = VerticalAlignment.Center,
+                Content = p.IsEnabled ? "已启用" : "已停用",
+                FontSize = 11
+            };
+            string pid = p.Id;
+            toggle.Checked += (_, _) => { _pluginManager?.SetPluginEnabled(pid, true); RefreshPluginsUi(); };
+            toggle.Unchecked += (_, _) => { _pluginManager?.SetPluginEnabled(pid, false); RefreshPluginsUi(); };
+            Grid.SetColumn(toggle, 1);
+            grid.Children.Add(toggle);
+
+            card.Child = grid;
+            PluginsListPanel.Children.Add(card);
+        }
+    }
+
+    private void ReloadPlugins_Click(object sender, RoutedEventArgs e)
+    {
+        _pluginManager?.ReloadAll();
+        RefreshPluginsUi();
+        int count = _pluginManager?.Plugins.Count ?? 0;
+        ToastMessage?.Invoke($"已完成插件扫描（发现 {count} 个插件）");
+    }
+
+    private void OpenUserPluginsDir_Click(object sender, RoutedEventArgs e) => OpenFolder(AppSettings.UserPluginsDir);
+    private void OpenBuiltinPluginsDir_Click(object sender, RoutedEventArgs e) => OpenFolder(AppSettings.BuiltinPluginsDir);
 
     private void NavTab_Click(object sender, RoutedEventArgs e)
     {

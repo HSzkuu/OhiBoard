@@ -82,6 +82,9 @@ public sealed class AppSettings
     public int AutoSaveIntervalMinutes { get; set; } = 2;
     public int AutoSaveMaxKeep { get; set; } = 24;
 
+    // Plugin System
+    public List<string> DisabledPluginIds { get; set; } = new();
+
     public static string UserDataRoot
     {
         get
@@ -112,6 +115,31 @@ public sealed class AppSettings
                 catch { }
             }
             string dir = Path.Combine(UserDataRoot, "config");
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
+    }
+
+    public static string InstallRootDir
+    {
+        get
+        {
+            string baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (Path.GetFileName(baseDir).Equals("runtime", StringComparison.OrdinalIgnoreCase))
+            {
+                return Directory.GetParent(baseDir)?.FullName ?? baseDir;
+            }
+            return baseDir;
+        }
+    }
+
+    public static string BuiltinPluginsDir => Path.Combine(InstallRootDir, "plugins");
+
+    public static string UserPluginsDir
+    {
+        get
+        {
+            string dir = Path.Combine(UserDataRoot, "plugins");
             Directory.CreateDirectory(dir);
             return dir;
         }

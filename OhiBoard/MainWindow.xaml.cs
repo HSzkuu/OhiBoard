@@ -12,6 +12,7 @@ using ClassIsland.Shared.Enums;
 using OhiBoard.Controls;
 using OhiBoard.Hardware;
 using OhiBoard.Models;
+using OhiBoard.Plugins;
 using OhiBoard.Services;
 
 namespace OhiBoard;
@@ -24,6 +25,7 @@ public partial class MainWindow : Window
 
     private readonly SunplusUvcMonitor _uvcMonitor = new();
     private readonly ClassIslandBridge _ciBridge = new();
+    private readonly PluginManager _pluginManager;
     private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromSeconds(2.6) };
     private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _autoSaveTimer = new() { Interval = TimeSpan.FromMinutes(2) };
@@ -179,7 +181,7 @@ public partial class MainWindow : Window
         CameraStage.OpenSettingsRequested += () =>
         {
             CameraStage.ClosePopoversPublic();
-            SettingsModal.Open(_settings, _ciBridge.Latest);
+            SettingsModal.Open(_settings, _ciBridge.Latest, _pluginManager);
         };
         CameraStage.ToastMessage += ShowToast;
         CameraStage.InkPreferencesChanged += SyncInkFromSettings;
@@ -210,6 +212,37 @@ public partial class MainWindow : Window
         OhibLibraryModal.BrowseExternalRequested += OpenOhibDialog;
         OhibLibraryModal.ToastMessage += ShowToast;
         OhibLibraryModal.SaveDirectoryChanged += ApplyAllSettingsLive;
+
+        // Initialize OhiBoard Plugin System (loads from %LOCALAPPDATA%\OhiBoard\plugins\ and <InstallDir>\plugins\)
+        _pluginManager = new PluginManager(_settings, new PluginHostCallbacks
+        {
+            ShowToast = msg => Dispatcher.BeginInvoke(() => ShowToast(msg)),
+            AddOverlayWidget = el => Dispatcher.Invoke(() =>
+            {
+                if (!PluginWidgetsHost.Children.Contains(el)) PluginWidgetsHost.Children.Add(el);
+            }),
+            RemoveOverlayWidget = el => Dispatcher.Invoke(() => PluginWidgetsHost.Children.Remove(el)),
+            PasteImageToBoard = bmp => Dispatcher.Invoke(() =>
+            {
+                BoardCanvas.PasteImageInCenter(bmp);
+                SelectTool(BoardTool.PanSelect);
+            }),
+            SetCameraVisible = vis => Dispatcher.Invoke(() =>
+            {
+                if (vis) ShowCameraStage(fromRight: true);
+                else HideCameraStage();
+            }),
+            SaveCurrentBoard = () => Dispatcher.Invoke(() => SaveOhibDocument(forceSaveAs: false)),
+            GetBoardInfo = () => new PluginBoardInfo
+            {
+                CurrentPageIndex = _currentPageIndex,
+                PageCount = _pages.Count,
+                CurrentPageStrokeCount = _pages.Count > 0 ? _pages[_currentPageIndex].Strokes.Count : 0,
+                CurrentPageImageCount = _pages.Count > 0 ? _pages[_currentPageIndex].Images.Count : 0,
+                IsCameraVisible = _cameraVisible
+            }
+        });
+        _pluginManager.PluginsChanged += () => Dispatcher.BeginInvoke(RebuildPluginToolsUi);
 
         // Periodic auto-save timer (saves to Documents\OhiBoard\AutoSave or user-configured directory)
         _autoSaveTimer.Tick += (_, _) => PerformAutoSave(isExit: false);
@@ -324,7 +357,67 @@ public partial class MainWindow : Window
             {
                 LoadOhibFile(ohibArg);
             }
+
+            // Load installed third-party plugins cleanly after UI initialization
+            _pluginManager.ReloadAll();
         };
+    }
+
+    private void RebuildPluginToolsUi()
+    {
+        if (PluginToolsGrid == null || PluginToolsSection == null) return;
+        PluginToolsGrid.Children.Clear();
+
+        int count = 0;
+        foreach (var (_, tool) in _pluginManager.GetAllActiveTools())
+        {
+            count++;
+            Color accent = ParseColor(tool.AccentHex, Color.FromRgb(37, 99, 235));
+            Color badgeBg = ParseColor(tool.BadgeBackgroundHex, Color.FromRgb(239, 246, 255));
+
+            var iconBadge = new Border
+            {
+                Width = 30,
+                Height = 30,
+                CornerRadius = new CornerRadius(9),
+                Background = new SolidColorBrush(badgeBg),
+                Child = new LucideIcon
+                {
+                    Kind = string.IsNullOrWhiteSpace(tool.IconKind) ? "Sparkles" : tool.IconKind,
+                    Width = 16,
+                    Height = 16,
+                    Foreground = new SolidColorBrush(accent)
+                }
+            };
+
+            var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+            stack.Children.Add(iconBadge);
+            stack.Children.Add(new TextBlock
+            {
+                Text = tool.Title,
+                FontSize = 10.5,
+                Margin = new Thickness(0, 5, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+
+            var btn = new Button
+            {
+                Style = (Style)Application.Current.FindResource("ToolTileButtonStyle"),
+                Content = stack,
+                ToolTip = string.IsNullOrWhiteSpace(tool.Description) ? tool.Title : tool.Description
+            };
+            var action = tool.OnClick;
+            btn.Click += (_, _) =>
+            {
+                ClosePopovers();
+                try { action(); }
+                catch (Exception ex) { ShowToast("插件执行失败: " + ex.Message); }
+            };
+            PluginToolsGrid.Children.Add(btn);
+        }
+
+        PluginToolsSection.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     #region True Borderless Fullscreen (Covers Taskbar & Triggers ClassIsland Auto-Hide)
@@ -695,6 +788,7 @@ public partial class MainWindow : Window
         }
 
         CameraStage.ActivateCamera();
+        _pluginManager?.NotifyCameraVisibilityChanged(true);
         SchedulePostCameraFullscreenReassert();
     }
 
@@ -711,6 +805,7 @@ public partial class MainWindow : Window
         // Immediately stop UI-thread WriteableBitmap frame uploads BEFORE animating so
         // 1080p/4K camera frame copies NEVER cause a mid-animation hitch!
         CameraStage.PausePresentationForTransition();
+        _pluginManager?.NotifyCameraVisibilityChanged(false);
 
         if (_cameraDocked || CameraFullscreenHost.Visibility != Visibility.Visible)
         {
@@ -1166,6 +1261,7 @@ public partial class MainWindow : Window
         _currentPageIndex = index;
         BoardCanvas.Page = _pages[index];
         UpdatePageIndicator();
+        _pluginManager?.NotifyPageChanged(index);
     }
 
     private void PrevPage_Click(object sender, RoutedEventArgs e)
@@ -1379,7 +1475,7 @@ public partial class MainWindow : Window
     private void OpenSettings_Click(object sender, RoutedEventArgs e)
     {
         ClosePopovers();
-        SettingsModal.Open(_settings, _ciBridge.Latest);
+        SettingsModal.Open(_settings, _ciBridge.Latest, _pluginManager);
     }
 
     private void ApplyAllSettingsLive()
@@ -2036,7 +2132,7 @@ public partial class MainWindow : Window
         else if (e.Key == Key.OemComma && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {
             ClosePopovers();
-            SettingsModal.Open(_settings, _ciBridge.Latest);
+            SettingsModal.Open(_settings, _ciBridge.Latest, _pluginManager);
         }
         else if (e.Key == Key.S && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {
@@ -2092,6 +2188,7 @@ public partial class MainWindow : Window
         _autoSaveTimer.Stop();
         PerformAutoSave(isExit: true);
         _clockTimer.Stop();
+        _pluginManager.Dispose();
         _settings.Save();
         _ciBridge.Dispose();
         _uvcMonitor.Dispose();

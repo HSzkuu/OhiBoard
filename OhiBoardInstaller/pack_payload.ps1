@@ -111,10 +111,14 @@ if (Test-Path $svcExe) {
     if (Test-Path $probeBat) { Copy-Item $probeBat $svcDir -Force }
 }
 
-# 6. docs\ -> User guide
+# 6. docs\ & plugins\ -> User guide & drop-in third-party plugin directory
 $docsDir = Join-Path $stage 'docs'
-New-Item -ItemType Directory -Force -Path $docsDir | Out-Null
+$pluginsDir = Join-Path $stage 'plugins'
+New-Item -ItemType Directory -Force -Path $docsDir, $pluginsDir | Out-Null
 Copy-Item (Join-Path $PSScriptRoot 'README_zh.txt') (Join-Path $docsDir '使用说明.txt') -Force
+Set-Content -Path (Join-Path $pluginsDir 'README.txt') -Encoding UTF8 -Value "OhiBoard 插件目录：将第三方插件文件夹（含 plugin.json + *.dll）或单个插件 .dll 放入此处（或 %LOCALAPPDATA%\OhiBoard\plugins\），在 OhiBoard「系统设置 → 插件扩展」中点击重新扫描即可启用。"
+New-Item -ItemType Directory -Force -Path (Join-Path $portableDir 'plugins') | Out-Null
+Copy-Item (Join-Path $pluginsDir 'README.txt') (Join-Path $portableDir 'plugins\README.txt') -Force
 
 $zipPath = Join-Path $PSScriptRoot 'payload.zip'
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
