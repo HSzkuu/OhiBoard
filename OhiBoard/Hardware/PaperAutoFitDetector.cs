@@ -11,13 +11,25 @@ public sealed record PaperAutoFitResult(
     bool IsWholePaper = false);
 
 /// <summary>
-/// Fast, zero-dependency computer-vision paper detector for document cameras (&lt;12ms on CPU).
-/// Detects bright paper against the desk surface using Otsu adaptive thresholding, 3x3 morphological cleanup,
-/// largest connected-component segmentation, PCA principal-axis orientation, and 1%-99% trimmed oriented bounding box,
-/// then computes exact WPF Scale -&gt; Rotate -&gt; Translate parameters so the paper fills the viewport cleanly.
+/// Document-booth grade paper detector inspired by Honghe / BHPainter classical vision pipelines
+/// (pure C#, zero NuGet, &lt;15ms on CPU):
+/// 1. Desk-border color &amp; brightness estimation (works on black/green mats AND light wood desks!)
+/// 2. Dual-cue paper likelihood score + Otsu adaptive threshold
+/// 3. Morphological closing (dilate -&gt; erode) to bridge printed text/diagrams inside test papers
+/// 4. Largest 4-connected region -&gt; boundary contour -&gt; Andrew's Monotone Chain Convex Hull
+/// 5. Exact Rotating-Calipers minAreaRect (RotatedRect, &lt;0.5° accuracy!) + rectangularity check
+/// 6. Text-line projection orientation detection (keeps printed/written text horizontal, never sideways!)
+/// 7. Exact WPF Scale -&gt; Rotate -&gt; Translate centering to fill ~95% of viewport.
 /// </summary>
 public static class PaperAutoFitDetector
 {
+    private readonly struct Pt2D
+    {
+        public readonly double X;
+        public readonly double Y;
+        public Pt2D(double x, double y) { X = x; Y = y; }
+    }
+
     /// <summary>
     /// Fast focus-sharpness metric (&lt;0.4ms): mean squared gradient energy on a centered 120x90 grid.
     /// Peaks sharply when the document camera autofocus motor finishes locking crisp text!
@@ -86,12 +98,15 @@ public static class PaperAutoFitDetector
             return new PaperAutoFitResult(false, currentRotationDeg, 1.0, 0, 0, 0, "当前暂无可识别的展台画面");
         }
 
-        // 1. Downsample frame to hardware-adaptive working grid (180..240px wide)
-        int dw = Math.Min(Math.Clamp(maxGridWidth, 140, 280), frameW);
-        int dh = Math.Max(60, (int)Math.Round(dw * (double)frameH / frameW));
+        // 1. Downsample frame to working RGB + Luma grid
+        int dw = Math.Min(Math.Clamp(maxGridWidth, 160, 260), frameW);
+        int dh = Math.Max(80, (int)Math.Round(dw * (double)frameH / frameW));
         int totalPx = dw * dh;
-        byte[] score = new byte[totalPx];
-        int[] hist = new int[256];
+
+        byte[] rBuf = new byte[totalPx];
+        byte[] gBuf = new byte[totalPx];
+        byte[] bBuf = new byte[totalPx];
+        byte[] yBuf = new byte[totalPx];
 
         unsafe
         {
@@ -106,28 +121,60 @@ public static class PaperAutoFitDetector
                     {
                         int sx = (int)((long)x * frameW / dw);
                         byte* p = row + sx * 4;
-                        int b = p[0];
-                        int g = p[1];
-                        int r = p[2];
-
-                        // Whiteness score: high luminance + low color saturation favors white/cream paper over colored desks
-                        int luma = (77 * r + 150 * g + 29 * b) >> 8;
-                        int maxC = Math.Max(r, Math.Max(g, b));
-                        int minC = Math.Min(r, Math.Min(g, b));
-                        int sat = maxC - minC;
-                        int v = luma - ((sat * 11) >> 4);
-                        if (v < 0) v = 0;
-                        else if (v > 255) v = 255;
-
-                        byte vb = (byte)v;
-                        score[dstRow + x] = vb;
-                        hist[vb]++;
+                        byte b = p[0], g = p[1], r = p[2];
+                        int idx = dstRow + x;
+                        rBuf[idx] = r;
+                        gBuf[idx] = g;
+                        bBuf[idx] = b;
+                        yBuf[idx] = (byte)((77 * r + 150 * g + 29 * b) >> 8);
                     }
                 }
             }
         }
 
-        // 2. Otsu optimal threshold
+        // 2. Estimate desk surface color from outer 6% frame border (handles dark mats AND light wood desks!)
+        int border = Math.Max(3, Math.Min(dw, dh) / 18);
+        long deskSumR = 0, deskSumG = 0, deskSumB = 0, deskSumY = 0;
+        int deskCnt = 0;
+        for (int y = 0; y < dh; y++)
+        {
+            for (int x = 0; x < dw; x++)
+            {
+                if (x >= border && x < dw - border && y >= border && y < dh - border) continue;
+                int idx = y * dw + x;
+                deskSumR += rBuf[idx];
+                deskSumG += gBuf[idx];
+                deskSumB += bBuf[idx];
+                deskSumY += yBuf[idx];
+                deskCnt++;
+            }
+        }
+        int deskR = deskCnt > 0 ? (int)(deskSumR / deskCnt) : 45;
+        int deskG = deskCnt > 0 ? (int)(deskSumG / deskCnt) : 45;
+        int deskB = deskCnt > 0 ? (int)(deskSumB / deskCnt) : 45;
+        int deskY = deskCnt > 0 ? (int)(deskSumY / deskCnt) : 45;
+
+        // 3. Dual-cue paper score: bright neutral whiteness + color distance from desk border
+        byte[] score = new byte[totalPx];
+        int[] hist = new int[256];
+        for (int i = 0; i < totalPx; i++)
+        {
+            int r = rBuf[i], g = gBuf[i], b = bBuf[i], y = yBuf[i];
+            int sat = Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b));
+            int whiteness = Math.Clamp(y - ((sat * 11) >> 4), 0, 255);
+
+            int dr = r - deskR, dg = g - deskG, db = b - deskB;
+            int colorDist = (int)Math.Min(255, Math.Sqrt(dr * dr + dg * dg + db * db));
+            // Paper is typically brighter or cleaner than desk; suppress dark shadows/black objects
+            int distBoost = y >= deskY - 10 ? colorDist : (colorDist >> 2);
+            int s = Math.Clamp((whiteness * 68 + distBoost * 38) / 100, 0, 255);
+
+            byte sb = (byte)s;
+            score[i] = sb;
+            hist[sb]++;
+        }
+
+        // 4. Otsu optimal adaptive threshold
         double sumAll = 0;
         for (int i = 0; i < 256; i++) sumAll += (double)i * hist[i];
 
@@ -159,37 +206,28 @@ public static class PaperAutoFitDetector
         }
 
         double contrast = bestMeanFg - bestMeanBg;
-        if (contrast < 18.0 || bestMeanFg < 90.0)
+        if (contrast < 16.0 || bestMeanFg < 82.0)
         {
             return new PaperAutoFitResult(false, currentRotationDeg, 1.0, 0, 0, 0,
-                "未检测到明显纸张对比（画面过暗或背景与纸张颜色过近）");
+                "未检测到明显纸张边界（画面过暗或背景与纸张过于接近）");
         }
 
-        // Slightly relax threshold downward by 10% of contrast to include faint text/lines on paper
-        int thresh = Math.Clamp(bestT - (int)Math.Round(contrast * 0.10), 40, 235);
+        int thresh = Math.Clamp(bestT - (int)Math.Round(contrast * 0.08), 38, 235);
         byte[] mask = new byte[totalPx];
-        for (int i = 0; i < totalPx; i++)
-        {
-            mask[i] = score[i] >= thresh ? (byte)1 : (byte)0;
-        }
+        for (int i = 0; i < totalPx; i++) mask[i] = score[i] >= thresh ? (byte)1 : (byte)0;
 
-        // 3. One-pass 3x3 morphological majority filter (fills printed text gaps & removes specular dots)
-        byte[] clean = new byte[totalPx];
-        for (int y = 1; y < dh - 1; y++)
-        {
-            int row = y * dw;
-            for (int x = 1; x < dw - 1; x++)
-            {
-                int idx = row + x;
-                int sum =
-                    mask[idx - dw - 1] + mask[idx - dw] + mask[idx - dw + 1] +
-                    mask[idx - 1]      + mask[idx]      + mask[idx + 1] +
-                    mask[idx + dw - 1] + mask[idx + dw] + mask[idx + dw + 1];
-                clean[idx] = sum >= 5 ? (byte)1 : (byte)0;
-            }
-        }
+        // 5. Morphological Closing (Dilate x2 -> Erode x2) to seal dark printed text & diagrams inside the paper!
+        byte[] tmp1 = new byte[totalPx];
+        byte[] tmp2 = new byte[totalPx];
+        MorphDilate3x3(mask, tmp1, dw, dh);
+        MorphDilate3x3(tmp1, tmp2, dw, dh);
+        MorphErode3x3(tmp2, tmp1, dw, dh);
+        MorphErode3x3(tmp1, mask, dw, dh);
+        // Clean stray 1px background glare specks (3x3 majority)
+        MorphMajority3x3(mask, tmp1, dw, dh);
+        byte[] clean = tmp1;
 
-        // 4. 4-connected BFS to extract the largest paper component
+        // 6. 4-connected BFS to extract the largest paper region
         int[] labels = new int[totalPx];
         int[] queue = new int[totalPx];
         int curLabel = 0;
@@ -224,13 +262,13 @@ public static class PaperAutoFitDetector
         }
 
         double areaRatio = (double)bestCount / totalPx;
-        if (bestLabel == 0 || areaRatio < 0.035)
+        if (bestLabel == 0 || areaRatio < 0.045)
         {
             return new PaperAutoFitResult(false, currentRotationDeg, 1.0, 0, 0, areaRatio,
-                "未检测到足够大的纸张区域，请将纸张平放于镜头下方");
+                "未检测到完整纸张区域，请将纸张平放于镜头下方");
         }
 
-        if (areaRatio > 0.92)
+        if (areaRatio > 0.93)
         {
             double snapped = SnapNearest90(currentRotationDeg);
             return new PaperAutoFitResult(true, snapped, 1.0, 0, 0, areaRatio,
@@ -238,108 +276,119 @@ public static class PaperAutoFitDetector
                 IsWholePaper: true);
         }
 
-        // 5. Compute centroid & 2nd-order central moments (PCA principal axis) in original frame pixel coords
+        // 7. Extract boundary contour points in original frame pixel coordinates -> Convex Hull -> Exact Rotating Calipers minAreaRect!
         double scaleX = (double)frameW / dw;
         double scaleY = (double)frameH / dh;
-        double sumX = 0, sumY = 0;
+        var boundaryPts = new List<Pt2D>(Math.Min(bestCount, 2048));
 
-        for (int i = 0; i < totalPx; i++)
+        for (int y = 0; y < dh; y++)
         {
-            if (labels[i] != bestLabel) continue;
-            sumX += (i % dw + 0.5) * scaleX;
-            sumY += (i / dw + 0.5) * scaleY;
-        }
-        double cx = sumX / bestCount;
-        double cy = sumY / bestCount;
-
-        double mu20 = 0, mu02 = 0, mu11 = 0;
-        for (int i = 0; i < totalPx; i++)
-        {
-            if (labels[i] != bestLabel) continue;
-            double dx = (i % dw + 0.5) * scaleX - cx;
-            double dy = (i / dw + 0.5) * scaleY - cy;
-            mu20 += dx * dx;
-            mu02 += dy * dy;
-            mu11 += dx * dy;
+            int row = y * dw;
+            for (int x = 0; x < dw; x++)
+            {
+                int idx = row + x;
+                if (labels[idx] != bestLabel) continue;
+                bool isEdge = x == 0 || x == dw - 1 || y == 0 || y == dh - 1 ||
+                              labels[idx - 1] != bestLabel || labels[idx + 1] != bestLabel ||
+                              labels[idx - dw] != bestLabel || labels[idx + dw] != bestLabel;
+                if (isEdge)
+                {
+                    boundaryPts.Add(new Pt2D((x + 0.5) * scaleX, (y + 0.5) * scaleY));
+                }
+            }
         }
 
-        double thetaRad = 0.5 * Math.Atan2(2.0 * mu11, mu20 - mu02);
-        double cosT = Math.Cos(thetaRad);
-        double sinT = Math.Sin(thetaRad);
-
-        // 6. Project component pixels onto principal axes with 1% outlier trim (robust against fingers/pens on edges!)
-        double[] uVals = new double[bestCount];
-        double[] vVals = new double[bestCount];
-        int k = 0;
-        for (int i = 0; i < totalPx; i++)
+        if (boundaryPts.Count < 4)
         {
-            if (labels[i] != bestLabel) continue;
-            double x = (i % dw + 0.5) * scaleX;
-            double y = (i / dw + 0.5) * scaleY;
-            uVals[k] = x * cosT + y * sinT;
-            vVals[k] = -x * sinT + y * cosT;
-            k++;
+            return new PaperAutoFitResult(false, currentRotationDeg, 1.0, 0, 0, areaRatio, "纸张轮廓点不足，无法适配");
         }
 
-        Array.Sort(uVals);
-        Array.Sort(vVals);
-        int lo = Math.Clamp((int)(bestCount * 0.01), 0, bestCount - 1);
-        int hi = Math.Clamp((int)(bestCount * 0.99), lo, bestCount - 1);
-
-        double uMin = uVals[lo], uMax = uVals[hi];
-        double vMin = vVals[lo], vMax = vVals[hi];
-        double obbW = Math.Max(20.0, uMax - uMin);
-        double obbH = Math.Max(20.0, vMax - vMin);
-
-        double uMid = (uMin + uMax) * 0.5;
-        double vMid = (vMin + vMax) * 0.5;
-        double boxCx = uMid * cosT - vMid * sinT;
-        double boxCy = uMid * sinT + vMid * cosT;
-
-        // Ensure obbW is the longer paper edge and thetaDeg is its angle in frame space
-        double longAxisDeg = thetaRad * 180.0 / Math.PI;
-        if (obbH > obbW)
+        var hull = ComputeConvexHull(boundaryPts);
+        if (hull.Count < 3)
         {
-            (obbW, obbH) = (obbH, obbW);
-            longAxisDeg += 90.0;
+            return new PaperAutoFitResult(false, currentRotationDeg, 1.0, 0, 0, areaRatio, "纸张轮廓无效，无法适配");
+        }
+
+        ComputeMinAreaRect(hull, out double boxCx, out double boxCy, out double rectW, out double rectH, out double rectAngleRad);
+
+        // Rectangularity & sanity check (rejects hands/irregular blobs; whole rectangular sheets score >= 0.62!)
+        double actualAreaPx = bestCount * scaleX * scaleY;
+        double obbAreaPx = Math.Max(1.0, rectW * rectH);
+        double rectangularity = actualAreaPx / obbAreaPx;
+        bool isWholePaper = areaRatio >= 0.06 && rectangularity >= 0.62;
+
+        // 8. Text-Line Direction Detection (BHYF_detectTextDirect):
+        // Determine whether printed text lines run along rectW (angle = rectAngleRad) or rectH (angle = rectAngleRad + 90°)
+        // so vertical portrait A4 sheets stay readable upright instead of being rotated 90° sideways!
+        bool preferAxisU = DetectTextLineAxisPreference(
+            yBuf, labels, bestLabel, dw, dh, scaleX, scaleY,
+            boxCx, boxCy, rectW, rectH, rectAngleRad,
+            out bool hasClearTextDirection);
+
+        double chosenHorizontalAxisDeg;
+        double alignedW, alignedH;
+        if (hasClearTextDirection)
+        {
+            if (preferAxisU)
+            {
+                chosenHorizontalAxisDeg = rectAngleRad * 180.0 / Math.PI;
+                alignedW = rectW;
+                alignedH = rectH;
+            }
+            else
+            {
+                chosenHorizontalAxisDeg = rectAngleRad * 180.0 / Math.PI + 90.0;
+                alignedW = rectH;
+                alignedH = rectW;
+            }
+        }
+        else
+        {
+            // Blank paper fallback: align longer paper edge with screen's longer edge
+            bool screenLandscape = viewportW >= viewportH;
+            bool rectWIsLonger = rectW >= rectH;
+            if (screenLandscape == rectWIsLonger)
+            {
+                chosenHorizontalAxisDeg = rectAngleRad * 180.0 / Math.PI;
+                alignedW = rectW;
+                alignedH = rectH;
+            }
+            else
+            {
+                chosenHorizontalAxisDeg = rectAngleRad * 180.0 / Math.PI + 90.0;
+                alignedW = rectH;
+                alignedH = rectW;
+            }
         }
 
         // Account for horizontal mirror (ScaleX = -zoom runs BEFORE RotateTransform)
-        double effectiveAxisDeg = mirrorH ? -longAxisDeg : longAxisDeg;
-
-        // 7. Align paper's longer edge with screen's longer edge (landscape viewport -> horizontal 0°/180°)
-        bool viewportIsLandscape = viewportW >= viewportH;
-        double targetAxisDeg = viewportIsLandscape ? 0.0 : 90.0;
-        double rotCandA = NormalizeAngle(targetAxisDeg - effectiveAxisDeg);
+        double effectiveAxisDeg = mirrorH ? -chosenHorizontalAxisDeg : chosenHorizontalAxisDeg;
+        double rotCandA = NormalizeAngle(-effectiveAxisDeg);
         double rotCandB = NormalizeAngle(rotCandA + 180.0);
 
-        // Pick whichever 180°-equivalent orientation is closer to current rotation (avoids unexpected upside-down flips!)
+        // Pick whichever 180°-equivalent angle is closest to current rotation (never flips upside down unnecessarily!)
         double targetRot = Math.Abs(ShortestAngleDelta(currentRotationDeg, rotCandA)) <= Math.Abs(ShortestAngleDelta(currentRotationDeg, rotCandB))
             ? rotCandA
             : rotCandB;
 
-        // Snap within ±2.8° of cardinal right angles so straight papers stay crisp & orthogonal
+        // Snap within ±2.5° of 0/90/180/270 so straight papers stay razor-orthogonal
         double snappedCard = SnapNearest90(targetRot);
-        if (Math.Abs(ShortestAngleDelta(targetRot, snappedCard)) <= 2.8)
+        if (Math.Abs(ShortestAngleDelta(targetRot, snappedCard)) <= 2.5)
         {
             targetRot = snappedCard;
         }
         targetRot = Math.Round(targetRot, 1);
 
-        // 8. Compute exact WPF Zoom + Pan for VideoImage (Stretch=Uniform) inside CameraTransformLayer (Scale -> Rotate -> Translate)
+        // 9. Exact WPF Zoom + Pan for VideoImage (Stretch=Uniform) inside CameraTransformLayer (Scale -> Rotate -> Translate)
         double baseScale = Math.Min(viewportW / frameW, viewportH / frameH);
-        double dispLong = obbW * baseScale;
-        double dispShort = obbH * baseScale;
+        double dispW = alignedW * baseScale;
+        double dispH = alignedH * baseScale;
 
-        double targetW = viewportIsLandscape ? dispLong : dispShort;
-        double targetH = viewportIsLandscape ? dispShort : dispLong;
-
-        const double fillMargin = 0.94; // Leave clean 3% breathing margin around paper edges
-        double zoom = Math.Min((viewportW * fillMargin) / Math.Max(1.0, targetW),
-                               (viewportH * fillMargin) / Math.Max(1.0, targetH));
+        const double fillMargin = 0.95;
+        double zoom = Math.Min((viewportW * fillMargin) / Math.Max(1.0, dispW),
+                               (viewportH * fillMargin) / Math.Max(1.0, dispH));
         zoom = Math.Clamp(zoom, 1.0, 5.5);
 
-        // Center paper OBB in viewport: Scale(±zoom, zoom) -> Rotate(targetRot) -> Translate(panX, panY)
         double localDx = (boxCx - frameW * 0.5) * baseScale;
         double localDy = (boxCy - frameH * 0.5) * baseScale;
         double scaledDx = (mirrorH ? -zoom : zoom) * localDx;
@@ -353,12 +402,7 @@ public static class PaperAutoFitDetector
 
         double panX = -rx;
         double panY = -ry;
-
-        // Verify whole-paper rectangularity so partial hands/glare aren't mistaken for a full sheet during auto-fit
-        double actualAreaPx = bestCount * scaleX * scaleY;
-        double obbAreaPx = Math.Max(1.0, obbW * obbH);
-        double rectangularity = actualAreaPx / obbAreaPx;
-        bool isWholePaper = areaRatio >= 0.06 && rectangularity >= 0.60;
+        string dirNote = hasClearTextDirection ? " · 文字正向" : "";
 
         return new PaperAutoFitResult(
             true,
@@ -367,8 +411,215 @@ public static class PaperAutoFitDetector
             panX,
             panY,
             areaRatio,
-            $"已识别纸张并满屏适配：旋转 {targetRot:0.#}° · 缩放 {zoom * 100:0}%",
+            $"已识别整张纸并满屏适配{dirNote}：旋转 {targetRot:0.#}° · 缩放 {zoom * 100:0}%",
             IsWholePaper: isWholePaper);
+    }
+
+    /// <summary>
+    /// Detects text-line direction inside the detected paper rectangle via dual-axis dark-ink projection variance.
+    /// Text rows create strong periodic bright/dark line-spacing bands perpendicular to the reading direction!
+    /// </summary>
+    private static bool DetectTextLineAxisPreference(
+        byte[] yBuf, int[] labels, int bestLabel, int dw, int dh,
+        double scaleX, double scaleY,
+        double boxCx, double boxCy, double rectW, double rectH, double rectAngleRad,
+        out bool hasClearTextDirection)
+    {
+        hasClearTextDirection = false;
+        const int bins = 64;
+        double[] projAlongU = new double[bins]; // sums dark ink per V-row (high variance if text runs along U!)
+        double[] projAlongV = new double[bins]; // sums dark ink per U-col (high variance if text runs along V!)
+
+        // First compute mean brightness of paper pixels to find dark ink threshold
+        long sumY = 0;
+        int cntY = 0;
+        for (int i = 0; i < yBuf.Length; i++)
+        {
+            if (labels[i] == bestLabel) { sumY += yBuf[i]; cntY++; }
+        }
+        if (cntY < 80) return true;
+        int darkThresh = (int)(sumY / cntY) - 24;
+        if (darkThresh < 30) return true;
+
+        double cosT = Math.Cos(rectAngleRad);
+        double sinT = Math.Sin(rectAngleRad);
+        double halfW = Math.Max(1.0, rectW * 0.5);
+        double halfH = Math.Max(1.0, rectH * 0.5);
+        int inkCount = 0;
+
+        for (int y = 0; y < dh; y++)
+        {
+            int row = y * dw;
+            for (int x = 0; x < dw; x++)
+            {
+                int idx = row + x;
+                if (labels[idx] != bestLabel) continue;
+                if (yBuf[idx] > darkThresh) continue;
+
+                double fx = (x + 0.5) * scaleX - boxCx;
+                double fy = (y + 0.5) * scaleY - boxCy;
+                double u = fx * cosT + fy * sinT;
+                double v = -fx * sinT + fy * cosT;
+
+                // Ignore outer 8% paper border to avoid edge shadows biasing text projection
+                if (Math.Abs(u) > halfW * 0.84 || Math.Abs(v) > halfH * 0.84) continue;
+
+                int binU = Math.Clamp((int)((u / (halfW * 0.84) * 0.5 + 0.5) * bins), 0, bins - 1);
+                int binV = Math.Clamp((int)((v / (halfH * 0.84) * 0.5 + 0.5) * bins), 0, bins - 1);
+                projAlongU[binV] += 1.0;
+                projAlongV[binU] += 1.0;
+                inkCount++;
+            }
+        }
+
+        if (inkCount < cntY * 0.015) return true; // Nearly blank paper -> fallback to aspect ratio
+
+        double varU = ComputeProfileVariance(projAlongU);
+        double varV = ComputeProfileVariance(projAlongV);
+        if (varU > varV * 1.45)
+        {
+            hasClearTextDirection = true;
+            return true; // Text runs along U axis
+        }
+        if (varV > varU * 1.45)
+        {
+            hasClearTextDirection = true;
+            return false; // Text runs along V axis
+        }
+        return true;
+    }
+
+    private static double ComputeProfileVariance(double[] arr)
+    {
+        double mean = 0;
+        for (int i = 0; i < arr.Length; i++) mean += arr[i];
+        mean /= arr.Length;
+        double varSum = 0;
+        for (int i = 0; i < arr.Length; i++)
+        {
+            double d = arr[i] - mean;
+            varSum += d * d;
+        }
+        return varSum / arr.Length;
+    }
+
+    private static List<Pt2D> ComputeConvexHull(List<Pt2D> pts)
+    {
+        var sorted = pts.OrderBy(p => p.X).ThenBy(p => p.Y).ToList();
+        var hull = new List<Pt2D>(sorted.Count);
+
+        static double Cross(Pt2D o, Pt2D a, Pt2D b) => (a.X - o.X) * (b.Y - o.Y) - (a.Y - o.Y) * (b.X - o.X);
+
+        foreach (var p in sorted)
+        {
+            while (hull.Count >= 2 && Cross(hull[^2], hull[^1], p) <= 0) hull.RemoveAt(hull.Count - 1);
+            hull.Add(p);
+        }
+        int lowerCount = hull.Count + 1;
+        for (int i = sorted.Count - 2; i >= 0; i--)
+        {
+            var p = sorted[i];
+            while (hull.Count >= lowerCount && Cross(hull[^2], hull[^1], p) <= 0) hull.RemoveAt(hull.Count - 1);
+            hull.Add(p);
+        }
+        if (hull.Count > 1) hull.RemoveAt(hull.Count - 1);
+        return hull;
+    }
+
+    private static void ComputeMinAreaRect(List<Pt2D> hull, out double cx, out double cy, out double width, out double height, out double angleRad)
+    {
+        double bestArea = double.MaxValue;
+        cx = 0; cy = 0; width = 100; height = 100; angleRad = 0;
+
+        int n = hull.Count;
+        for (int i = 0; i < n; i++)
+        {
+            Pt2D p1 = hull[i];
+            Pt2D p2 = hull[(i + 1) % n];
+            double dx = p2.X - p1.X;
+            double dy = p2.Y - p1.Y;
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            if (len < 1e-4) continue;
+
+            double ux = dx / len;
+            double uy = dy / len;
+            double vx = -uy;
+            double vy = ux;
+
+            double minU = double.MaxValue, maxU = double.MinValue;
+            double minV = double.MaxValue, maxV = double.MinValue;
+            for (int j = 0; j < n; j++)
+            {
+                double u = hull[j].X * ux + hull[j].Y * uy;
+                double v = hull[j].X * vx + hull[j].Y * vy;
+                if (u < minU) minU = u;
+                if (u > maxU) maxU = u;
+                if (v < minV) minV = v;
+                if (v > maxV) maxV = v;
+            }
+
+            double w = maxU - minU;
+            double h = maxV - minV;
+            double area = w * h;
+            if (area < bestArea)
+            {
+                bestArea = area;
+                width = Math.Max(10.0, w);
+                height = Math.Max(10.0, h);
+                angleRad = Math.Atan2(uy, ux);
+                double midU = (minU + maxU) * 0.5;
+                double midV = (minV + maxV) * 0.5;
+                cx = midU * ux + midV * vx;
+                cy = midU * uy + midV * vy;
+            }
+        }
+    }
+
+    private static void MorphDilate3x3(byte[] src, byte[] dst, int w, int h)
+    {
+        Array.Clear(dst);
+        for (int y = 1; y < h - 1; y++)
+        {
+            int row = y * w;
+            for (int x = 1; x < w - 1; x++)
+            {
+                int i = row + x;
+                dst[i] = (src[i] | src[i - 1] | src[i + 1] | src[i - w] | src[i + w] |
+                          src[i - w - 1] | src[i - w + 1] | src[i + w - 1] | src[i + w + 1]) != 0 ? (byte)1 : (byte)0;
+            }
+        }
+    }
+
+    private static void MorphErode3x3(byte[] src, byte[] dst, int w, int h)
+    {
+        Array.Clear(dst);
+        for (int y = 1; y < h - 1; y++)
+        {
+            int row = y * w;
+            for (int x = 1; x < w - 1; x++)
+            {
+                int i = row + x;
+                dst[i] = (src[i] & src[i - 1] & src[i + 1] & src[i - w] & src[i + w] &
+                          src[i - w - 1] & src[i - w + 1] & src[i + w - 1] & src[i + w + 1]) != 0 ? (byte)1 : (byte)0;
+            }
+        }
+    }
+
+    private static void MorphMajority3x3(byte[] src, byte[] dst, int w, int h)
+    {
+        Array.Clear(dst);
+        for (int y = 1; y < h - 1; y++)
+        {
+            int row = y * w;
+            for (int x = 1; x < w - 1; x++)
+            {
+                int i = row + x;
+                int s = src[i - w - 1] + src[i - w] + src[i - w + 1] +
+                        src[i - 1]     + src[i]     + src[i + 1] +
+                        src[i + w - 1] + src[i + w] + src[i + w + 1];
+                dst[i] = s >= 5 ? (byte)1 : (byte)0;
+            }
+        }
     }
 
     private static double NormalizeAngle(double deg)

@@ -61,31 +61,13 @@
                     Margin="18,18,0,0">
                 <TextBlock Text="画面已定格" Foreground="White" FontWeight="SemiBold" FontSize="13"/>
             </Border>
-        </Grid>
 
-        <!-- Clean Flat Gallery Strip -->
-        <Border x:Name="GalleryPanel"
-                Visibility="Collapsed"
-                HorizontalAlignment="Right"
-                VerticalAlignment="Center"
-                Margin="0,30,24,72"
-                Width="104"
-                MaxHeight="340"
-                Background="#F5FFFFFF"
-                BorderBrush="#1E0F172A"
-                BorderThickness="1"
-                CornerRadius="11"
-                Padding="6">
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.16" Color="#0F172A"/>
-            </Border.Effect>
-            <DockPanel>
-                <TextBlock DockPanel.Dock="Top" Text="拍照相册" Foreground="#64748B" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,0,0,5"/>
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel x:Name="GalleryList"/>
-                </ScrollViewer>
-            </DockPanel>
-        </Border>
+            <!-- Crisp 80ms shutter flash feedback on full-res photo capture -->
+            <Border x:Name="ShutterFlashOverlay"
+                    Background="White"
+                    Opacity="0"
+                    IsHitTestVisible="False"/>
+        </Grid>
 
         <!-- Anchored Popover Canvas (Background=null so annotating/erasing immediately dismisses menu AND draws in one stroke!) -->
         <Canvas x:Name="CamPopoverBackdrop" Visibility="Collapsed" Background="{x:Null}">
@@ -170,6 +152,56 @@
                     </UniformGrid>
                     <TextBlock Text="提示：漫游模式下也可用双指直接扭转任意角度" Foreground="#94A3B8" FontSize="10" Margin="2,7,0,0"/>
                 </StackPanel>
+            </Border>
+
+            <!-- Camera Photo Album Popover (Full-Res Local Photos, Paste to Board / Compare / Delete / Change Folder) -->
+            <Border x:Name="CamAlbumPopup"
+                    Visibility="Collapsed"
+                    Width="464"
+                    MaxHeight="446"
+                    Background="#FCFFFFFF"
+                    BorderBrush="#260F172A"
+                    BorderThickness="1.2"
+                    CornerRadius="14"
+                    Padding="13,11">
+                <DockPanel>
+                    <Grid DockPanel.Dock="Top" Margin="0,0,0,6">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="24" Height="24" CornerRadius="7" Background="#EFF6FF" Margin="0,0,8,0">
+                                <local:LucideIcon Kind="FolderOpen" Width="13" Height="13" Foreground="#2563EB"/>
+                            </Border>
+                            <StackPanel VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="展台照片相册" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold"/>
+                                    <Border Background="#EFF6FF" CornerRadius="5" Padding="6,1" Margin="7,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="AlbumCountBadge" Text="0 张" Foreground="#2563EB" FontSize="10" FontWeight="SemiBold"/>
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock x:Name="AlbumDirLabel" Text="" Foreground="#64748B" FontSize="9.5" MaxWidth="230" TextTrimming="CharacterEllipsis" Margin="0,1,0,0"/>
+                            </StackPanel>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Button Content="更改目录" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" Padding="7,2" FontSize="10.5" Margin="0,0,4,0" Click="PickPhotoFolder_Click"/>
+                            <Button Content="打开" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" Height="26" Padding="8,2" FontSize="10.5" Margin="0,0,4,0" Click="OpenPhotoFolder_Click"/>
+                            <Button Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" MinWidth="26" Padding="4,2" ToolTip="刷新相册" Click="RefreshAlbum_Click">
+                                <local:LucideIcon Kind="RotateCw" Width="12" Height="12"/>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                    <Rectangle DockPanel.Dock="Top" Height="1" Fill="#E2E8F0" Margin="0,2,0,8"/>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <Grid>
+                            <WrapPanel x:Name="AlbumGridPanel" HorizontalAlignment="Left"/>
+                            <StackPanel x:Name="AlbumEmptyState" Visibility="Collapsed" HorizontalAlignment="Center" Margin="0,36,0,36">
+                                <Border Width="42" Height="42" CornerRadius="11" Background="#F1F5F9" HorizontalAlignment="Center" Margin="0,0,0,8">
+                                    <local:LucideIcon Kind="Camera" Width="20" Height="20" Foreground="#94A3B8"/>
+                                </Border>
+                                <TextBlock Text="暂无展台照片" Foreground="#475569" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                                <TextBlock Text="点击下方「拍照」即可拍摄摄像头全幅最高分辨率原图并保存到本地相册" Foreground="#94A3B8" FontSize="10.5" Margin="0,4,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Grid>
+                    </ScrollViewer>
+                </DockPanel>
             </Border>
 
             <!-- Unified Camera Settings & Transform Popover -->
@@ -366,10 +398,23 @@
                     </StackPanel>
                 </Button>
 
-                <Button Style="{StaticResource DockButtonStyle}" MinWidth="38" Click="CaptureSnapshot_Click">
+                <Button Style="{StaticResource DockButtonStyle}" MinWidth="38" Click="CaptureSnapshot_Click" ToolTip="拍摄摄像头全幅全分辨率原图并保存到本地相册">
                     <StackPanel HorizontalAlignment="Center">
                         <local:LucideIcon Kind="Camera"/>
                         <TextBlock Text="拍照" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="CamAlbumBtn" Style="{StaticResource DockButtonStyle}" MinWidth="38" Click="ToggleAlbumPopup_Click" ToolTip="打开展台照片相册（查看、贴白板、对比或更改保存目录）">
+                    <StackPanel HorizontalAlignment="Center">
+                        <Grid HorizontalAlignment="Center" Width="20" Height="16">
+                            <local:LucideIcon Kind="FolderOpen"/>
+                            <Border x:Name="CamAlbumDot" Visibility="Collapsed" Background="#2563EB" CornerRadius="6" MinWidth="11" Height="11" Padding="2,0"
+                                    HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-3,-4,0">
+                                <TextBlock x:Name="CamAlbumDotText" Text="1" Foreground="White" FontSize="8" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                        <TextBlock Text="相册" Margin="0,2,0,0" HorizontalAlignment="Center"/>
                     </StackPanel>
                 </Button>
 

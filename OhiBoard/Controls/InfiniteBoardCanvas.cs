@@ -33,6 +33,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private readonly DrawingVisual _imagesVisual = new();
     private readonly ContainerVisual _committedStrokesLayer = new();
     private readonly ContainerVisual _liveSegmentsLayer = new();
+    private readonly DrawingVisual _topImagesVisual = new();
     private readonly DrawingVisual _overlayVisual = new();
 
     // Retained 1:1 visual map for committed strokes -> O(1) pen-up, O(diff) Undo/Redo/Erase!
@@ -103,6 +104,9 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     // Reusable frozen overlay resources (zero per-frame allocations while erasing/dragging!)
     private static readonly SolidColorBrush OverlayBlueBrush = FreezeBrush(Color.FromRgb(37, 99, 235));
     private static readonly SolidColorBrush OverlayRedBrush = FreezeBrush(Color.FromRgb(220, 38, 38));
+    private static readonly SolidColorBrush OverlayLayerTopBrush = FreezeBrush(Color.FromRgb(16, 185, 129));
+    private static readonly SolidColorBrush OverlayLayerBottomBrush = FreezeBrush(Color.FromRgb(71, 85, 105));
+    private static readonly SolidColorBrush OverlayAnglePillBrush = FreezeBrush(Color.FromArgb(225, 15, 23, 42));
     private static readonly SolidColorBrush OverlayPalmFill = FreezeBrush(Color.FromArgb(45, 59, 130, 246));
     private static readonly SolidColorBrush OverlayEraserFill = FreezeBrush(Color.FromArgb(45, 255, 100, 100));
     private static readonly SolidColorBrush OverlayLabelBrush = FreezeBrush(Color.FromArgb(225, 255, 255, 255));
@@ -254,11 +258,15 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private EraseSession? _mouseEraseSession;
     private long _mouseLastTicks;
 
-    // Selected image manipulation state
+    // Selected image manipulation state (move, proportional resize, free 360° rotation + tap +90°)
     private enum ImageDragMode { None, Move, ResizeSE, RotateTop }
     private ImageDragMode _imageDragMode = ImageDragMode.None;
     private Point _imageDragStartWorld;
     private double _imgOrigX, _imgOrigY, _imgOrigW, _imgOrigH;
+    private double _imgOrigRot;
+    private double _imgRotateStartAngleDeg;
+    private bool _imgRotateDragged;
+    private double _imgResizeStartDist;
 
     // Eraser cursor indicator & Laser pointer comet trail
     private Point? _eraserIndicatorScreen;
@@ -295,6 +303,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _worldLayer.Children.Add(_imagesVisual);
         _worldLayer.Children.Add(_committedStrokesLayer);
         _worldLayer.Children.Add(_liveSegmentsLayer);
+        _worldLayer.Children.Add(_topImagesVisual);
 
         _visuals = new VisualCollection(this)
         {
@@ -444,8 +453,14 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         if (_dirtyImages)
         {
             _dirtyImages = false;
-            using DrawingContext dc = _imagesVisual.RenderOpen();
-            DrawImagesInWorldSpace(dc, _page);
+            using (DrawingContext dc = _imagesVisual.RenderOpen())
+            {
+                DrawImagesInWorldSpace(dc, _page, aboveStrokes: false);
+            }
+            using (DrawingContext dcTop = _topImagesVisual.RenderOpen())
+            {
+                DrawImagesInWorldSpace(dcTop, _page, aboveStrokes: true);
+            }
         }
         if (_dirtyCommittedSync)
         {
@@ -646,7 +661,17 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     public void RotateSelectedImage(double deltaDegrees)
     {
         if (_selectedImage == null) return;
-        _selectedImage.RotationDegrees = (_selectedImage.RotationDegrees + deltaDegrees) % 360.0;
+        _selectedImage.RotationDegrees = ((_selectedImage.RotationDegrees + deltaDegrees) % 360.0 + 360.0) % 360.0;
+        _dirtyImages = true;
+        _dirtyOverlay = true;
+        ScheduleRender();
+        DocumentChanged?.Invoke();
+    }
+
+    public void ToggleSelectedImageLayer()
+    {
+        if (_selectedImage == null) return;
+        _selectedImage.IsAboveStrokes = !_selectedImage.IsAboveStrokes;
         _dirtyImages = true;
         _dirtyOverlay = true;
         ScheduleRender();
@@ -1093,7 +1118,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private void FinishStylusInteraction()
     {
         _stylusDown = false;
-        _imageDragMode = ImageDragMode.None;
+        FinishImageDragIfNeeded();
 
         if (_stylusStroke != null)
         {
@@ -1459,7 +1484,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 _palmClusterEraseSession = null;
                 _isPalmClusterErasing = false;
             }
-            _imageDragMode = ImageDragMode.None;
+            FinishImageDragIfNeeded();
             if (_eraserIndicatorScreen.HasValue)
             {
                 _eraserIndicatorScreen = null;
@@ -1647,7 +1672,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
         _mouseDown = false;
         _mousePanning = false;
-        _imageDragMode = ImageDragMode.None;
+        FinishImageDragIfNeeded();
 
         if (_mouseStroke != null)
         {
@@ -2038,55 +2063,107 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         return dense;
     }
 
+    private void FinishImageDragIfNeeded()
+    {
+        if (_imageDragMode == ImageDragMode.RotateTop && _selectedImage != null)
+        {
+            if (!_imgRotateDragged)
+            {
+                // Quick tap on rotation handle smoothly rotates +90°; drag rotates freely 0°..360°!
+                RotateSelectedImage(90);
+            }
+            else
+            {
+                _dirtyOverlay = true;
+                ScheduleRender();
+                DocumentChanged?.Invoke();
+            }
+        }
+        _imageDragMode = ImageDragMode.None;
+        _imgRotateDragged = false;
+    }
+
     private void BeginSelectOrPanAt(Point screenPt)
     {
         Point worldPt = ScreenToWorld(screenPt);
         _imageDragMode = ImageDragMode.None;
+        _imgRotateDragged = false;
 
         if (_selectedImage != null)
         {
-            Rect screenRect = GetImageScreenRect(_selectedImage);
-            Point seHandle = screenRect.BottomRight;
-            Point delHandle = new Point(screenRect.Right, screenRect.Top);
-            Point rotHandle = new Point(screenRect.Left + screenRect.Width * 0.5, screenRect.Top - 28);
+            Rect outerRect = GetImageOuterScreenRect(_selectedImage);
+            Point seHandle = outerRect.BottomRight;
+            Point delHandle = new Point(outerRect.Right, outerRect.Top);
+            Point rotHandle = new Point(outerRect.Left + outerRect.Width * 0.5, outerRect.Top - 28);
+            Rect layerPill = GetImageLayerPillRect(outerRect);
 
+            if (layerPill.Contains(screenPt))
+            {
+                ToggleSelectedImageLayer();
+                return;
+            }
             if ((screenPt - delHandle).Length <= 24)
             {
                 DeleteSelectedImage();
                 return;
             }
-            if ((screenPt - rotHandle).Length <= 24)
+            if ((screenPt - rotHandle).Length <= 26)
             {
-                RotateSelectedImage(90);
+                _imageDragMode = ImageDragMode.RotateTop;
+                _imgOrigRot = _selectedImage.RotationDegrees;
+                double cx = _selectedImage.X + _selectedImage.Width * 0.5;
+                double cy = _selectedImage.Y + _selectedImage.Height * 0.5;
+                _imgRotateStartAngleDeg = Math.Atan2(worldPt.Y - cy, worldPt.X - cx) * 180.0 / Math.PI;
+                _imgRotateDragged = false;
                 return;
             }
             if ((screenPt - seHandle).Length <= 28)
             {
                 _imageDragMode = ImageDragMode.ResizeSE;
                 _imageDragStartWorld = worldPt;
+                _imgOrigX = _selectedImage.X;
+                _imgOrigY = _selectedImage.Y;
                 _imgOrigW = _selectedImage.Width;
                 _imgOrigH = _selectedImage.Height;
+                double cx = _imgOrigX + _imgOrigW * 0.5;
+                double cy = _imgOrigY + _imgOrigH * 0.5;
+                _imgResizeStartDist = Math.Max(10.0, Math.Sqrt((worldPt.X - cx) * (worldPt.X - cx) + (worldPt.Y - cy) * (worldPt.Y - cy)));
                 return;
             }
         }
 
-        for (int i = _page.Images.Count - 1; i >= 0; i--)
+        // Hit-test above-ink images first, then below-ink images (matching visual stacking!)
+        BoardImageItem? hit = null;
+        int hitIdx = -1;
+        for (int pass = 0; pass < 2 && hit == null; pass++)
         {
-            var img = _page.Images[i];
-            if (img.HitTest(worldPt))
+            bool wantAbove = pass == 0;
+            for (int i = _page.Images.Count - 1; i >= 0; i--)
             {
-                _selectedImage = img;
-                _page.Images.RemoveAt(i);
-                _page.Images.Add(img);
-                _imageDragMode = ImageDragMode.Move;
-                _imageDragStartWorld = worldPt;
-                _imgOrigX = img.X;
-                _imgOrigY = img.Y;
-                _dirtyImages = true;
-                _dirtyOverlay = true;
-                ScheduleRender();
-                return;
+                var img = _page.Images[i];
+                if (img.IsAboveStrokes != wantAbove) continue;
+                if (img.HitTest(worldPt))
+                {
+                    hit = img;
+                    hitIdx = i;
+                    break;
+                }
             }
+        }
+
+        if (hit != null && hitIdx >= 0)
+        {
+            _selectedImage = hit;
+            _page.Images.RemoveAt(hitIdx);
+            _page.Images.Add(hit);
+            _imageDragMode = ImageDragMode.Move;
+            _imageDragStartWorld = worldPt;
+            _imgOrigX = hit.X;
+            _imgOrigY = hit.Y;
+            _dirtyImages = true;
+            _dirtyOverlay = true;
+            ScheduleRender();
+            return;
         }
 
         if (_selectedImage != null)
@@ -2108,13 +2185,43 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             ScheduleRender();
             return;
         }
+        if (_selectedImage != null && _imageDragMode == ImageDragMode.RotateTop)
+        {
+            Point worldNow = ScreenToWorld(screenPt);
+            double cx = _selectedImage.X + _selectedImage.Width * 0.5;
+            double cy = _selectedImage.Y + _selectedImage.Height * 0.5;
+            double curAngle = Math.Atan2(worldNow.Y - cy, worldNow.X - cx) * 180.0 / Math.PI;
+            double delta = curAngle - _imgRotateStartAngleDeg;
+            while (delta > 180.0) delta -= 360.0;
+            while (delta < -180.0) delta += 360.0;
+
+            if (Math.Abs(delta) >= 2.5) _imgRotateDragged = true;
+            if (_imgRotateDragged)
+            {
+                double rawRot = ((_imgOrigRot + delta) % 360.0 + 360.0) % 360.0;
+                // Gentle ±2.8° magnetic snap to 0° / 90° / 180° / 270°
+                double nearestCard = Math.Round(rawRot / 90.0) * 90.0 % 360.0;
+                double diffCard = Math.Abs(((rawRot - nearestCard + 540.0) % 360.0) - 180.0);
+                _selectedImage.RotationDegrees = diffCard <= 2.8 ? nearestCard : Math.Round(rawRot, 1);
+                _dirtyImages = true;
+                _dirtyOverlay = true;
+                ScheduleRender();
+            }
+            return;
+        }
         if (_selectedImage != null && _imageDragMode == ImageDragMode.ResizeSE)
         {
             Point worldNow = ScreenToWorld(screenPt);
-            double aspect = _imgOrigW / Math.Max(1.0, _imgOrigH);
-            double newW = Math.Max(80.0 / _page.Zoom, _imgOrigW + (worldNow.X - _imageDragStartWorld.X));
+            double cx = _imgOrigX + _imgOrigW * 0.5;
+            double cy = _imgOrigY + _imgOrigH * 0.5;
+            double curDist = Math.Sqrt((worldNow.X - cx) * (worldNow.X - cx) + (worldNow.Y - cy) * (worldNow.Y - cy));
+            double scale = Math.Max(80.0 / Math.Max(1.0, _imgOrigW * _page.Zoom), curDist / Math.Max(10.0, _imgResizeStartDist));
+            double newW = _imgOrigW * scale;
+            double newH = _imgOrigH * scale;
             _selectedImage.Width = newW;
-            _selectedImage.Height = newW / aspect;
+            _selectedImage.Height = newH;
+            _selectedImage.X = cx - newW * 0.5;
+            _selectedImage.Y = cy - newH * 0.5;
             _dirtyImages = true;
             _dirtyOverlay = true;
             ScheduleRender();
@@ -2131,6 +2238,35 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         Point tl = WorldToScreen(new Point(img.X, img.Y));
         return new Rect(tl.X, tl.Y, img.Width * _page.Zoom, img.Height * _page.Zoom);
     }
+
+    private Rect GetImageOuterScreenRect(BoardImageItem img)
+    {
+        Rect unrot = GetImageScreenRect(img);
+        if (Math.Abs(img.RotationDegrees % 360.0) < 0.05) return unrot;
+
+        double cx = unrot.Left + unrot.Width * 0.5;
+        double cy = unrot.Top + unrot.Height * 0.5;
+        double rad = img.RotationDegrees * Math.PI / 180.0;
+        double cos = Math.Cos(rad), sin = Math.Sin(rad);
+        double hw = unrot.Width * 0.5, hh = unrot.Height * 0.5;
+
+        double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+        double[] sx = [-hw, hw, hw, -hw];
+        double[] sy = [-hh, -hh, hh, hh];
+        for (int i = 0; i < 4; i++)
+        {
+            double x = cx + sx[i] * cos - sy[i] * sin;
+            double y = cy + sx[i] * sin + sy[i] * cos;
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+        }
+        return new Rect(minX, minY, Math.Max(1, maxX - minX), Math.Max(1, maxY - minY));
+    }
+
+    private static Rect GetImageLayerPillRect(Rect outerRect)
+        => new(outerRect.Left, outerRect.Top - 32, 92, 24);
 
     private static Point MidPoint(Point a, Point b) => new((a.X + b.X) * 0.5, (a.Y + b.Y) * 0.5);
 
@@ -2158,21 +2294,57 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         if (_selectedImage != null && CurrentTool == BoardTool.PanSelect)
         {
             Rect r = GetImageScreenRect(_selectedImage);
-            dc.DrawRectangle(null, OverlayBorderPen, r);
+            Rect outer = GetImageOuterScreenRect(_selectedImage);
 
-            dc.DrawEllipse(OverlayBlueBrush, OverlayWhitePen, r.BottomRight, 14, 14);
+            // Rotated dashed selection border hugs the image cleanly at any 0°..360° angle!
+            if (Math.Abs(_selectedImage.RotationDegrees % 360.0) > 0.05)
+            {
+                dc.PushTransform(new RotateTransform(_selectedImage.RotationDegrees, r.Left + r.Width * 0.5, r.Top + r.Height * 0.5));
+                dc.DrawRectangle(null, OverlayBorderPen, r);
+                dc.Pop();
+            }
+            else
+            {
+                dc.DrawRectangle(null, OverlayBorderPen, r);
+            }
 
-            Point delPt = new Point(r.Right, r.Top);
+            // Bottom-Right proportional resize handle
+            dc.DrawEllipse(OverlayBlueBrush, OverlayWhitePen, outer.BottomRight, 14, 14);
+
+            // Top-Right delete handle
+            Point delPt = new Point(outer.Right, outer.Top);
             dc.DrawEllipse(OverlayRedBrush, OverlayWhitePen, delPt, 14, 14);
             dc.DrawLine(OverlayWhitePen, new Point(delPt.X - 5, delPt.Y - 5), new Point(delPt.X + 5, delPt.Y + 5));
             dc.DrawLine(OverlayWhitePen, new Point(delPt.X + 5, delPt.Y - 5), new Point(delPt.X - 5, delPt.Y + 5));
 
-            Point rotPt = new Point(r.Left + r.Width * 0.5, r.Top - 28);
-            dc.DrawLine(OverlayBlueLinePen, new Point(rotPt.X, r.Top), rotPt);
+            // Top-Left Layer Toggle Pill (click to switch image Above / Below ink!)
+            Rect layerPill = GetImageLayerPillRect(outer);
+            dc.DrawRoundedRectangle(
+                _selectedImage.IsAboveStrokes ? OverlayLayerTopBrush : OverlayLayerBottomBrush,
+                OverlayWhitePen, layerPill, 11, 11);
+            string layerTextStr = _selectedImage.IsAboveStrokes ? "↑ 笔迹上方" : "↓ 笔迹下方";
+            var layerFt = new FormattedText(layerTextStr, System.Globalization.CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight, YaHeiTypeface, 11.5, Brushes.White, 1.0);
+            dc.DrawText(layerFt, new Point(layerPill.Left + (layerPill.Width - layerFt.Width) * 0.5, layerPill.Top + (layerPill.Height - layerFt.Height) * 0.5));
+
+            // Top-Center Free 360° Rotation Handle (drag = free 360°, tap = +90°)
+            Point rotPt = new Point(outer.Left + outer.Width * 0.5, outer.Top - 28);
+            dc.DrawLine(OverlayBlueLinePen, new Point(rotPt.X, outer.Top), rotPt);
             dc.DrawEllipse(OverlayBlueBrush, OverlayWhitePen, rotPt, 14, 14);
             var rotText = new FormattedText("↻", System.Globalization.CultureInfo.InvariantCulture,
                 FlowDirection.LeftToRight, SegoeTypeface, 15, Brushes.White, 1.0);
             dc.DrawText(rotText, new Point(rotPt.X - rotText.Width * 0.5, rotPt.Y - rotText.Height * 0.5));
+
+            // Live angle badge while rotating (or whenever angle != 0°)
+            if (_imageDragMode == ImageDragMode.RotateTop || Math.Abs(_selectedImage.RotationDegrees % 360.0) > 0.1)
+            {
+                double deg = ((_selectedImage.RotationDegrees % 360.0) + 360.0) % 360.0;
+                var degFt = new FormattedText($"{deg:0.#}°", System.Globalization.CultureInfo.InvariantCulture,
+                    FlowDirection.LeftToRight, SegoeTypeface, 11.5, Brushes.White, 1.0);
+                Rect badgeRect = new Rect(rotPt.X + 20, rotPt.Y - 11, degFt.Width + 12, 22);
+                dc.DrawRoundedRectangle(OverlayAnglePillBrush, null, badgeRect, 7, 7);
+                dc.DrawText(degFt, new Point(badgeRect.Left + 6, badgeRect.Top + (badgeRect.Height - degFt.Height) * 0.5));
+            }
         }
 
         if (_eraserIndicatorScreen.HasValue)
@@ -2361,10 +2533,11 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         return step;
     }
 
-    private static void DrawImagesInWorldSpace(DrawingContext dc, BoardPage page)
+    private static void DrawImagesInWorldSpace(DrawingContext dc, BoardPage page, bool aboveStrokes)
     {
         foreach (var img in page.Images)
         {
+            if (img.IsAboveStrokes != aboveStrokes) continue;
             if (Math.Abs(img.RotationDegrees) > 0.01)
             {
                 var rot = new RotateTransform(img.RotationDegrees, img.X + img.Width * 0.5, img.Y + img.Height * 0.5);
@@ -2388,9 +2561,10 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         transform.Freeze();
         dc.PushTransform(transform);
 
+        // 1. Images below strokes
         foreach (var img in page.Images)
         {
-            if (!img.AxisBounds.IntersectsWith(visibleWorld)) continue;
+            if (img.IsAboveStrokes) continue;
             if (Math.Abs(img.RotationDegrees) > 0.01)
             {
                 var rot = new RotateTransform(img.RotationDegrees, img.X + img.Width * 0.5, img.Y + img.Height * 0.5);
@@ -2400,15 +2574,35 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             }
             else
             {
+                if (!img.AxisBounds.IntersectsWith(visibleWorld)) continue;
                 dc.DrawImage(img.Image, new Rect(img.X, img.Y, img.Width, img.Height));
             }
         }
 
+        // 2. Vector ink strokes
         foreach (var s in page.Strokes)
         {
             if (s.Points.Count == 0) continue;
             if (!s.Bounds.IsEmpty && !s.Bounds.IntersectsWith(visibleWorld)) continue;
             DrawSingleStroke(dc, s);
+        }
+
+        // 3. Images positioned above strokes
+        foreach (var img in page.Images)
+        {
+            if (!img.IsAboveStrokes) continue;
+            if (Math.Abs(img.RotationDegrees) > 0.01)
+            {
+                var rot = new RotateTransform(img.RotationDegrees, img.X + img.Width * 0.5, img.Y + img.Height * 0.5);
+                dc.PushTransform(rot);
+                dc.DrawImage(img.Image, new Rect(img.X, img.Y, img.Width, img.Height));
+                dc.Pop();
+            }
+            else
+            {
+                if (!img.AxisBounds.IntersectsWith(visibleWorld)) continue;
+                dc.DrawImage(img.Image, new Rect(img.X, img.Y, img.Width, img.Height));
+            }
         }
 
         dc.Pop();

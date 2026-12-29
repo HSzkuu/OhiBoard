@@ -12,7 +12,7 @@ $pluginProj = Join-Path $root "OhiBoard.ClassIslandPlugin\OhiBoard.ClassIslandPl
 $outDir = Join-Path $PSScriptRoot "output"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-Stop-Process -Name OhiBoard,OhiDesktop -Force -ErrorAction SilentlyContinue
+Stop-Process -Name "OhiBoard*","OhiDesktop*" -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
 
 Write-Host "=== [1/4] Building ClassIsland Plugin v$PluginVersion ===" -ForegroundColor Cyan

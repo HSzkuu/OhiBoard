@@ -82,8 +82,9 @@ public sealed class AppSettings
     /// <summary>Auto | UltraLight | Balanced | HighPerformance</summary>
     public string PerformanceMode { get; set; } = "Auto";
 
-    // Document Save, Export & Auto-Save (defaults to Documents\OhiBoard)
+    // Document Save, Photo Capture, Export & Auto-Save (defaults to Documents\OhiBoard)
     public string ExportDirectory { get; set; } = "";
+    public string PhotoSaveDirectory { get; set; } = "";
     public bool AutoSaveEnabled { get; set; } = true;
     public int AutoSaveIntervalMinutes { get; set; } = 2;
     public int AutoSaveMaxKeep { get; set; } = 24;
@@ -256,4 +257,16 @@ public sealed class AppSettings
     }
 
     public string ResolveExportDirectory() => ResolveSaveDirectory();
+
+    public string ResolvePhotoDirectory()
+    {
+        if (!string.IsNullOrWhiteSpace(PhotoSaveDirectory))
+        {
+            Directory.CreateDirectory(PhotoSaveDirectory);
+            return PhotoSaveDirectory;
+        }
+        string dir = Path.Combine(ResolveSaveDirectory(), "Photos");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
 }

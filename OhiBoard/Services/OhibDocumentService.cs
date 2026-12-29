@@ -78,6 +78,7 @@ public static class OhibDocumentService
         public double Width { get; set; }
         public double Height { get; set; }
         public double RotationDegrees { get; set; }
+        public bool IsAboveStrokes { get; set; }
     }
 
     public static void Save(string filePath, IReadOnlyList<BoardPage> pages, int currentPageIndex, BitmapSource? previewThumbnail = null, OhibWorkspaceConfig? workspaceConfig = null)
@@ -139,7 +140,8 @@ public static class OhibDocumentService
                             Y = SafeRound(img.Y, 2),
                             Width = SafeRound(img.Width, 2, fallback: 100),
                             Height = SafeRound(img.Height, 2, fallback: 100),
-                            RotationDegrees = SafeRound(img.RotationDegrees, 2)
+                            RotationDegrees = SafeRound(img.RotationDegrees, 2),
+                            IsAboveStrokes = img.IsAboveStrokes
                         });
                     }
 
@@ -240,7 +242,8 @@ public static class OhibDocumentService
 
                 page.Images.Add(new BoardImageItem(bmp, imgDto.X, imgDto.Y, imgDto.Width, imgDto.Height)
                 {
-                    RotationDegrees = imgDto.RotationDegrees
+                    RotationDegrees = imgDto.RotationDegrees,
+                    IsAboveStrokes = imgDto.IsAboveStrokes
                 });
             }
 

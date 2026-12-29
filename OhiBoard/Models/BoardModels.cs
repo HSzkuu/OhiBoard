@@ -163,6 +163,8 @@ public sealed class BoardImageItem
     public double Height { get; set; }
     public double RotationDegrees { get; set; }
 
+    public bool IsAboveStrokes { get; set; } = false;
+
     public BoardImageItem(BitmapSource image, double x, double y, double width, double height)
     {
         Image = image;
@@ -329,11 +331,17 @@ public sealed class CapturedSnapshot
     public BitmapSource FullImage { get; set; }
     public DateTime CapturedAt { get; set; } = DateTime.Now;
     public string Label { get; set; } = "";
+    public string FilePath { get; set; } = "";
+    public int PixelWidth { get; set; }
+    public int PixelHeight { get; set; }
 
-    public CapturedSnapshot(BitmapSource fullImage, BitmapSource thumbnail, string label)
+    public CapturedSnapshot(BitmapSource fullImage, BitmapSource thumbnail, string label, string filePath = "")
     {
         FullImage = fullImage;
         Thumbnail = thumbnail;
         Label = label;
+        FilePath = filePath;
+        PixelWidth = fullImage.PixelWidth;
+        PixelHeight = fullImage.PixelHeight;
     }
 }

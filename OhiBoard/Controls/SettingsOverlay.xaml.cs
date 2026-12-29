@@ -239,6 +239,7 @@ public partial class SettingsOverlay : UserControl
         ChkStartFs.IsChecked = s.StartInFullscreen;
         ChkAntiHijack.IsChecked = s.AutoReassertFullscreen;
         ExportDirBox.Text = s.ResolveSaveDirectory();
+        if (PhotoDirBox != null) PhotoDirBox.Text = s.ResolvePhotoDirectory();
         ChkAutoSave.IsChecked = s.AutoSaveEnabled;
         SelectComboByTag(CmbAutoSaveInterval, s.AutoSaveIntervalMinutes.ToString(), 1);
 
@@ -860,6 +861,29 @@ public partial class SettingsOverlay : UserControl
         OpenFolder(_settings.ResolveExportDirectory());
     }
 
+    private void PickPhotoDir_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settings == null) return;
+        var dlg = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = "选择展台拍照默认保存目录",
+            InitialDirectory = _settings.ResolvePhotoDirectory()
+        };
+        if (dlg.ShowDialog() == true && !string.IsNullOrWhiteSpace(dlg.FolderName))
+        {
+            _settings.PhotoSaveDirectory = dlg.FolderName;
+            if (PhotoDirBox != null) PhotoDirBox.Text = dlg.FolderName;
+            _settings.Save();
+            ToastMessage?.Invoke("已更新展台拍照保存目录");
+        }
+    }
+
+    private void OpenPhotoDir_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settings == null) return;
+        OpenFolder(_settings.ResolvePhotoDirectory());
+    }
+
     private void OpenConfigDir_Click(object sender, RoutedEventArgs e) => OpenFolder(AppSettings.ConfigDir);
     private void OpenLogsDir_Click(object sender, RoutedEventArgs e) => OpenFolder(AppSettings.LogsDir);
 
@@ -948,6 +972,7 @@ public partial class SettingsOverlay : UserControl
         _settings.StartInFullscreen = def.StartInFullscreen;
         _settings.AutoReassertFullscreen = def.AutoReassertFullscreen;
         _settings.ExportDirectory = "";
+        _settings.PhotoSaveDirectory = "";
         _settings.AutoSaveEnabled = def.AutoSaveEnabled;
         _settings.AutoSaveIntervalMinutes = def.AutoSaveIntervalMinutes;
 

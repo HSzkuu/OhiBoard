@@ -40,6 +40,9 @@ public partial class CameraStageControl : UserControl, IDisposable
     private volatile bool _forceNextFramePresent = true;
     private volatile bool _isStationaryPowerSave;
     private volatile bool _focusWatcherActive;
+    private volatile bool _isCapturingStill;
+    private TaskCompletionSource<BitmapSource?>? _stillCaptureTcs;
+    private int _stillCaptureSkipFrames;
 
     // Post-focus whole-paper auto-fit watcher
     private System.Windows.Threading.DispatcherTimer? _focusWatchTimer;
@@ -190,6 +193,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         _rotation = NormalizeAngle(Settings.DefaultCameraRotation);
         _mirrorH = Settings.CameraMirrorH;
         ApplyTransform();
+        UpdateAlbumBadge();
     }
 
     public void ApplyHardwareTuning(HardwareTuningPlan plan)
@@ -692,6 +696,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         CamPenPopover.Visibility = Visibility.Collapsed;
         CamEraserPopover.Visibility = Visibility.Collapsed;
         CamRotatePopover.Visibility = Visibility.Collapsed;
+        CamAlbumPopup.Visibility = Visibility.Collapsed;
         CameraAdjustPopup.Visibility = Visibility.Collapsed;
     }
 
@@ -815,6 +820,32 @@ public partial class CameraStageControl : UserControl, IDisposable
 
     private void Camera_FrameReady(byte[] bgra, int w, int h, int stride)
     {
+        // One-shot full-resolution still photo capture interceptor (captures uncropped full-sensor max-res frame!)
+        var stillTcs = _stillCaptureTcs;
+        if (stillTcs != null)
+        {
+            if (Interlocked.Decrement(ref _stillCaptureSkipFrames) <= 0)
+            {
+                if (Interlocked.CompareExchange(ref _stillCaptureTcs, null, stillTcs) == stillTcs)
+                {
+                    try
+                    {
+                        int byteLen = stride * h;
+                        byte[] copy = new byte[byteLen];
+                        Buffer.BlockCopy(bgra, 0, copy, 0, byteLen);
+                        var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr32, null, copy, stride);
+                        bmp.Freeze();
+                        stillTcs.TrySetResult(bmp);
+                    }
+                    catch
+                    {
+                        stillTcs.TrySetResult(null);
+                    }
+                }
+            }
+            return;
+        }
+
         // Skip all CPU copies & GPU uploads whenever frozen OR camera stage is hidden
         if (_isFrozen || !_stageVisible) return;
 
@@ -1177,50 +1208,250 @@ public partial class CameraStageControl : UserControl, IDisposable
         return rtb;
     }
 
-    private void AddToGallery(BitmapSource fullBmp)
+    private void AddToGallery(BitmapSource fullBmp, string filePath = "")
     {
-        double scale = 116.0 / Math.Max(1, fullBmp.PixelWidth);
+        double scale = 180.0 / Math.Max(1, fullBmp.PixelWidth);
         var thumb = new TransformedBitmap(fullBmp, new ScaleTransform(scale, scale));
         thumb.Freeze();
 
-        var snap = new CapturedSnapshot(fullBmp, thumb, $"照片 {Snapshots.Count + 1}");
+        var snap = new CapturedSnapshot(fullBmp, thumb, $"照片 {Snapshots.Count + 1}", filePath);
         Snapshots.Insert(0, snap);
-        if (Snapshots.Count > 24) Snapshots.RemoveAt(Snapshots.Count - 1);
+        if (Snapshots.Count > 36) Snapshots.RemoveAt(Snapshots.Count - 1);
 
-        RebuildGalleryUI();
+        UpdateAlbumBadge();
+        if (CamAlbumPopup.Visibility == Visibility.Visible)
+        {
+            RebuildAlbumUI();
+        }
     }
 
-    private void RebuildGalleryUI()
+    private void UpdateAlbumBadge()
     {
-        GalleryList.Children.Clear();
-        GalleryPanel.Visibility = Snapshots.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-
-        foreach (var snap in Snapshots)
+        if (CamAlbumDot == null || CamAlbumDotText == null) return;
+        int count = Snapshots.Count;
+        try
         {
+            string dir = Settings.ResolvePhotoDirectory();
+            if (Directory.Exists(dir))
+            {
+                int diskCount = Directory.EnumerateFiles(dir, "*.*")
+                    .Count(f => f.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+                                f.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                                f.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase));
+                count = Math.Max(count, diskCount);
+            }
+        }
+        catch { }
+
+        if (count > 0)
+        {
+            CamAlbumDot.Visibility = Visibility.Visible;
+            CamAlbumDotText.Text = count > 99 ? "99+" : count.ToString();
+        }
+        else
+        {
+            CamAlbumDot.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void RebuildAlbumUI()
+    {
+        if (AlbumGridPanel == null || AlbumEmptyState == null) return;
+        AlbumGridPanel.Children.Clear();
+
+        string photoDir = Settings.ResolvePhotoDirectory();
+        if (AlbumDirLabel != null) AlbumDirLabel.Text = photoDir;
+
+        var files = new List<FileInfo>();
+        try
+        {
+            if (Directory.Exists(photoDir))
+            {
+                files = new DirectoryInfo(photoDir)
+                    .EnumerateFiles()
+                    .Where(f => f.Extension.Equals(".png", StringComparison.OrdinalIgnoreCase) ||
+                                f.Extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                                f.Extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(f => f.LastWriteTime)
+                    .Take(48)
+                    .ToList();
+            }
+        }
+        catch { }
+
+        if (AlbumCountBadge != null) AlbumCountBadge.Text = $"{files.Count} 张";
+        AlbumEmptyState.Visibility = files.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateAlbumBadge();
+
+        foreach (var fi in files)
+        {
+            string filePath = fi.FullName;
+            BitmapImage? thumb = LoadFastPhotoThumbnail(filePath, 220);
+
             var card = new Border
             {
+                Width = 136,
+                Margin = new Thickness(4),
+                CornerRadius = new CornerRadius(10),
                 Background = new SolidColorBrush(Color.FromRgb(248, 250, 252)),
                 BorderBrush = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(4),
-                Margin = new Thickness(0, 0, 0, 8),
-                Cursor = Cursors.Hand
+                ClipToBounds = true
             };
-            var sp = new StackPanel();
-            sp.Children.Add(new Image { Source = snap.Thumbnail, Height = 70, Stretch = Stretch.Uniform });
-            sp.Children.Add(new TextBlock
+
+            var stack = new StackPanel();
+            var imgHost = new Grid { Height = 86, Background = new SolidColorBrush(Color.FromRgb(15, 23, 42)), ClipToBounds = true };
+            if (thumb != null)
             {
-                Text = snap.Label + " · 贴白板",
-                Foreground = new SolidColorBrush(Color.FromRgb(71, 85, 105)),
+                var imgEl = new Image { Source = thumb, Stretch = Stretch.UniformToFill };
+                RenderOptions.SetBitmapScalingMode(imgEl, BitmapScalingMode.Linear);
+                imgHost.Children.Add(imgEl);
+            }
+            imgHost.Cursor = Cursors.Hand;
+            imgHost.ToolTip = $"{fi.Name}\n点击直接贴入白板";
+            imgHost.MouseLeftButtonUp += (_, _) => PastePhotoFileToBoard(filePath);
+            stack.Children.Add(imgHost);
+
+            var meta = new StackPanel { Margin = new Thickness(7, 5, 7, 6) };
+            meta.Children.Add(new TextBlock
+            {
+                Text = fi.LastWriteTime.ToString("MM-dd HH:mm:ss"),
+                Foreground = new SolidColorBrush(Color.FromRgb(51, 65, 85)),
                 FontSize = 10,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 3, 0, 0)
+                FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis
             });
-            card.Child = sp;
-            card.MouseLeftButtonUp += (_, _) => PasteToBoardRequested?.Invoke(snap.FullImage);
-            GalleryList.Children.Add(card);
+
+            var actions = new Grid { Margin = new Thickness(0, 5, 0, 0) };
+            actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var pasteBtn = new Button
+            {
+                Content = "贴白板",
+                Style = (Style)Application.Current.FindResource("PillButtonStyle"),
+                Background = new SolidColorBrush(Color.FromRgb(239, 246, 255)),
+                Foreground = new SolidColorBrush(Color.FromRgb(37, 99, 235)),
+                Height = 23,
+                FontSize = 10,
+                FontWeight = FontWeights.SemiBold,
+                Padding = new Thickness(6, 1, 6, 1),
+                Margin = new Thickness(0, 0, 4, 0)
+            };
+            pasteBtn.Click += (_, _) => PastePhotoFileToBoard(filePath);
+            Grid.SetColumn(pasteBtn, 0);
+            actions.Children.Add(pasteBtn);
+
+            var delBtn = new Button
+            {
+                Style = (Style)Application.Current.FindResource("DangerPillButtonStyle"),
+                Height = 23,
+                MinWidth = 24,
+                Padding = new Thickness(4, 1, 4, 1),
+                ToolTip = "删除该照片",
+                Content = new LucideIcon { Kind = "Trash2", Width = 11, Height = 11 }
+            };
+            delBtn.Click += (_, _) =>
+            {
+                try
+                {
+                    if (File.Exists(filePath)) File.Delete(filePath);
+                    Snapshots.RemoveAll(s => s.FilePath.Equals(filePath, StringComparison.OrdinalIgnoreCase));
+                    RebuildAlbumUI();
+                }
+                catch (Exception ex)
+                {
+                    ToastMessage?.Invoke("删除失败: " + ex.Message);
+                }
+            };
+            Grid.SetColumn(delBtn, 1);
+            actions.Children.Add(delBtn);
+
+            meta.Children.Add(actions);
+            stack.Children.Add(meta);
+            card.Child = stack;
+            AlbumGridPanel.Children.Add(card);
         }
+    }
+
+    private void PastePhotoFileToBoard(string filePath)
+    {
+        try
+        {
+            if (!File.Exists(filePath)) return;
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.UriSource = new Uri(filePath);
+            bmp.EndInit();
+            bmp.Freeze();
+            CloseCamPopovers();
+            PasteToBoardRequested?.Invoke(bmp);
+        }
+        catch (Exception ex)
+        {
+            ToastMessage?.Invoke("加载照片失败: " + ex.Message);
+        }
+    }
+
+    private static BitmapImage? LoadFastPhotoThumbnail(string filePath, int decodeWidth)
+    {
+        try
+        {
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.DecodePixelWidth = decodeWidth;
+            bmp.UriSource = new Uri(filePath);
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch { return null; }
+    }
+
+    private void PlayShutterFlash()
+    {
+        if (ShutterFlashOverlay == null) return;
+        var anim = new DoubleAnimation(0.65, 0.0, TimeSpan.FromMilliseconds(160))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        ShutterFlashOverlay.BeginAnimation(OpacityProperty, anim);
+    }
+
+    private void ToggleAlbumPopup_Click(object sender, RoutedEventArgs e)
+    {
+        RebuildAlbumUI();
+        OpenCamPopover(CamAlbumPopup, CamAlbumBtn);
+    }
+
+    private void RefreshAlbum_Click(object sender, RoutedEventArgs e) => RebuildAlbumUI();
+
+    private void PickPhotoFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = "选择展台照片保存目录",
+            InitialDirectory = Settings.ResolvePhotoDirectory()
+        };
+        if (dlg.ShowDialog() == true && !string.IsNullOrWhiteSpace(dlg.FolderName))
+        {
+            Settings.PhotoSaveDirectory = dlg.FolderName;
+            Settings.Save();
+            RebuildAlbumUI();
+            ToastMessage?.Invoke($"已将展台照片保存目录更改为：{dlg.FolderName}");
+        }
+    }
+
+    private void OpenPhotoFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string dir = Settings.ResolvePhotoDirectory();
+            Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true });
+        }
+        catch { }
     }
 
     #region Camera Touch / Mouse Pan & Zoom
@@ -1638,19 +1869,118 @@ public partial class CameraStageControl : UserControl, IDisposable
         PasteToBoardRequested?.Invoke(bmp);
     }
 
-    private void CaptureSnapshot_Click(object sender, RoutedEventArgs e)
+    private BitmapSource? GrabCurrentRawSensorBitmap()
     {
-        var bmp = RenderCompositeFrame();
-        if (bmp == null)
+        lock (_frameLock)
+        {
+            if (_displayBuf == null || _displayW <= 0 || _displayH <= 0) return null;
+            byte[] copy = new byte[_displayBuf.Length];
+            Buffer.BlockCopy(_displayBuf, 0, copy, 0, _displayBuf.Length);
+            var raw = BitmapSource.Create(_displayW, _displayH, 96, 96, PixelFormats.Bgr32, null, copy, _displayStride);
+            raw.Freeze();
+            return ApplyCurrentTransformToBitmap(raw);
+        }
+    }
+
+    private async Task<BitmapSource?> CaptureFullResolutionStillAsync()
+    {
+        // Always capture full uncropped camera sensor frame at the camera's TRUE highest native resolution!
+        var maxRes = _resolutions
+            .OrderByDescending(r => (long)r.Width * r.Height)
+            .ThenByDescending(r => r.Fps)
+            .FirstOrDefault();
+
+        bool alreadyAtMax = maxRes == null ||
+                            (_camera.Width == maxRes.Width && _camera.Height == maxRes.Height) ||
+                            CameraCombo.SelectedItem is not CameraDeviceDescriptor;
+
+        if (alreadyAtMax || _isFrozen)
+        {
+            return GrabCurrentRawSensorBitmap();
+        }
+
+        var dev = (CameraDeviceDescriptor)CameraCombo.SelectedItem!;
+        int prevW = _camera.Width;
+        int prevH = _camera.Height;
+        BitmapSource? captured = null;
+
+        await _cameraOpLock.WaitAsync();
+        try
+        {
+            var tcs = new TaskCompletionSource<BitmapSource?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _stillCaptureSkipFrames = 3; // Let sensor AE settle cleanly on 3rd full-res frame
+            _stillCaptureTcs = tcs;
+
+            bool switched = await Task.Run(() => _camera.Start(dev.SymbolicLink, maxRes!.Width, maxRes.Height));
+            if (switched)
+            {
+                var done = await Task.WhenAny(tcs.Task, Task.Delay(2500));
+                if (done == tcs.Task)
+                {
+                    captured = await tcs.Task;
+                }
+            }
+            _stillCaptureTcs = null;
+
+            // Immediately restore smooth preview resolution
+            await Task.Run(() => _camera.Start(dev.SymbolicLink, prevW, prevH));
+            _forceNextFramePresent = true;
+            _motionGridValid = false;
+        }
+        catch
+        {
+            _stillCaptureTcs = null;
+        }
+        finally
+        {
+            _cameraOpLock.Release();
+        }
+
+        return captured != null ? ApplyCurrentTransformToBitmap(captured) : GrabCurrentRawSensorBitmap();
+    }
+
+    private async void CaptureSnapshot_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isCapturingStill) return;
+        if (_displayBuf == null || _displayW <= 0)
         {
             ToastMessage?.Invoke("当前暂无展台画面");
             return;
         }
-        AddToGallery(bmp);
-        string dir = Settings.ResolveExportDirectory();
-        string file = Path.Combine(dir, $"Cam_{DateTime.Now:yyyyMMdd_HHmmss}.png");
-        SavePng(bmp, file);
-        ToastMessage?.Invoke($"已拍照并保存到相册 ({Path.GetFileName(file)})");
+
+        _isCapturingStill = true;
+        CloseCamPopovers();
+        try
+        {
+            PlayShutterFlash();
+            var maxRes = _resolutions.OrderByDescending(r => (long)r.Width * r.Height).FirstOrDefault();
+            if (maxRes != null && (maxRes.Width != _camera.Width || maxRes.Height != _camera.Height) && !_isFrozen)
+            {
+                ToastMessage?.Invoke($"正在拍摄全幅最高分辨率原图 ({maxRes.Width}×{maxRes.Height})...");
+            }
+
+            BitmapSource? bmp = await CaptureFullResolutionStillAsync();
+            if (bmp == null)
+            {
+                ToastMessage?.Invoke("拍照失败，请重试");
+                return;
+            }
+
+            string dir = Settings.ResolvePhotoDirectory();
+            string file = Path.Combine(dir, $"Photo_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+            await Task.Run(() => SavePng(bmp, file));
+
+            AddToGallery(bmp, file);
+            ToastMessage?.Invoke($"已拍摄全幅照片 ({bmp.PixelWidth}×{bmp.PixelHeight}) 并保存至相册");
+        }
+        catch (Exception ex)
+        {
+            ToastMessage?.Invoke("拍照保存失败: " + ex.Message);
+        }
+        finally
+        {
+            _isCapturingStill = false;
+        }
     }
 
     private void FreezeBtn_Click(object sender, RoutedEventArgs e)
