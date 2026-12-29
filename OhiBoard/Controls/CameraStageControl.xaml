@@ -5,7 +5,7 @@
              Background="#FF0F172A"
              ClipToBounds="True">
     <Grid x:Name="CamRootGrid">
-        <!-- Full-bleed edge-to-edge live video viewport (NO top bar!) -->
+        <!-- Full-bleed edge-to-edge live video viewport with unified locked ink transform layer! -->
         <Grid x:Name="VideoStageHost"
               Background="#FF0F172A"
               ClipToBounds="True"
@@ -16,21 +16,27 @@
               TouchDown="VideoStage_TouchDown"
               TouchMove="VideoStage_TouchMove"
               TouchUp="VideoStage_TouchUp">
-            <Image x:Name="VideoImage"
-                   Stretch="Uniform"
-                   RenderOptions.BitmapScalingMode="Linear"
-                   RenderTransformOrigin="0.5,0.5">
-                <Image.RenderTransform>
+            <!-- Shared Transform Layer: VideoImage AND CamInkCanvas pan, zoom, mirror & freely rotate 100% locked together! -->
+            <Grid x:Name="CameraTransformLayer" RenderTransformOrigin="0.5,0.5">
+                <Grid.RenderTransform>
                     <TransformGroup>
                         <ScaleTransform x:Name="CamScale" ScaleX="1" ScaleY="1"/>
                         <RotateTransform x:Name="CamRotate" Angle="0"/>
                         <TranslateTransform x:Name="CamTranslate" X="0" Y="0"/>
                     </TransformGroup>
-                </Image.RenderTransform>
-            </Image>
+                </Grid.RenderTransform>
 
-            <!-- Transparent whiteboard-grade annotation canvas (supports multi-touch ink, highlighter, eraser, palm eraser!) -->
-            <local:InfiniteBoardCanvas x:Name="CamInkCanvas" Visibility="Visible" IsHitTestVisible="False"/>
+                <Image x:Name="VideoImage"
+                       Stretch="Uniform"
+                       RenderOptions.BitmapScalingMode="Linear"/>
+
+                <!-- Transparent ink layer locked to video transform; generous Margin covers all rotated/zoomed corners! -->
+                <local:InfiniteBoardCanvas x:Name="CamInkCanvas"
+                                           Margin="-900"
+                                           ClipToBounds="False"
+                                           Visibility="Visible"
+                                           IsHitTestVisible="False"/>
+            </Grid>
 
             <!-- No camera / Status placeholder -->
             <StackPanel x:Name="StatusOverlay" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Visible">
@@ -97,6 +103,32 @@
 
             <!-- Camera Eraser Size + Slide-to-Clear Popover -->
             <local:EraserPopover x:Name="CamEraserPopover" Visibility="Collapsed" Width="236"/>
+
+            <!-- Free 360° Camera Rotation Popover (Video + Ink rotate locked together!) -->
+            <Border x:Name="CamRotatePopover"
+                    Visibility="Collapsed"
+                    Width="276"
+                    Background="#FCFFFFFF"
+                    BorderBrush="#2E0F172A"
+                    BorderThickness="1.2"
+                    CornerRadius="14"
+                    Padding="12,10">
+                <StackPanel>
+                    <Grid Margin="0,0,0,6">
+                        <TextBlock Text="自由旋转展台（笔迹随动）" Foreground="#0F172A" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="CamAngleLabel" Text="0°" Foreground="#2563EB" FontSize="12" FontWeight="Bold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+                    <Slider x:Name="CamAngleSlider" Minimum="0" Maximum="360" Value="0" ValueChanged="CamAngleSlider_ValueChanged" Margin="0,2,0,8"/>
+                    <UniformGrid Columns="5">
+                        <Button Content="-15°" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Margin="1.5,0" Click="RotateMinus15_Click"/>
+                        <Button Content="+15°" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Margin="1.5,0" Click="RotatePlus15_Click"/>
+                        <Button Content="+90°" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold" Height="26" FontSize="11" Margin="1.5,0" Click="Rotate90_Click"/>
+                        <Button Content="180°" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Margin="1.5,0" Click="Rotate180_Click"/>
+                        <Button Content="归零" Style="{StaticResource PillButtonStyle}" Background="#FEF2F2" Foreground="#DC2626" Height="26" FontSize="11" Margin="1.5,0" Click="RotateZero_Click"/>
+                    </UniformGrid>
+                    <TextBlock Text="提示：漫游模式下也可用双指直接扭转任意角度" Foreground="#94A3B8" FontSize="10" Margin="2,6,0,0"/>
+                </StackPanel>
+            </Border>
 
             <!-- Unified Camera Settings & Transform Popover -->
             <Border x:Name="CameraAdjustPopup"
@@ -250,7 +282,7 @@
                     </StackPanel>
                 </ToggleButton>
 
-                <Button Style="{StaticResource DockButtonStyle}" MinWidth="38" Click="Rotate90_Click">
+                <Button x:Name="CamRotateBtn" Style="{StaticResource DockButtonStyle}" MinWidth="38" Click="ToggleRotatePopover_Click">
                     <StackPanel HorizontalAlignment="Center">
                         <local:LucideIcon Kind="RotateCw"/>
                         <TextBlock Text="旋转" Margin="0,2,0,0" HorizontalAlignment="Center"/>

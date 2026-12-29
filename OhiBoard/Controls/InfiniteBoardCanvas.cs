@@ -188,6 +188,9 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private EraseSession? _palmClusterEraseSession;
     private Point _lastPinchCenter;
     private double _lastPinchDistance;
+    private double _pinchInitDistance;
+    private double _pinchAccumPan;
+    private bool _pinchZoomUnlocked;
 
     // Dedicated Active Stylus / Pen tracking (real MPP/EMR/HID pens with hardware pressure & inverted eraser!)
     private bool _stylusDown;
@@ -1053,6 +1056,9 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                     _isTwoFingerNavigating = true;
                     _lastPinchCenter = MidPoint(list[0].LastScreen, list[1].LastScreen);
                     _lastPinchDistance = Math.Max(10.0, dist);
+                    _pinchInitDistance = _lastPinchDistance;
+                    _pinchAccumPan = 0.0;
+                    _pinchZoomUnlocked = false;
                     e.Handled = true;
                     return;
                 }
@@ -1132,21 +1138,43 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             Point newCenter = MidPoint(list[0].LastScreen, list[1].LastScreen);
             double newDist = Math.Max(10.0, (list[0].LastScreen - list[1].LastScreen).Length);
 
-            _page.OffsetX += newCenter.X - _lastPinchCenter.X;
-            _page.OffsetY += newCenter.Y - _lastPinchCenter.Y;
+            double panDx = newCenter.X - _lastPinchCenter.X;
+            double panDy = newCenter.Y - _lastPinchCenter.Y;
+            double panStep = Math.Sqrt(panDx * panDx + panDy * panDy);
+            _pinchAccumPan += panStep;
 
-            double scaleFactor = newDist / _lastPinchDistance;
-            if (Math.Abs(scaleFactor - 1.0) > 0.002)
+            _page.OffsetX += panDx;
+            _page.OffsetY += panDy;
+
+            // Pan-first pinch hysteresis: moving 2 fingers together prioritizes smooth panning and
+            // never accidentally zooms unless the pinch spread clearly exceeds the deadzone & pan ratio!
+            double distDeltaFromInit = Math.Abs(newDist - _pinchInitDistance);
+            double ratioFromInit = Math.Abs(newDist / Math.Max(10.0, _pinchInitDistance) - 1.0);
+            if (!_pinchZoomUnlocked &&
+                distDeltaFromInit >= 30.0 &&
+                ratioFromInit >= 0.14 &&
+                distDeltaFromInit >= _pinchAccumPan * 0.55)
             {
-                Point worldAnchor = ScreenToWorld(newCenter);
-                double nextZoom = Math.Clamp(_page.Zoom * scaleFactor, 0.15, 10.0);
-                _page.Zoom = nextZoom;
-                _page.OffsetX = newCenter.X - worldAnchor.X * nextZoom;
-                _page.OffsetY = newCenter.Y - worldAnchor.Y * nextZoom;
+                _pinchZoomUnlocked = true;
+                _lastPinchDistance = newDist; // start zoom smoothly from unlock point without jump
+            }
+
+            if (_pinchZoomUnlocked)
+            {
+                double stepDistDelta = Math.Abs(newDist - _lastPinchDistance);
+                double scaleFactor = newDist / _lastPinchDistance;
+                if (stepDistDelta >= 2.0 && stepDistDelta >= panStep * 0.35 && Math.Abs(scaleFactor - 1.0) > 0.008)
+                {
+                    Point worldAnchor = ScreenToWorld(newCenter);
+                    double nextZoom = Math.Clamp(_page.Zoom * scaleFactor, 0.15, 10.0);
+                    _page.Zoom = nextZoom;
+                    _page.OffsetX = newCenter.X - worldAnchor.X * nextZoom;
+                    _page.OffsetY = newCenter.Y - worldAnchor.Y * nextZoom;
+                    _lastPinchDistance = newDist;
+                }
             }
 
             _lastPinchCenter = newCenter;
-            _lastPinchDistance = newDist;
             OnViewportTransformChanged();
             e.Handled = true;
             return;

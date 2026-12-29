@@ -28,7 +28,7 @@ public sealed class AppSettings
     public string PreferredCameraName { get; set; } = "";
     public int PreferredCameraWidth { get; set; } = 1920;
     public int PreferredCameraHeight { get; set; } = 1080;
-    public int DefaultCameraRotation { get; set; } = 0;
+    public double DefaultCameraRotation { get; set; } = 0.0;
     public bool CameraMirrorH { get; set; } = false;
     public bool EnableHardwareArmLift { get; set; } = true;
     public bool CloseCameraOnFold { get; set; } = true;

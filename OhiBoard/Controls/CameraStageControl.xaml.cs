@@ -37,12 +37,19 @@ public partial class CameraStageControl : UserControl, IDisposable
     private double _panX = 0.0;
     private double _panY = 0.0;
 
-    // Touch / Mouse pan & pinch for live camera
+    // Touch / Mouse pan, pan-first pinch zoom & free 2-finger twist rotation for live camera (ink follows!)
     private bool _mousePanning;
     private Point _mouseLast;
     private readonly Dictionary<int, Point> _touchPts = new();
     private Point _pinchCenter;
     private double _pinchDist;
+    private double _pinchInitDist;
+    private double _pinchAccumPan;
+    private bool _pinchZoomUnlocked;
+    private double _pinchAngleDeg;
+    private double _pinchInitAngleDeg;
+    private bool _pinchRotateUnlocked;
+    private bool _suppressAngleSlider;
 
     // Camera annotation mode & quick pen colors
     private bool _isAnnotating = false;
@@ -82,8 +89,10 @@ public partial class CameraStageControl : UserControl, IDisposable
     {
         InitializeComponent();
 
-        // Configure transparent whiteboard-grade ink canvas on camera stage
+        // Configure transparent whiteboard-grade ink canvas locked to CameraTransformLayer
         CamInkCanvas.Page.BackgroundColor = Colors.Transparent;
+        CamInkCanvas.EnableTwoFingerPanZoom = false; // CameraTransformLayer handles unified 2-finger pan/zoom/rotate so ink always stays locked to video!
+        CamInkCanvas.ClipToBounds = false;
         CamInkCanvas.PenColor = Color.FromRgb(239, 68, 68); // Red marking pen default for white paper
         CamInkCanvas.PenThickness = 4.5;
         CamInkCanvas.HighlighterThickness = 24.0;
@@ -152,7 +161,7 @@ public partial class CameraStageControl : UserControl, IDisposable
             while (_recentCamColors.Count < 3) _recentCamColors.Add(Colors.White);
         }
 
-        _rotation = Settings.DefaultCameraRotation % 360;
+        _rotation = NormalizeAngle(Settings.DefaultCameraRotation);
         _mirrorH = Settings.CameraMirrorH;
         ApplyTransform();
 
@@ -416,6 +425,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         CamPopoverBackdrop.Visibility = Visibility.Collapsed;
         CamPenPopover.Visibility = Visibility.Collapsed;
         CamEraserPopover.Visibility = Visibility.Collapsed;
+        CamRotatePopover.Visibility = Visibility.Collapsed;
         CameraAdjustPopup.Visibility = Visibility.Collapsed;
     }
 
@@ -605,6 +615,21 @@ public partial class CameraStageControl : UserControl, IDisposable
         }
     }
 
+    private static double NormalizeAngle(double deg)
+    {
+        double a = deg % 360.0;
+        if (a < 0) a += 360.0;
+        return a;
+    }
+
+    private static double ShortestAngleDelta(double fromDeg, double toDeg)
+    {
+        double d = (toDeg - fromDeg) % 360.0;
+        if (d > 180.0) d -= 360.0;
+        if (d < -180.0) d += 360.0;
+        return d;
+    }
+
     private void ApplyTransform()
     {
         CamScale.ScaleX = _mirrorH ? -_zoom : _zoom;
@@ -612,6 +637,14 @@ public partial class CameraStageControl : UserControl, IDisposable
         CamRotate.Angle = _rotation;
         CamTranslate.X = _panX;
         CamTranslate.Y = _panY;
+
+        if (CamAngleSlider != null && CamAngleLabel != null)
+        {
+            _suppressAngleSlider = true;
+            CamAngleSlider.Value = NormalizeAngle(_rotation);
+            CamAngleLabel.Text = $"{NormalizeAngle(_rotation):0.#}°";
+            _suppressAngleSlider = false;
+        }
     }
 
     private BitmapSource ApplyCurrentTransformToBitmap(BitmapSource src)
@@ -630,7 +663,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         int w = Math.Max(640, (int)VideoStageHost.ActualWidth);
         int h = Math.Max(480, (int)VideoStageHost.ActualHeight);
 
-        if (CamInkCanvas.Page.Strokes.Count == 0 && Math.Abs(_zoom - 1.0) < 0.02 && Math.Abs(_panX) < 2 && Math.Abs(_panY) < 2)
+        if (CamInkCanvas.Page.Strokes.Count == 0 && Math.Abs(_zoom - 1.0) < 0.02 && Math.Abs(_panX) < 2 && Math.Abs(_panY) < 2 && Math.Abs(_rotation % 90) < 0.1)
         {
             var native = GetCurrentDisplayBitmap();
             if (native != null) return native;
@@ -732,6 +765,12 @@ public partial class CameraStageControl : UserControl, IDisposable
             var pts = _touchPts.Values.ToList();
             _pinchCenter = new Point((pts[0].X + pts[1].X) * 0.5, (pts[0].Y + pts[1].Y) * 0.5);
             _pinchDist = Math.Max(10, (pts[0] - pts[1]).Length);
+            _pinchInitDist = _pinchDist;
+            _pinchAccumPan = 0.0;
+            _pinchZoomUnlocked = false;
+            _pinchAngleDeg = Math.Atan2(pts[1].Y - pts[0].Y, pts[1].X - pts[0].X) * 180.0 / Math.PI;
+            _pinchInitAngleDeg = _pinchAngleDeg;
+            _pinchRotateUnlocked = false;
         }
     }
 
@@ -753,11 +792,58 @@ public partial class CameraStageControl : UserControl, IDisposable
             var pts = _touchPts.Values.Take(2).ToList();
             var newCenter = new Point((pts[0].X + pts[1].X) * 0.5, (pts[0].Y + pts[1].Y) * 0.5);
             double newDist = Math.Max(10, (pts[0] - pts[1]).Length);
-            _panX += newCenter.X - _pinchCenter.X;
-            _panY += newCenter.Y - _pinchCenter.Y;
-            _zoom = Math.Clamp(_zoom * (newDist / _pinchDist), 0.5, 8.0);
+            double newAngle = Math.Atan2(pts[1].Y - pts[0].Y, pts[1].X - pts[0].X) * 180.0 / Math.PI;
+
+            double panDx = newCenter.X - _pinchCenter.X;
+            double panDy = newCenter.Y - _pinchCenter.Y;
+            double panStep = Math.Sqrt(panDx * panDx + panDy * panDy);
+            _pinchAccumPan += panStep;
+
+            _panX += panDx;
+            _panY += panDy;
+
+            // Pan-first pinch zoom hysteresis (never accidentally zooms during 2-finger pan!)
+            double distDeltaInit = Math.Abs(newDist - _pinchInitDist);
+            double ratioInit = Math.Abs(newDist / Math.Max(10.0, _pinchInitDist) - 1.0);
+            if (!_pinchZoomUnlocked &&
+                distDeltaInit >= 30.0 &&
+                ratioInit >= 0.14 &&
+                distDeltaInit >= _pinchAccumPan * 0.55)
+            {
+                _pinchZoomUnlocked = true;
+                _pinchDist = newDist;
+            }
+            if (_pinchZoomUnlocked)
+            {
+                double stepDist = Math.Abs(newDist - _pinchDist);
+                double scaleFactor = newDist / _pinchDist;
+                if (stepDist >= 2.0 && stepDist >= panStep * 0.35 && Math.Abs(scaleFactor - 1.0) > 0.008)
+                {
+                    _zoom = Math.Clamp(_zoom * scaleFactor, 0.5, 8.0);
+                    _pinchDist = newDist;
+                }
+            }
+
+            // Free 2-finger twist rotation (with 8° deadzone so pure panning never tilts the paper!)
+            double totalTwist = Math.Abs(ShortestAngleDelta(_pinchInitAngleDeg, newAngle));
+            if (!_pinchRotateUnlocked && totalTwist >= 8.0)
+            {
+                _pinchRotateUnlocked = true;
+                _pinchAngleDeg = newAngle;
+            }
+            if (_pinchRotateUnlocked)
+            {
+                double deltaDeg = ShortestAngleDelta(_pinchAngleDeg, newAngle);
+                if (Math.Abs(deltaDeg) > 0.25)
+                {
+                    _rotation = NormalizeAngle(_rotation + deltaDeg);
+                    Settings.DefaultCameraRotation = _rotation;
+                    Settings.SaveDebounced();
+                    _pinchAngleDeg = newAngle;
+                }
+            }
+
             _pinchCenter = newCenter;
-            _pinchDist = newDist;
             ApplyTransform();
         }
     }
@@ -910,10 +996,37 @@ public partial class CameraStageControl : UserControl, IDisposable
         FreezeBadge.Visibility = _isFrozen ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void Rotate90_Click(object sender, RoutedEventArgs e)
+    private void ToggleRotatePopover_Click(object sender, RoutedEventArgs e)
     {
-        _rotation = (_rotation + 90) % 360;
-        Settings.DefaultCameraRotation = (int)_rotation;
+        OpenCamPopover(CamRotatePopover, CamRotateBtn);
+    }
+
+    private void CamAngleSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressAngleSlider || CamRotate == null) return;
+        _rotation = NormalizeAngle(e.NewValue);
+        Settings.DefaultCameraRotation = _rotation;
+        Settings.SaveDebounced();
+        ApplyTransform();
+    }
+
+    private void RotateBy(double deltaDeg)
+    {
+        _rotation = NormalizeAngle(_rotation + deltaDeg);
+        Settings.DefaultCameraRotation = _rotation;
+        Settings.SaveDebounced();
+        ApplyTransform();
+    }
+
+    private void RotateMinus15_Click(object sender, RoutedEventArgs e) => RotateBy(-15);
+    private void RotatePlus15_Click(object sender, RoutedEventArgs e) => RotateBy(15);
+    private void Rotate90_Click(object sender, RoutedEventArgs e) => RotateBy(90);
+    private void Rotate180_Click(object sender, RoutedEventArgs e) => RotateBy(180);
+
+    private void RotateZero_Click(object sender, RoutedEventArgs e)
+    {
+        _rotation = 0;
+        Settings.DefaultCameraRotation = 0;
         Settings.SaveDebounced();
         ApplyTransform();
     }

@@ -31,9 +31,9 @@ public partial class MainWindow : Window
     private bool _cameraDocked = false;
     private bool _lastCameraFromRight = true;
     private bool _isFullscreen = true;
+    private string? _currentDocumentPath;
 
-    // Edge-swipe gesture tracking (Right edge leftward / Bottom edge upward)
-    private Point? _rightEdgeStart;
+    // Bottom edge-swipe gesture tracking (right edge is now a click-only button!)
     private Point? _bottomEdgeStart;
 
     private static readonly string[] BoardBgPresets =
@@ -254,13 +254,24 @@ public partial class MainWindow : Window
             }
 
             // If launched by the arm-lift auto-start service (--camera), jump straight into the document camera!
-            bool startInCamera = Environment.GetCommandLineArgs().Any(a =>
+            var cmdArgs = Environment.GetCommandLineArgs();
+            bool startInCamera = cmdArgs.Any(a =>
                 a.Equals("--camera", StringComparison.OrdinalIgnoreCase) ||
                 a.Equals("-camera", StringComparison.OrdinalIgnoreCase) ||
                 a.Equals("/camera", StringComparison.OrdinalIgnoreCase));
             if (startInCamera && !_cameraVisible)
             {
                 ShowCameraStage(fromRight: true);
+            }
+
+            // If launched by double-clicking a .ohib board file, open it immediately!
+            string? ohibArg = cmdArgs.Skip(1).FirstOrDefault(a =>
+                !string.IsNullOrWhiteSpace(a) &&
+                a.EndsWith(OhibDocumentService.FileExtension, StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(a));
+            if (!string.IsNullOrEmpty(ohibArg))
+            {
+                LoadOhibFile(ohibArg);
             }
         };
     }
@@ -495,62 +506,9 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RightEdge_MouseDown(object sender, MouseButtonEventArgs e)
+    private void RightEdgeSwitch_Click(object sender, RoutedEventArgs e)
     {
-        if (e.StylusDevice != null || !_settings.EnableEdgeSwipeRight) return;
-        _rightEdgeStart = e.GetPosition(RootGrid);
-        RightEdgeZone.CaptureMouse();
-    }
-
-    private void RightEdge_MouseMove(object sender, MouseEventArgs e)
-    {
-        if (e.StylusDevice != null || !_rightEdgeStart.HasValue) return;
-        Point cur = e.GetPosition(RootGrid);
-        if (_rightEdgeStart.Value.X - cur.X >= 55)
-        {
-            _rightEdgeStart = null;
-            RightEdgeZone.ReleaseMouseCapture();
-            ToggleCameraByEdgeGesture(fromRight: true);
-        }
-    }
-
-    private void RightEdge_MouseUp(object sender, MouseButtonEventArgs e)
-    {
-        if (e.StylusDevice != null) return;
-        bool wasClick = _rightEdgeStart.HasValue && (e.GetPosition(RootGrid) - _rightEdgeStart.Value).Length < 12;
-        _rightEdgeStart = null;
-        RightEdgeZone.ReleaseMouseCapture();
-        if (wasClick) ToggleCameraByEdgeGesture(fromRight: true);
-    }
-
-    private void RightEdge_TouchDown(object sender, TouchEventArgs e)
-    {
-        if (!_settings.EnableEdgeSwipeRight) return;
-        _rightEdgeStart = e.GetTouchPoint(RootGrid).Position;
-        RightEdgeZone.CaptureTouch(e.TouchDevice);
-        e.Handled = true;
-    }
-
-    private void RightEdge_TouchMove(object sender, TouchEventArgs e)
-    {
-        if (!_rightEdgeStart.HasValue) return;
-        Point cur = e.GetTouchPoint(RootGrid).Position;
-        if (_rightEdgeStart.Value.X - cur.X >= 55)
-        {
-            _rightEdgeStart = null;
-            RightEdgeZone.ReleaseTouchCapture(e.TouchDevice);
-            ToggleCameraByEdgeGesture(fromRight: true);
-        }
-        e.Handled = true;
-    }
-
-    private void RightEdge_TouchUp(object sender, TouchEventArgs e)
-    {
-        bool wasTap = _rightEdgeStart.HasValue && (e.GetTouchPoint(RootGrid).Position - _rightEdgeStart.Value).Length < 18;
-        _rightEdgeStart = null;
-        RightEdgeZone.ReleaseTouchCapture(e.TouchDevice);
-        if (wasTap) ToggleCameraByEdgeGesture(fromRight: true);
-        e.Handled = true;
+        ToggleCameraByEdgeGesture(fromRight: true);
     }
 
     private void BottomEdge_MouseDown(object sender, MouseButtonEventArgs e)
@@ -618,6 +576,7 @@ public partial class MainWindow : Window
         _lastCameraFromRight = fromRight;
         CameraStage.UpdateDockModeLabel(_cameraDocked);
         RightEdgeArrow.Kind = "ChevronRight";
+        if (RightEdgeText != null) RightEdgeText.Text = "白\n板";
 
         // Always clear any held animation clocks before starting a new transition
         CameraSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
@@ -682,7 +641,8 @@ public partial class MainWindow : Window
     {
         if (!_cameraVisible) return;
         _cameraVisible = false;
-        RightEdgeArrow.Kind = "ChevronLeft";
+        RightEdgeArrow.Kind = "Camera";
+        if (RightEdgeText != null) RightEdgeText.Text = "展\n台";
 
         if (_cameraDocked || CameraFullscreenHost.Visibility != Visibility.Visible)
         {
@@ -1244,6 +1204,8 @@ public partial class MainWindow : Window
         TopClockHud.Opacity = Math.Clamp(_settings.TopHudOpacity, 0.35, 1.0);
         TopCourseHud.Opacity = Math.Clamp(_settings.TopHudOpacity, 0.35, 1.0);
         TopClockHud.Visibility = _settings.ShowTopClock ? Visibility.Visible : Visibility.Collapsed;
+        if (RightEdgeSwitchBtn != null)
+            RightEdgeSwitchBtn.Visibility = _settings.EnableEdgeSwipeRight ? Visibility.Visible : Visibility.Collapsed;
         UpdateClockHud();
         UpdateClassIslandHud(_ciBridge.Latest);
     }
@@ -1448,6 +1410,120 @@ public partial class MainWindow : Window
         TeachingTools.OpenCurtain();
     }
 
+    private void OpenOhib_Click(object sender, RoutedEventArgs e)
+    {
+        ClosePopovers();
+        OpenOhibDialog();
+    }
+
+    private void SaveOhib_Click(object sender, RoutedEventArgs e)
+    {
+        ClosePopovers();
+        SaveOhibDocument(forceSaveAs: false);
+    }
+
+    private void SaveAsOhib_Click(object sender, RoutedEventArgs e)
+    {
+        ClosePopovers();
+        SaveOhibDocument(forceSaveAs: true);
+    }
+
+    private void OpenOhibDialog()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "打开 OhiBoard 板书文件",
+            Filter = "OhiBoard 板书文件 (*.ohib)|*.ohib|所有文件|*.*",
+            InitialDirectory = _settings.ResolveExportDirectory()
+        };
+        if (dlg.ShowDialog() == true)
+        {
+            LoadOhibFile(dlg.FileName);
+        }
+    }
+
+    private void LoadOhibFile(string filePath)
+    {
+        try
+        {
+            var (loadedPages, pageIdx) = OhibDocumentService.Load(filePath);
+            _pages.Clear();
+            _pages.AddRange(loadedPages);
+            _currentDocumentPath = filePath;
+            SwitchToPage(pageIdx);
+            ShowToast($"已打开板书：{Path.GetFileName(filePath)}（共 {_pages.Count} 页）");
+        }
+        catch (Exception ex)
+        {
+            ShowToast("打开 .ohib 失败: " + ex.Message);
+        }
+    }
+
+    private void SaveOhibDocument(bool forceSaveAs)
+    {
+        try
+        {
+            string? targetPath = forceSaveAs ? null : _currentDocumentPath;
+            if (string.IsNullOrWhiteSpace(targetPath))
+            {
+                var dlg = new Microsoft.Win32.SaveFileDialog
+                {
+                    Title = "保存 OhiBoard 板书文件",
+                    Filter = "OhiBoard 板书文件 (*.ohib)|*.ohib",
+                    DefaultExt = ".ohib",
+                    AddExtension = true,
+                    InitialDirectory = _settings.ResolveExportDirectory(),
+                    FileName = $"OhiBoard_{DateTime.Now:yyyyMMdd_HHmm}.ohib"
+                };
+                if (dlg.ShowDialog() != true) return;
+                targetPath = dlg.FileName;
+            }
+
+            BitmapSource? cover = _pages.Count > 0 ? BoardCanvas.RenderPageThumbnail(_pages[0], 320, 180) : null;
+            OhibDocumentService.Save(targetPath, _pages, _currentPageIndex, cover);
+            _currentDocumentPath = targetPath;
+            ShowToast($"已保存板书：{Path.GetFileName(targetPath)}（共 {_pages.Count} 页）");
+        }
+        catch (Exception ex)
+        {
+            ShowToast("保存 .ohib 失败: " + ex.Message);
+        }
+    }
+
+    private void Window_Drop(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0) return;
+
+        string first = files[0];
+        if (first.EndsWith(OhibDocumentService.FileExtension, StringComparison.OrdinalIgnoreCase))
+        {
+            LoadOhibFile(first);
+            return;
+        }
+
+        string ext = Path.GetExtension(first).ToLowerInvariant();
+        if (ext is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".webp")
+        {
+            try
+            {
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.UriSource = new Uri(first);
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.EndInit();
+                bmp.Freeze();
+                BoardCanvas.PasteImageInCenter(bmp);
+                SelectTool(BoardTool.PanSelect);
+                ShowToast($"已拖入图片：{Path.GetFileName(first)}");
+            }
+            catch (Exception ex)
+            {
+                ShowToast("拖入图片失败: " + ex.Message);
+            }
+        }
+    }
+
     private void ExportViewportPng_Click(object sender, RoutedEventArgs e)
     {
         ClosePopovers();
@@ -1502,6 +1578,17 @@ public partial class MainWindow : Window
         {
             ClosePopovers();
             SettingsModal.Open(_settings, _ciBridge.Latest);
+        }
+        else if (e.Key == Key.S && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+            SaveOhibDocument(forceSaveAs: shift);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.O && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            OpenOhibDialog();
+            e.Handled = true;
         }
         else if (e.Key == Key.Z && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {

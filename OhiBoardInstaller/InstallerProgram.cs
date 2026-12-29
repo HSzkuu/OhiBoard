@@ -17,7 +17,7 @@ namespace OhiBoardInstaller
     internal static class Program
     {
         public const string AppName = "OhiBoard";
-        public const string AppVersion = "1.5.0";
+        public const string AppVersion = "1.6.0";
         public const string ServiceName = "CustomOneKeyStart";
         public const string UninstallRegPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OhiBoard";
 
@@ -75,8 +75,11 @@ namespace OhiBoardInstaller
                     try { Directory.Delete(startMenuDir, true); } catch { }
                 }
 
-                // Remove Uninstall registry entry
+                // Remove Uninstall registry entry & .ohib file association
                 try { Registry.LocalMachine.DeleteSubKeyTree(UninstallRegPath, false); } catch { }
+                try { Registry.LocalMachine.DeleteSubKeyTree(@"SOFTWARE\Classes\.ohib", false); } catch { }
+                try { Registry.LocalMachine.DeleteSubKeyTree(@"SOFTWARE\Classes\OhiBoard.Document", false); } catch { }
+                try { SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
 
                 // Schedule cleanup of installDir after Uninstall.exe exits
                 string cmd = string.Format("/c ping 127.0.0.1 -n 2 >nul & rmdir /s /q \"{0}\"", installDir);
@@ -95,6 +98,9 @@ namespace OhiBoardInstaller
                 MessageBox.Show("卸载过程中出现错误：" + ex.Message, "卸载错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
+
+        [DllImport("shell32.dll")]
+        public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 
         public static void KillProcessByName(string name)
         {
@@ -553,6 +559,29 @@ namespace OhiBoardInstaller
                     key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
                 }
             }
+
+            // Register native .ohib board file association so double-clicking opens directly in OhiBoard!
+            try
+            {
+                using (RegistryKey extKey = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Classes\.ohib"))
+                {
+                    if (extKey != null) extKey.SetValue("", "OhiBoard.Document");
+                }
+                using (RegistryKey progKey = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Classes\OhiBoard.Document"))
+                {
+                    if (progKey != null) progKey.SetValue("", "OhiBoard 板书工程文件");
+                }
+                using (RegistryKey iconKey = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Classes\OhiBoard.Document\DefaultIcon"))
+                {
+                    if (iconKey != null) iconKey.SetValue("", "\"" + mainExe + "\",0");
+                }
+                using (RegistryKey cmdKey = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Classes\OhiBoard.Document\shell\open\command"))
+                {
+                    if (cmdKey != null) cmdKey.SetValue("", "\"" + mainExe + "\" \"%1\"");
+                }
+                Program.SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero);
+            }
+            catch { }
 
             // Create Shortcuts
             UpdateProgress(88, "正在创建快捷方式...");

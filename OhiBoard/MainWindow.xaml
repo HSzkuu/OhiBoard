@@ -8,6 +8,8 @@
         WindowState="Maximized"
         ResizeMode="NoResize"
         Background="#1B4332"
+        AllowDrop="True"
+        Drop="Window_Drop"
         KeyDown="Window_KeyDown"
         StateChanged="Window_StateChanged"
         Closing="Window_Closing">
@@ -294,6 +296,21 @@
                         </Button>
                     </UniformGrid>
 
+                    <!-- Native .ohib Document Strip (Save / Open lossless multi-page board file) -->
+                    <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="8,6" Margin="2,0,2,6">
+                        <Grid>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ctrl:LucideIcon Kind="Save" Width="13" Height="13" Foreground="#2563EB" Margin="0,0,5,0"/>
+                                <TextBlock Text="板书文件 (.ohib)" Foreground="#1E293B" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button Content="打开" Style="{StaticResource PillButtonStyle}" Background="White" Height="24" Padding="8,1" FontSize="10.5" Margin="2,0" Click="OpenOhib_Click"/>
+                                <Button Content="保存" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold" Height="24" Padding="8,1" FontSize="10.5" Margin="2,0" Click="SaveOhib_Click"/>
+                                <Button Content="另存为" Style="{StaticResource PillButtonStyle}" Background="White" Height="24" Padding="8,1" FontSize="10.5" Margin="2,0,0,0" Click="SaveAsOhib_Click"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
                     <!-- Clean Export Strip -->
                     <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="8,6" Margin="2,0,2,8">
                         <Grid>
@@ -415,32 +432,44 @@
             </StackPanel>
         </Border>
 
-        <!-- Right-Edge Symmetric Swipe Zone -->
-        <Grid x:Name="RightEdgeZone"
-              HorizontalAlignment="Right"
-              VerticalAlignment="Stretch"
-              Width="22"
-              Background="#01000000"
-              MouseDown="RightEdge_MouseDown"
-              MouseMove="RightEdge_MouseMove"
-              MouseUp="RightEdge_MouseUp"
-              TouchDown="RightEdge_TouchDown"
-              TouchMove="RightEdge_TouchMove"
-              TouchUp="RightEdge_TouchUp">
-            <Border x:Name="RightEdgeHandle"
-                    Width="14"
-                    Height="64"
-                    HorizontalAlignment="Right"
-                    VerticalAlignment="Center"
-                    CornerRadius="8,0,0,8"
-                    Background="#D8FFFFFF"
-                    BorderBrush="#240F172A"
-                    BorderThickness="1,1,0,1"
-                    Cursor="Hand"
-                    ToolTip="向左滑动或点击：切换展台 / 白板">
-                <ctrl:LucideIcon x:Name="RightEdgeArrow" Kind="ChevronLeft" Width="10" Height="10" Foreground="#475569"/>
-            </Border>
-        </Grid>
+        <!-- Right-Edge Tactile Switch Button (Click/Tap ONLY — swipe does NOT trigger!) -->
+        <Button x:Name="RightEdgeSwitchBtn"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Center"
+                Width="26"
+                Height="76"
+                Padding="0"
+                Background="#E8FFFFFF"
+                BorderBrush="#2C0F172A"
+                BorderThickness="1.2,1.2,0,1.2"
+                Cursor="Hand"
+                ToolTip="点击切换展台 / 白板（仅按钮点击响应，不误触滑动）"
+                Click="RightEdgeSwitch_Click">
+            <Button.Template>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bd"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="12,0,0,12">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#FFFFFFFF"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#FFEBF3FF"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Button.Template>
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                <ctrl:LucideIcon x:Name="RightEdgeArrow" Kind="Camera" Width="13" Height="13" Foreground="#334155"/>
+                <TextBlock x:Name="RightEdgeText" Text="展&#x0a;台" FontSize="9.5" FontWeight="SemiBold" Foreground="#475569"
+                           LineHeight="11" TextAlignment="Center" Margin="0,4,0,0"/>
+            </StackPanel>
+        </Button>
 
         <!-- Bottom-Edge Symmetric Swipe Zone -->
         <Grid x:Name="BottomEdgeZone"
