@@ -121,7 +121,9 @@ public partial class BenchmarkOverlay : UserControl
         TxtGpuScore.Text = $"{rec.GpuRenderScore} 分";
         BarGpu.Value = Math.Min(1000, rec.GpuRenderScore);
         string tierTag = rec.GpuRenderTier >= 2 ? "硬件加速" : (rec.GpuRenderTier == 1 ? "部分加速" : "软件渲染");
-        TxtGpuDetail.Text = $"{tierTag} · {rec.GpuCompositingFps:0} FPS ({rec.GpuFrameMs:0.0} ms)";
+        TxtGpuDetail.Text = rec.GpuD2D500StrokeMs > 0
+            ? $"GPU 500笔 {rec.GpuD2D500StrokeMs:0.0} ms · {rec.GpuCompositingFps:0} FPS"
+            : $"{tierTag} · {rec.GpuCompositingFps:0} FPS ({rec.GpuFrameMs:0.0} ms)";
 
         TxtVideoScore.Text = $"{rec.VideoPipelineScore} 分";
         BarVideo.Value = Math.Min(1000, rec.VideoPipelineScore);

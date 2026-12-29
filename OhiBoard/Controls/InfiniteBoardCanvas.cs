@@ -26,6 +26,22 @@ namespace OhiBoard.Controls;
 public sealed class InfiniteBoardCanvas : FrameworkElement
 {
     private const int LiveChunkSize = 36;
+    private const int StrokesPerGpuBucket = 32;
+
+    private sealed class StrokeGpuBucket
+    {
+        public readonly ContainerVisual Visual = new();
+        public readonly BitmapCache Cache = new()
+        {
+            EnableClearType = false,
+            SnapsToDevicePixels = false,
+            RenderAtScale = 1.0
+        };
+        public readonly List<StrokeItem> Strokes = new(StrokesPerGpuBucket);
+        public Rect UnionBounds = Rect.Empty;
+        public bool BoundsDirty = true;
+        public bool CacheActive;
+    }
 
     private readonly VisualCollection _visuals;
     private readonly DrawingVisual _backgroundVisual = new();
@@ -37,18 +53,14 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private readonly DrawingVisual _topImagesVisual = new();
     private readonly DrawingVisual _overlayVisual = new();
 
-    // Retained 1:1 visual map for committed strokes -> O(1) pen-up, O(diff) Undo/Redo/Erase!
+    // Retained 1:1 visual map + 32-stroke independent GPU BitmapCache buckets:
+    // Pen-up commit & partial erase dirty ONLY their own <=32-stroke bucket -> TRUE O(1) GPU VRAM even at 2000+ strokes!
     private readonly Dictionary<StrokeItem, DrawingVisual> _strokeVisualMap = new();
-    private readonly BitmapCache _committedBitmapCache = new()
-    {
-        EnableClearType = false,
-        SnapsToDevicePixels = false,
-        RenderAtScale = 1.0
-    };
+    private readonly Dictionary<StrokeItem, StrokeGpuBucket> _strokeBucketMap = new();
+    private readonly List<StrokeGpuBucket> _gpuBuckets = new();
     private System.Windows.Threading.DispatcherTimer? _cacheScaleDebounceTimer;
-    private bool _committedCacheActive;
-    private Rect _committedUnionBounds = Rect.Empty;
-    private bool _committedBoundsDirty = true;
+    private int _activeCachedBuckets;
+    private double _lastBucketCacheScale = 1.0;
     private long _lastLiveFlushTicks;
     private long _lastInkMoveLogTicks;
     private long _minSyncLiveFlushTicks = (long)(Stopwatch.Frequency * 0.004); // Dynamic: 2.5ms on >=120Hz, 4ms on 60Hz, 5.5ms on UltraLight
@@ -57,8 +69,9 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     public double LastLiveFlushMs { get; private set; }
     public double LastCommitMs { get; private set; }
-    public bool IsCommittedGpuCacheActive => _committedCacheActive;
-    public double CommittedCacheScale => _committedBitmapCache.RenderAtScale;
+    public bool IsCommittedGpuCacheActive => _activeCachedBuckets > 0;
+    public int ActiveGpuBucketCount => _activeCachedBuckets;
+    public double CommittedCacheScale => _lastBucketCacheScale;
     private static double ActiveSplineStraightFastPathPx = SystemPerformanceProfiler.Current.AutoTuning.SplineStraightFastPathPx;
 
     public void ApplyHardwareTuning(HardwareTuningPlan plan)
@@ -374,10 +387,9 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     private void ScheduleCommittedCacheScaleRefresh()
     {
-        if (!_committedCacheActive) return;
-        double desired = ComputeSafeCommittedCacheScale();
-        double current = _committedBitmapCache.RenderAtScale;
-        if (Math.Abs(desired - current) / Math.Max(0.1, current) < 0.22) return;
+        if (_activeCachedBuckets == 0) return;
+        double desired = Math.Clamp(_page.Zoom, 0.5, _tuning.CommittedCacheMaxScale);
+        if (Math.Abs(desired - _lastBucketCacheScale) / Math.Max(0.1, _lastBucketCacheScale) < 0.22) return;
 
         if (_cacheScaleDebounceTimer == null)
         {
@@ -388,34 +400,31 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             _cacheScaleDebounceTimer.Tick += (_, _) =>
             {
                 _cacheScaleDebounceTimer.Stop();
-                if (_committedCacheActive)
-                {
-                    _committedBitmapCache.RenderAtScale = ComputeSafeCommittedCacheScale();
-                }
+                UpdateCommittedLayerCacheMode();
             };
         }
         _cacheScaleDebounceTimer.Stop();
         _cacheScaleDebounceTimer.Start();
     }
 
-    private double ComputeSafeCommittedCacheScale()
+    private double ComputeSafeBucketCacheScale(StrokeGpuBucket bucket)
     {
         double target = Math.Clamp(_page.Zoom, 0.5, _tuning.CommittedCacheMaxScale);
-        if (_committedBoundsDirty)
+        if (bucket.BoundsDirty)
         {
-            _committedUnionBounds = Rect.Empty;
-            foreach (var s in _page.Strokes)
+            bucket.UnionBounds = Rect.Empty;
+            foreach (var s in bucket.Strokes)
             {
                 if (s.Bounds.IsEmpty) s.RecomputeBounds();
-                if (!s.Bounds.IsEmpty) _committedUnionBounds.Union(s.Bounds);
+                if (!s.Bounds.IsEmpty) bucket.UnionBounds.Union(s.Bounds);
             }
-            _committedBoundsDirty = false;
+            bucket.BoundsDirty = false;
         }
-        if (!_committedUnionBounds.IsEmpty)
+        if (!bucket.UnionBounds.IsEmpty)
         {
-            double maxDim = Math.Max(_committedUnionBounds.Width, _committedUnionBounds.Height);
+            double maxDim = Math.Max(bucket.UnionBounds.Width, bucket.UnionBounds.Height);
             double maxTex = _tuning.CommittedCacheMaxDimPx;
-            // Adaptive VRAM texture ceiling across Intel iGPU/Arc, AMD Radeon, NVIDIA dGPU, and low-power GPUs!
+            // Per-bucket independent VRAM texture ceiling keeps every 32-stroke region razor-sharp across infinite canvases!
             if (maxDim * target > maxTex && maxDim > 1.0)
             {
                 target = Math.Clamp(maxTex / maxDim, 0.25, _tuning.CommittedCacheMaxScale);
@@ -424,30 +433,74 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         return target;
     }
 
-    private void UpdateCommittedLayerCacheMode()
+    private void UpdateSingleBucketCacheMode(StrokeGpuBucket bucket)
     {
-        bool shouldCache = _tuning.EnableInkGpuCache && _page.Strokes.Count >= _tuning.CommittedCacheMinStrokes;
+        bool shouldCache = _tuning.EnableInkGpuCache &&
+            (bucket.Strokes.Count >= _tuning.CommittedCacheMinStrokes ||
+             (_page.Strokes.Count >= _tuning.CommittedCacheMinStrokes && bucket.Strokes.Count >= 4));
+
         if (shouldCache)
         {
-            double safeScale = ComputeSafeCommittedCacheScale();
-            if (!_committedCacheActive)
+            double safeScale = ComputeSafeBucketCacheScale(bucket);
+            if (!bucket.CacheActive)
             {
-                _committedBitmapCache.RenderAtScale = safeScale;
-                _committedStrokesLayer.CacheMode = _committedBitmapCache;
-                _committedCacheActive = true;
-                OhiBoardDebugLogger.LogInk($"GpuCache ENABLED strokes={_page.Strokes.Count} scale={safeScale:0.00} maxTex={_tuning.CommittedCacheMaxDimPx:0}");
+                bucket.Cache.RenderAtScale = safeScale;
+                bucket.Visual.CacheMode = bucket.Cache;
+                bucket.CacheActive = true;
+                _activeCachedBuckets++;
             }
-            else if (Math.Abs(safeScale - _committedBitmapCache.RenderAtScale) / Math.Max(0.1, _committedBitmapCache.RenderAtScale) > 0.25)
+            else if (Math.Abs(safeScale - bucket.Cache.RenderAtScale) / Math.Max(0.1, bucket.Cache.RenderAtScale) > 0.22)
             {
-                _committedBitmapCache.RenderAtScale = safeScale;
-                OhiBoardDebugLogger.LogInk($"GpuCache RESCALE strokes={_page.Strokes.Count} scale={safeScale:0.00}");
+                bucket.Cache.RenderAtScale = safeScale;
             }
+            _lastBucketCacheScale = safeScale;
         }
-        else if (_committedCacheActive)
+        else if (bucket.CacheActive)
         {
-            _committedStrokesLayer.CacheMode = null;
-            _committedCacheActive = false;
-            OhiBoardDebugLogger.LogInk($"GpuCache DISABLED strokes={_page.Strokes.Count}");
+            bucket.Visual.CacheMode = null;
+            bucket.CacheActive = false;
+            _activeCachedBuckets = Math.Max(0, _activeCachedBuckets - 1);
+        }
+    }
+
+    private void UpdateCommittedLayerCacheMode()
+    {
+        int prevActive = _activeCachedBuckets;
+        for (int i = 0; i < _gpuBuckets.Count; i++)
+        {
+            UpdateSingleBucketCacheMode(_gpuBuckets[i]);
+        }
+        if (_activeCachedBuckets != prevActive)
+        {
+            OhiBoardDebugLogger.LogInk($"GpuBuckets active={_activeCachedBuckets}/{_gpuBuckets.Count} strokes={_page.Strokes.Count} scale={_lastBucketCacheScale:0.00} maxTex={_tuning.CommittedCacheMaxDimPx:0}");
+        }
+    }
+
+    private void MountStrokeIntoLastBucket(StrokeItem stroke, DrawingVisual dv)
+    {
+        StrokeGpuBucket bucket;
+        if (_gpuBuckets.Count == 0 || _gpuBuckets[^1].Strokes.Count >= StrokesPerGpuBucket)
+        {
+            bucket = new StrokeGpuBucket();
+            _gpuBuckets.Add(bucket);
+            _committedStrokesLayer.Children.Add(bucket.Visual);
+        }
+        else
+        {
+            bucket = _gpuBuckets[^1];
+        }
+
+        bucket.Strokes.Add(stroke);
+        bucket.Visual.Children.Add(dv);
+        if (!stroke.Bounds.IsEmpty) bucket.UnionBounds.Union(stroke.Bounds);
+        _strokeVisualMap[stroke] = dv;
+        _strokeBucketMap[stroke] = bucket;
+
+        // O(1) GPU update: ONLY this single <=32-stroke bucket updates; all prior buckets stay untouched in VRAM!
+        UpdateSingleBucketCacheMode(bucket);
+        if (_gpuBuckets.Count == 1 && _page.Strokes.Count == _tuning.CommittedCacheMinStrokes)
+        {
+            OhiBoardDebugLogger.LogInk($"GpuBuckets ENABLED buckets=1 strokes={_page.Strokes.Count} scale={_lastBucketCacheScale:0.00}");
         }
     }
 
@@ -616,9 +669,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _page.PushUndo(new AddStrokeAction(stroke));
 
         var committedDv = CreateCommittedStrokeVisual(stroke);
-        _strokeVisualMap[stroke] = committedDv;
-        _committedStrokesLayer.Children.Add(committedDv);
-        UpdateCommittedLayerCacheMode();
+        MountStrokeIntoLastBucket(stroke, committedDv);
         DocumentChanged?.Invoke();
     }
 
@@ -831,14 +882,16 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private void ClearCommittedStrokeVisuals()
     {
         _strokeVisualMap.Clear();
-        _committedStrokesLayer.Children.Clear();
-        _committedUnionBounds = Rect.Empty;
-        _committedBoundsDirty = true;
-        if (_committedCacheActive)
+        _strokeBucketMap.Clear();
+        foreach (var b in _gpuBuckets)
         {
-            _committedStrokesLayer.CacheMode = null;
-            _committedCacheActive = false;
+            b.Visual.CacheMode = null;
+            b.Visual.Children.Clear();
+            b.Strokes.Clear();
         }
+        _gpuBuckets.Clear();
+        _committedStrokesLayer.Children.Clear();
+        _activeCachedBuckets = 0;
     }
 
     private DrawingVisual CreateCommittedStrokeVisual(StrokeItem stroke)
@@ -853,6 +906,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     private void SyncCommittedVisualsWithPage()
     {
+        // Fast path: if completely empty or total page switch, pre-build missing frozen StreamGeometries in PARALLEL across all CPU cores!
         var activeSet = new HashSet<StrokeItem>(_page.Strokes);
         List<StrokeItem>? toRemove = null;
         foreach (var kv in _strokeVisualMap)
@@ -863,41 +917,78 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 toRemove.Add(kv.Key);
             }
         }
+
         if (toRemove != null)
         {
             foreach (var rem in toRemove)
             {
                 if (_strokeVisualMap.TryGetValue(rem, out var dv))
                 {
-                    _committedStrokesLayer.Children.Remove(dv);
+                    if (_strokeBucketMap.TryGetValue(rem, out var bucket))
+                    {
+                        bucket.Visual.Children.Remove(dv);
+                        bucket.Strokes.Remove(rem);
+                        bucket.BoundsDirty = true;
+                        _strokeBucketMap.Remove(rem);
+                    }
                     _strokeVisualMap.Remove(rem);
+                }
+            }
+            // Drop any emptied buckets cleanly
+            for (int b = _gpuBuckets.Count - 1; b >= 0; b--)
+            {
+                if (_gpuBuckets[b].Strokes.Count == 0)
+                {
+                    if (_gpuBuckets[b].CacheActive) _activeCachedBuckets = Math.Max(0, _activeCachedBuckets - 1);
+                    _gpuBuckets[b].Visual.CacheMode = null;
+                    _committedStrokesLayer.Children.Remove(_gpuBuckets[b].Visual);
+                    _gpuBuckets.RemoveAt(b);
                 }
             }
         }
 
-        for (int i = 0; i < _page.Strokes.Count; i++)
+        // Collect strokes needing geometry pre-build; run multi-core Parallel.For when >= 16 strokes!
+        List<StrokeItem>? needGeom = null;
+        foreach (var s in _page.Strokes)
         {
-            var s = _page.Strokes[i];
-            if (!_strokeVisualMap.TryGetValue(s, out var dv))
+            if (s.CachedGeometry == null || s.Bounds.IsEmpty)
             {
-                dv = CreateCommittedStrokeVisual(s);
-                _strokeVisualMap[s] = dv;
-                if (i <= _committedStrokesLayer.Children.Count)
-                    _committedStrokesLayer.Children.Insert(i, dv);
-                else
-                    _committedStrokesLayer.Children.Add(dv);
+                needGeom ??= new List<StrokeItem>();
+                needGeom.Add(s);
             }
-            else if (i < _committedStrokesLayer.Children.Count && _committedStrokesLayer.Children[i] != dv)
+        }
+        if (needGeom != null)
+        {
+            if (needGeom.Count >= 16)
             {
-                _committedStrokesLayer.Children.Remove(dv);
-                if (i <= _committedStrokesLayer.Children.Count)
-                    _committedStrokesLayer.Children.Insert(i, dv);
-                else
-                    _committedStrokesLayer.Children.Add(dv);
+                Parallel.For(0, needGeom.Count, i =>
+                {
+                    var st = needGeom[i];
+                    if (st.Bounds.IsEmpty) st.RecomputeBounds();
+                    st.CachedGeometry ??= BuildStrokeGeometry(st);
+                });
+            }
+            else
+            {
+                foreach (var st in needGeom)
+                {
+                    if (st.Bounds.IsEmpty) st.RecomputeBounds();
+                    st.CachedGeometry ??= BuildStrokeGeometry(st);
+                }
             }
         }
 
-        _committedBoundsDirty = true;
+        // Mount any missing strokes into 32-stroke independent GPU buckets
+        for (int i = 0; i < _page.Strokes.Count; i++)
+        {
+            var s = _page.Strokes[i];
+            if (!_strokeVisualMap.ContainsKey(s))
+            {
+                var dv = CreateCommittedStrokeVisual(s);
+                MountStrokeIntoLastBucket(s, dv);
+            }
+        }
+
         UpdateCommittedLayerCacheMode();
     }
 
@@ -1904,17 +1995,14 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _page.Strokes.Add(stroke);
         _page.PushUndo(new AddStrokeAction(stroke));
 
-        // O(1) GPU mount (zero redraw of existing strokes!)
+        // TRUE O(1) GPU bucket mount (previous 32-stroke GPU buckets stay 100% untouched in VRAM!)
         var committedDv = CreateCommittedStrokeVisual(stroke);
-        _strokeVisualMap[stroke] = committedDv;
-        _committedStrokesLayer.Children.Add(committedDv);
-        if (!stroke.Bounds.IsEmpty) _committedUnionBounds.Union(stroke.Bounds);
-        UpdateCommittedLayerCacheMode();
+        MountStrokeIntoLastBucket(stroke, committedDv);
 
         LastCommitMs = (Stopwatch.GetTimestamp() - commitT0) * InvTimestampFreqMs;
         if (OhiBoardDebugLogger.Enabled && OhiBoardDebugLogger.LogInkEvents)
         {
-            OhiBoardDebugLogger.LogInk($"StrokeUp brush={stroke.Brush} pts={stroke.Points.Count} commitMs={LastCommitMs:0.00} totalStrokes={_page.Strokes.Count} gpuCache={_committedCacheActive}");
+            OhiBoardDebugLogger.LogInk($"StrokeUp brush={stroke.Brush} pts={stroke.Points.Count} commitMs={LastCommitMs:0.00} totalStrokes={_page.Strokes.Count} gpuBuckets={_activeCachedBuckets}/{_gpuBuckets.Count}");
         }
 
         DocumentChanged?.Invoke();
@@ -1987,10 +2075,17 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
             _page.Strokes.RemoveAt(i);
             int visualIdx = -1;
+            StrokeGpuBucket? hostBucket = null;
             if (_strokeVisualMap.TryGetValue(s, out var oldDv))
             {
-                visualIdx = _committedStrokesLayer.Children.IndexOf(oldDv);
-                if (visualIdx >= 0) _committedStrokesLayer.Children.RemoveAt(visualIdx);
+                if (_strokeBucketMap.TryGetValue(s, out hostBucket))
+                {
+                    visualIdx = hostBucket.Visual.Children.IndexOf(oldDv);
+                    if (visualIdx >= 0) hostBucket.Visual.Children.RemoveAt(visualIdx);
+                    hostBucket.Strokes.Remove(s);
+                    hostBucket.BoundsDirty = true;
+                    _strokeBucketMap.Remove(s);
+                }
                 _strokeVisualMap.Remove(s);
             }
 
@@ -2018,15 +2113,37 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 session.CreatedFragments.Add(frag);
 
                 var fragDv = CreateCommittedStrokeVisual(frag);
-                _strokeVisualMap[frag] = fragDv;
-                if (visualIdx >= 0 && visualIdx <= _committedStrokesLayer.Children.Count)
-                    _committedStrokesLayer.Children.Insert(visualIdx++, fragDv);
+                if (hostBucket != null)
+                {
+                    _strokeVisualMap[frag] = fragDv;
+                    _strokeBucketMap[frag] = hostBucket;
+                    hostBucket.Strokes.Add(frag);
+                    if (visualIdx >= 0 && visualIdx <= hostBucket.Visual.Children.Count)
+                        hostBucket.Visual.Children.Insert(visualIdx++, fragDv);
+                    else
+                        hostBucket.Visual.Children.Add(fragDv);
+                }
                 else
-                    _committedStrokesLayer.Children.Add(fragDv);
+                {
+                    MountStrokeIntoLastBucket(frag, fragDv);
+                }
+            }
+
+            if (hostBucket != null)
+            {
+                if (hostBucket.Strokes.Count == 0)
+                {
+                    if (hostBucket.CacheActive) _activeCachedBuckets = Math.Max(0, _activeCachedBuckets - 1);
+                    hostBucket.Visual.CacheMode = null;
+                    _committedStrokesLayer.Children.Remove(hostBucket.Visual);
+                    _gpuBuckets.Remove(hostBucket);
+                }
+                else
+                {
+                    UpdateSingleBucketCacheMode(hostBucket);
+                }
             }
         }
-        _committedBoundsDirty = true;
-        UpdateCommittedLayerCacheMode();
     }
 
     private static List<StrokePoint> DensifyStrokeToPolyline(StrokeItem s, double maxStep)

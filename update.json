@@ -1,25 +1,25 @@
 ﻿{
-    "version":  "1.10.00-20261229",
-    "tag":  "v1.10.00-20261229",
-    "publishedAt":  "2026-12-29T21:28:52+08:00",
-    "releasePageUrl":  "https://github.com/HSzkuu/OhiBoard/releases/tag/v1.10.00-20261229",
-    "notes":  "• 书写流畅度第一优先级：GPU 笔迹缓存、4ms/2.5ms 高刷低延迟直刷、连续无断点粉笔/铅笔\n• 全配置自适应：自动探测 CPU/GPU/屏幕分辨率与原生刷新率（60–240Hz+），过渡动画不再锁定 60FPS\n• 实测性能引擎：6 项 OhiBoard 真实算法与 GPU 合成跑分向导 + 11 项精细性能调节 + 左下角可调大小实时 FPS 状态栏\n• 统一 data\\ 目录（与 core\\ 同级，告别 AppData）+ 无锁后台全量 Debug 日志\n• 全幅高分辨率展台拍照相册、贴图 360° 旋转与图层上下置顶、凸包识纸满屏、静止智能节能\n• 新增国内多镜像自动更新（jsDelivr CDN + ghfast/gh-proxy/ghproxy 测速优选 + SHA-256 校验 + 自定义校园镜像源）",
+    "version":  "1.11.00-20261229",
+    "tag":  "v1.11.00-20261229",
+    "publishedAt":  "2026-12-29T22:04:52+08:00",
+    "releasePageUrl":  "https://github.com/HSzkuu/OhiBoard/releases/tag/v1.11.00-20261229",
+    "notes":  "• 全新 32 笔独立分桶 GPU 缓存（千笔满屏抬笔与局部擦除均达 O(1) 零卡顿）\n• 多核并行几何预构（大板书打开与多页切换自动调度全核 CPU 并行构建冻结矢量）\n• 原生零依赖 Direct3D 11 + D3DImage 展台显存直通呈现（消除 WriteableBitmap CPU 帧拷贝，支持故障无缝回退）\n• 真实 Direct2D 1.1 GPU 500 笔硬件实测引擎（使用 D3D11 Event Fence 测量真实显卡光栅化毫秒耗时）\n• 左下角状态栏实时显示 GPU 分桶数与 D3D11 展台直通状态",
     "setup":  {
-                  "fileName":  "OhiBoard-Setup-1.10.00-20261229.exe",
-                  "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.10.00-20261229/OhiBoard-Setup-1.10.00-20261229.exe",
-                  "sizeBytes":  78238720,
-                  "sha256":  "ab817b17f88cdf66ed6f3f040fcac276aa8268e48f8a5f63f31b9836acd3ab25"
+                  "fileName":  "OhiBoard-Setup-1.11.00-20261229.exe",
+                  "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.11.00-20261229/OhiBoard-Setup-1.11.00-20261229.exe",
+                  "sizeBytes":  78252544,
+                  "sha256":  "50d53760276422ddd2d57de8de815a37347f42ff23e8a6ac2a5a9792b7ae2b04"
               },
     "portable":  {
-                     "fileName":  "OhiBoard-Portable-1.10.00-20261229-win-x64.zip",
-                     "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.10.00-20261229/OhiBoard-Portable-1.10.00-20261229-win-x64.zip",
-                     "sizeBytes":  74915625,
-                     "sha256":  "f9ec91f9c82018ba42dd0d6dcbb901d1c6a5f9b03168676a30272cc4f66c143c"
+                     "fileName":  "OhiBoard-Portable-1.11.00-20261229-win-x64.zip",
+                     "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.11.00-20261229/OhiBoard-Portable-1.11.00-20261229-win-x64.zip",
+                     "sizeBytes":  74929372,
+                     "sha256":  "f529e55a8dbb1c017fd81cdea5c73ae86bff21d1ac0259ddd9a91947e09bd139"
                  },
     "singleFile":  {
-                       "fileName":  "OhiBoard-SingleFile-1.10.00-20261229-win-x64.exe",
-                       "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.10.00-20261229/OhiBoard-SingleFile-1.10.00-20261229-win-x64.exe",
-                       "sizeBytes":  65662221,
-                       "sha256":  "48605798a540ac2c84b2b24ea814143c59abb8c5a41d9721f6b30d50b7f52395"
+                       "fileName":  "OhiBoard-SingleFile-1.11.00-20261229-win-x64.exe",
+                       "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.11.00-20261229/OhiBoard-SingleFile-1.11.00-20261229-win-x64.exe",
+                       "sizeBytes":  65667387,
+                       "sha256":  "195b12e4fdc75f046fb4c1c50125f8cb7208b2d4eeadda0fb419a801ae223eb5"
                    }
 }

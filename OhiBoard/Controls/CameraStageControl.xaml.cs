@@ -20,6 +20,9 @@ public partial class CameraStageControl : UserControl, IDisposable
     private bool _suppressSelection;
 
     private WriteableBitmap? _writeableBitmap;
+    private D3D11SharedSurface? _d3dSurface;
+    private bool _d3dBridgeDisabled;
+    public bool IsGpuD3DImageActive => !_d3dBridgeDisabled && _d3dSurface != null && _d3dSurface.IsValid;
     // Race-free 3-buffer pool: capture writes _writeBuf -> swaps into _readyBuf -> UI swaps into _displayBuf
     private byte[]? _writeBuf;
     private byte[]? _readyBuf;
@@ -403,6 +406,12 @@ public partial class CameraStageControl : UserControl, IDisposable
     {
         lock (_frameLock)
         {
+            if (_displayBuf != null && _displayW > 0 && _displayH > 0 && _displayStride > 0)
+            {
+                var snap = BitmapSource.Create(_displayW, _displayH, 96, 96, PixelFormats.Bgr32, null, _displayBuf, _displayStride);
+                snap.Freeze();
+                return ApplyCurrentTransformToBitmap(snap);
+            }
             if (_writeableBitmap == null) return null;
             var clone = _writeableBitmap.Clone();
             clone.Freeze();
@@ -1116,28 +1125,66 @@ public partial class CameraStageControl : UserControl, IDisposable
 
         if (_displayBuf == null) return;
 
-        if (_writeableBitmap == null || _writeableBitmap.PixelWidth != w || _writeableBitmap.PixelHeight != h)
+        bool presentedViaD3D11 = false;
+        if (!_d3dBridgeDisabled && NativeGpuContext.Instance.HasD3DImageBridge)
         {
-            _writeableBitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null);
-            VideoImage.Source = _writeableBitmap;
-        }
-
-        _writeableBitmap.Lock();
-        try
-        {
-            unsafe
+            if (_d3dSurface == null || _d3dSurface.Width != w || _d3dSurface.Height != h)
             {
-                fixed (byte* src = _displayBuf)
+                _d3dSurface?.Dispose();
+                _d3dSurface = NativeGpuContext.Instance.CreateSharedSurface(w, h);
+                if (_d3dSurface != null)
                 {
-                    long byteCount = (long)stride * h;
-                    Buffer.MemoryCopy(src, _writeableBitmap.BackBuffer.ToPointer(), byteCount, byteCount);
+                    _d3dSurface.ImageSource.IsFrontBufferAvailableChanged += (_, _) =>
+                    {
+                        if (_d3dSurface != null && _d3dSurface.ImageSource.IsFrontBufferAvailable)
+                            _d3dSurface.BindBackBuffer();
+                    };
+                    VideoImage.Source = _d3dSurface.ImageSource;
+                    OhiBoardDebugLogger.LogCamera($"D3D11ZeroCopyPresenter ACTIVE {w}x{h}");
+                }
+                else
+                {
+                    _d3dBridgeDisabled = true;
                 }
             }
-            _writeableBitmap.AddDirtyRect(new Int32Rect(0, 0, w, h));
+
+            if (_d3dSurface != null)
+            {
+                if (VideoImage.Source != _d3dSurface.ImageSource)
+                    VideoImage.Source = _d3dSurface.ImageSource;
+                presentedViaD3D11 = _d3dSurface.UploadBgraFrameAndPresent(_displayBuf, stride);
+            }
         }
-        finally
+
+        if (!presentedViaD3D11)
         {
-            _writeableBitmap.Unlock();
+            if (_writeableBitmap == null || _writeableBitmap.PixelWidth != w || _writeableBitmap.PixelHeight != h)
+            {
+                _writeableBitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null);
+                VideoImage.Source = _writeableBitmap;
+            }
+            else if (VideoImage.Source != _writeableBitmap)
+            {
+                VideoImage.Source = _writeableBitmap;
+            }
+
+            _writeableBitmap.Lock();
+            try
+            {
+                unsafe
+                {
+                    fixed (byte* src = _displayBuf)
+                    {
+                        long byteCount = (long)stride * h;
+                        Buffer.MemoryCopy(src, _writeableBitmap.BackBuffer.ToPointer(), byteCount, byteCount);
+                    }
+                }
+                _writeableBitmap.AddDirtyRect(new Int32Rect(0, 0, w, h));
+            }
+            finally
+            {
+                _writeableBitmap.Unlock();
+            }
         }
 
         if (StatusOverlay.Visibility == Visibility.Visible)
@@ -2122,5 +2169,7 @@ public partial class CameraStageControl : UserControl, IDisposable
     {
         StopPostFocusWatcher();
         _camera.Dispose();
+        _d3dSurface?.Dispose();
+        _d3dSurface = null;
     }
 }

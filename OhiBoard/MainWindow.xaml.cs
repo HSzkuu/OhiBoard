@@ -1933,14 +1933,16 @@ public partial class MainWindow : Window
             ? $"{_measuredRenderFps:0} FPS/{nativeHz}Hz ({_measuredFrameMs:0.0}ms)"
             : $"-- FPS/{nativeHz}Hz";
         string cacheTag = activeCanvas.IsCommittedGpuCacheActive
-            ? $"GPU缓存 {activeCanvas.CommittedCacheScale:0.0}x"
+            ? $"GPU分桶 {activeCanvas.ActiveGpuBucketCount}×({activeCanvas.CommittedCacheScale:0.0}x)"
             : "直绘";
         string logTag = OhiBoardDebugLogger.Enabled ? " | LOG:ON" : "";
 
         if (_cameraVisible)
         {
             string camState = CameraStage.IsStationaryPowerSaveActive ? "静止节能" : "实时";
-            string hwTag = CameraStage.IsCameraHardwareAccel ? "硬解" : "软解";
+            string hwTag = CameraStage.IsGpuD3DImageActive
+                ? "D3D11直通"
+                : (CameraStage.IsCameraHardwareAccel ? "硬解" : "软解");
             string camPart = CameraStage.CurrentCameraWidth > 0
                 ? $"展台 {CameraStage.CurrentCameraWidth}×{CameraStage.CurrentCameraHeight} {CameraStage.CurrentCameraFps:0.0}fps({hwTag}·{camState})"
                 : "展台等待";
@@ -2678,6 +2680,7 @@ public partial class MainWindow : Window
         OhiBoardDebugLogger.Log("SHUTDOWN", "OhiBoard closing cleanly.");
         ConfigurePerfStatusHud(false);
         OhiBoardDebugLogger.FlushAndStop();
+        NativeGpuContext.Instance.Dispose();
         if (!_silentUpdateLaunched && !string.IsNullOrEmpty(_pendingSilentUpdatePath))
         {
             UpdateService.LaunchSilentUpdateHandoff(_pendingSilentUpdatePath, _pendingSilentUpdateEdition, relaunchAfter: false, out _);

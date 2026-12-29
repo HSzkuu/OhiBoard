@@ -29,7 +29,7 @@ if errorlevel 1 (
 )
 
 set "VER=%~1"
-if "%VER%"=="" set "VER=1.10.00-20261229"
+if "%VER%"=="" set "VER=1.11.00-20261229"
 echo [3/3] Compiling OhiBoard-Setup-%VER%.exe...
 if not exist "output" mkdir "output"
 

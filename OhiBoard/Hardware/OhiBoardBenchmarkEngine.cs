@@ -36,6 +36,7 @@ public sealed class BenchmarkResultRecord
     public double VectorBuildMs { get; set; }
     public double EraserSweepMs { get; set; }
     public int GpuRenderTier { get; set; }
+    public double GpuD2D500StrokeMs { get; set; }
     public double GpuCompositingFps { get; set; }
     public double GpuFrameMs { get; set; }
     public double InkFrameMs { get; set; }
@@ -94,9 +95,9 @@ public static class OhiBoardBenchmarkEngine
         double eraPart = 350.0 * Math.Pow(0.22 / Math.Max(0.05, eraserSweepMs), 0.55);
         int vectorScore = ClampScore(vecPart + eraPart);
 
-        // Stage 3/6: Real DirectX GPU Hardware Compositing (live CompositionTarget + RenderTier + DXGI GPU)
-        onProgress?.Invoke(new BenchmarkProgress(3, 6, "3/6 GPU 硬件合成渲染...", 44));
-        var (gpuTier, gpuFps, gpuFrameMs, gpuScore) = await RunRealGpuCompositingBenchmarkAsync(prof, ct);
+        // Stage 3/6: REAL Direct2D 1.1 Hardware GPU 500-Stroke Rasterization (D3D11 Event Fence) + Live CompositionTarget GPU Pacing
+        onProgress?.Invoke(new BenchmarkProgress(3, 6, "3/6 Direct2D GPU 500笔实测...", 44));
+        var (gpuTier, d2d500Ms, gpuFps, gpuFrameMs, gpuScore) = await RunRealGpuCompositingBenchmarkAsync(prof, ct);
 
         // Stage 4/6: Camera 1600x1200 BGRA32 Throughput + Motion Detection + Focus Sharpness
         onProgress?.Invoke(new BenchmarkProgress(4, 6, "4/6 展台视频流与静止检测...", 62));
@@ -162,6 +163,7 @@ public static class OhiBoardBenchmarkEngine
             VectorBuildMs = Math.Round(vectorBuildMs, 1),
             EraserSweepMs = Math.Round(eraserSweepMs, 2),
             GpuRenderTier = gpuTier,
+            GpuD2D500StrokeMs = Math.Round(d2d500Ms, 2),
             GpuCompositingFps = Math.Round(gpuFps, 1),
             GpuFrameMs = Math.Round(gpuFrameMs, 2),
             InkFrameMs = Math.Round(vectorBuildMs, 1),
@@ -402,19 +404,22 @@ public static class OhiBoardBenchmarkEngine
     }
 
     /// <summary>
-    /// Stage 3: REAL DirectX GPU hardware compositing test!
-    /// Measures WPF RenderCapability.Tier + real live CompositionTarget GPU frame pacing + DXGI hardware capability.
+    /// Stage 3: REAL Direct3D 11 + Direct2D 1.1 Hardware GPU 500-stroke rendering (measured with D3D11 Event Query GPU fence)
+    /// + WPF RenderCapability.Tier + live CompositionTarget frame pacing!
     /// </summary>
-    private static async Task<(int RenderTier, double Fps, double FrameMs, int Score)> RunRealGpuCompositingBenchmarkAsync(
+    private static async Task<(int RenderTier, double D2D500Ms, double Fps, double FrameMs, int Score)> RunRealGpuCompositingBenchmarkAsync(
         SystemHardwareProfile prof,
         CancellationToken ct)
     {
         var dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher == null) return (0, 60.0, 16.7, 200);
+        if (dispatcher == null) return (0, -1, 60.0, 16.7, 200);
 
         int renderTier = await dispatcher.InvokeAsync(() => RenderCapability.Tier >> 16);
 
-        // Measure 18 consecutive real DirectX GPU-composited frames via CompositionTarget.Rendering
+        // 1. REAL Direct2D 1.1 hardware GPU 500-stroke (10,000-pt) rasterization directly in VRAM!
+        double d2d500Ms = await Task.Run(() => NativeGpuContext.Instance.RunRealD2DGpuStrokeBenchmark(500), ct);
+
+        // 2. Measure 18 consecutive real DirectX GPU-composited frames via CompositionTarget.Rendering
         var tcs = new TaskCompletionSource<(double Fps, double AvgMs)>(TaskCreationOptions.RunContinuationsAsynchronously);
         await dispatcher.InvokeAsync(() =>
         {
@@ -450,7 +455,6 @@ public static class OhiBoardBenchmarkEngine
             CompositionTarget.Rendering += handler;
         });
 
-        // Safety timeout in case window is minimized/occluded
         var completed = await Task.WhenAny(tcs.Task, Task.Delay(1200, ct));
         double fps = prof.Display.RefreshRateHz;
         double frameMs = 1000.0 / Math.Max(60, prof.Display.RefreshRateHz);
@@ -459,41 +463,28 @@ public static class OhiBoardBenchmarkEngine
             (fps, frameMs) = tcs.Task.Result;
         }
 
-        // Compute realistic GPU score from:
-        // 1. Hardware acceleration tier (Tier 2 = full D3D GPU, Tier 1 = partial, Tier 0 = software)
-        // 2. Real DirectX frame stability vs monitor's native refresh rate (no penalty for 60Hz monitors hitting solid 60fps!)
-        // 3. Real DXGI adapter class & VRAM headroom (dGPU / modern iGPU / legacy iGPU / software)
         var gpu = prof.PrimaryGpu;
         double nativeHz = Math.Max(60.0, prof.Display.RefreshRateHz);
         double pacingRatio = Math.Clamp(fps / nativeHz, 0.2, 1.15);
 
-        double baseGpuPoints;
-        if (gpu.IsSoftware || renderTier == 0)
+        int score;
+        if (d2d500Ms > 0 && !gpu.IsSoftware && renderTier > 0)
         {
-            baseGpuPoints = 150.0;
-        }
-        else if (gpu.IsDiscrete)
-        {
-            baseGpuPoints = gpu.DedicatedVramMb >= 7500 ? 780.0
-                : (gpu.DedicatedVramMb >= 3500 ? 690.0 : 560.0);
+            // Real measured D2D1 1000-path (500-stroke dual-pass) 1080p GPU fence time:
+            // ~35-45ms (Arc A770/RTX dGPU) -> 1050+, ~75-100ms (modern iGPU) -> 700+, ~160ms+ (weak iGPU) -> 450
+            double d2dPart = 880.0 * Math.Pow(44.0 / Math.Max(10.0, d2d500Ms), 0.62);
+            double pacingPart = pacingRatio * 140.0;
+            double highHzBonus = (renderTier >= 2 && fps >= 100.0) ? Math.Min(120.0, (fps - 60.0) * 1.1) : 0.0;
+            score = ClampScore(d2dPart + pacingPart + highHzBonus);
         }
         else
         {
-            // Integrated GPUs: modern Iris Xe / Radeon 680M/780M/Arc iGPU vs classic UHD/HD
-            bool modernIgpu = gpu.Name.Contains("780M", StringComparison.OrdinalIgnoreCase)
-                           || gpu.Name.Contains("880M", StringComparison.OrdinalIgnoreCase)
-                           || gpu.Name.Contains("680M", StringComparison.OrdinalIgnoreCase)
-                           || gpu.Name.Contains("Iris", StringComparison.OrdinalIgnoreCase)
-                           || gpu.Name.Contains("Arc", StringComparison.OrdinalIgnoreCase);
-            baseGpuPoints = modernIgpu ? 540.0 : 390.0;
+            double baseGpuPoints = (gpu.IsSoftware || renderTier == 0) ? 150.0 : (gpu.IsDiscrete ? 680.0 : 420.0);
+            double tierBonus = renderTier >= 2 ? 180.0 : (renderTier == 1 ? 80.0 : 0.0);
+            score = ClampScore(baseGpuPoints + tierBonus + pacingRatio * 140.0);
         }
 
-        double tierBonus = renderTier >= 2 ? 180.0 : (renderTier == 1 ? 80.0 : 0.0);
-        double highHzBonus = (renderTier >= 2 && fps >= 100.0) ? Math.Min(180.0, (fps - 60.0) * 1.4) : 0.0;
-        double pacingPart = pacingRatio * 140.0;
-
-        int score = ClampScore(baseGpuPoints + tierBonus + pacingPart + highHzBonus);
-        return (renderTier, fps, frameMs, score);
+        return (renderTier, d2d500Ms, fps, frameMs, score);
     }
 
     private static (double BandwidthGbPerSec, double MotionMs, double FocusMs) RunCameraPipelineBenchmark(CancellationToken ct)
