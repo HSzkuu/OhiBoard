@@ -50,6 +50,7 @@ public partial class CameraStageControl : UserControl, IDisposable
     private double _pinchInitAngleDeg;
     private bool _pinchRotateUnlocked;
     private bool _suppressAngleSlider;
+    private bool _suppressInkSync;
 
     // Camera annotation mode & quick pen colors
     private bool _isAnnotating = false;
@@ -84,19 +85,23 @@ public partial class CameraStageControl : UserControl, IDisposable
     public event Action? OpenCompareRequested;
     public event Action<string>? ToastMessage;
     public event Action<bool, bool>? StreamingStateChanged; // (isStreaming, isTransitioning)
+    public event Action? InkPreferencesChanged;
 
     public CameraStageControl()
     {
+        _suppressInkSync = true;
         InitializeComponent();
+        _suppressInkSync = false;
 
         // Configure transparent whiteboard-grade ink canvas locked to CameraTransformLayer
         CamInkCanvas.Page.BackgroundColor = Colors.Transparent;
         CamInkCanvas.EnableTwoFingerPanZoom = false; // CameraTransformLayer handles unified 2-finger pan/zoom/rotate so ink always stays locked to video!
         CamInkCanvas.ClipToBounds = false;
-        CamInkCanvas.PenColor = Color.FromRgb(239, 68, 68); // Red marking pen default for white paper
-        CamInkCanvas.PenThickness = 4.5;
+        CamInkCanvas.PenBrush = BrushStyle.Monoline;
+        CamInkCanvas.PenColor = Colors.White;
+        CamInkCanvas.PenThickness = 6.0;
         CamInkCanvas.HighlighterThickness = 24.0;
-        CamInkCanvas.EraserRadius = 30.0;
+        CamInkCanvas.EraserRadius = 28.0;
         CamInkCanvas.PalmEraserThresholdPx = 32.0;
         CamInkCanvas.RedrawAll();
 
@@ -116,14 +121,16 @@ public partial class CameraStageControl : UserControl, IDisposable
         CamBrushPicker.BrushSelected += style =>
         {
             CamInkCanvas.PenBrush = style;
-            Settings.CameraBrushStyle = style;
+            Settings.DefaultBrushStyle = style;
             Settings.SaveDebounced();
+            InkPreferencesChanged?.Invoke();
         };
         CamEraserPopover.RadiusChanged += r =>
         {
             CamInkCanvas.EraserRadius = r;
-            Settings.CameraEraserRadius = r;
+            Settings.DefaultEraserRadius = r;
             Settings.SaveDebounced();
+            InkPreferencesChanged?.Invoke();
         };
         CamEraserPopover.SlideClearConfirmed += () =>
         {
@@ -143,30 +150,60 @@ public partial class CameraStageControl : UserControl, IDisposable
     public void ApplySettings(AppSettings settings)
     {
         Settings = settings ?? new AppSettings();
-
-        CamInkCanvas.PenBrush = Settings.CameraBrushStyle;
-        CamInkCanvas.PenColor = ParseCamColor(Settings.CameraPenColor, Color.FromRgb(239, 68, 68));
-        CamInkCanvas.PenThickness = Math.Clamp(Settings.CameraPenThickness, 1.0, 28.0);
-        CamInkCanvas.HighlighterThickness = Math.Clamp(Settings.CameraHighlighterThickness, 10.0, 50.0);
-        CamInkCanvas.EraserRadius = Math.Clamp(Settings.CameraEraserRadius, 12.0, 90.0);
-        CamInkCanvas.PalmEraserThresholdPx = Settings.PalmEraserThresholdPx;
-
-        if (Settings.RecentCameraColors is { Count: > 0 })
-        {
-            _recentCamColors.Clear();
-            foreach (string hex in Settings.RecentCameraColors.Take(3))
-            {
-                _recentCamColors.Add(ParseCamColor(hex, Colors.White));
-            }
-            while (_recentCamColors.Count < 3) _recentCamColors.Add(Colors.White);
-        }
+        SyncInkFromSettings();
 
         _rotation = NormalizeAngle(Settings.DefaultCameraRotation);
         _mirrorH = Settings.CameraMirrorH;
         ApplyTransform();
+    }
 
-        CamPenColorDot.Fill = new SolidColorBrush(CamInkCanvas.PenColor);
-        RebuildCamQuickColors();
+    /// <summary>
+    /// Pulls shared ink settings (color, brush, thickness, highlighter, eraser, recent 3 colors)
+    /// from AppSettings so Camera and Whiteboard always stay 100% in sync!
+    /// </summary>
+    public void SyncInkFromSettings()
+    {
+        if (Settings == null || CamInkCanvas == null) return;
+        _suppressInkSync = true;
+        try
+        {
+            CamInkCanvas.PenBrush = Settings.DefaultBrushStyle;
+            CamInkCanvas.PenColor = ParseCamColor(Settings.DefaultPenColor, Colors.White);
+            CamInkCanvas.PenThickness = Math.Clamp(Settings.DefaultPenThickness, 1.0, 28.0);
+            CamInkCanvas.HighlighterThickness = Math.Clamp(Settings.DefaultHighlighterThickness, 10.0, 50.0);
+            CamInkCanvas.EraserRadius = Math.Clamp(Settings.DefaultEraserRadius, 12.0, 90.0);
+            CamInkCanvas.PalmEraserThresholdPx = Settings.PalmEraserThresholdPx;
+
+            if (Settings.RecentPenColors is { Count: > 0 })
+            {
+                _recentCamColors.Clear();
+                foreach (string hex in Settings.RecentPenColors.Take(3))
+                {
+                    _recentCamColors.Add(ParseCamColor(hex, Colors.White));
+                }
+                while (_recentCamColors.Count < 3) _recentCamColors.Add(Colors.White);
+            }
+
+            CamPenColorDot.Fill = new SolidColorBrush(CamInkCanvas.PenColor);
+            if (CamThicknessSlider != null && CamThicknessLabel != null)
+            {
+                if (CamInkCanvas.CurrentTool == BoardTool.Highlighter)
+                {
+                    CamThicknessSlider.Value = CamInkCanvas.HighlighterThickness;
+                    CamThicknessLabel.Text = $"荧光笔宽度: {CamInkCanvas.HighlighterThickness:0}";
+                }
+                else
+                {
+                    CamThicknessSlider.Value = CamInkCanvas.PenThickness;
+                    CamThicknessLabel.Text = $"画笔粗细: {CamInkCanvas.PenThickness:0}";
+                }
+            }
+            RebuildCamQuickColors();
+        }
+        finally
+        {
+            _suppressInkSync = false;
+        }
     }
 
     private static Color ParseCamColor(string hex, Color fallback)
@@ -256,7 +293,7 @@ public partial class CameraStageControl : UserControl, IDisposable
     {
         CamInkCanvas.PenColor = c;
         CamPenColorDot.Fill = new SolidColorBrush(c);
-        Settings.CameraPenColor = $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+        Settings.DefaultPenColor = $"#{c.R:X2}{c.G:X2}{c.B:X2}";
         if (recordRecent)
         {
             bool exists = _recentCamColors.Any(x => x.R == c.R && x.G == c.G && x.B == c.B);
@@ -265,10 +302,11 @@ public partial class CameraStageControl : UserControl, IDisposable
                 _recentCamColors.Insert(0, c);
                 while (_recentCamColors.Count > 3) _recentCamColors.RemoveAt(_recentCamColors.Count - 1);
             }
-            Settings.RecentCameraColors = _recentCamColors.Select(x => $"#{x.R:X2}{x.G:X2}{x.B:X2}").ToList();
+            Settings.RecentPenColors = _recentCamColors.Select(x => $"#{x.R:X2}{x.G:X2}{x.B:X2}").ToList();
         }
         Settings.SaveDebounced();
         RebuildCamQuickColors();
+        InkPreferencesChanged?.Invoke();
     }
 
     private void RebuildCamQuickColors()
@@ -384,20 +422,21 @@ public partial class CameraStageControl : UserControl, IDisposable
 
     private void CamThicknessSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (CamInkCanvas == null || CamThicknessLabel == null) return;
+        if (_suppressInkSync || !IsInitialized || CamInkCanvas == null || CamThicknessLabel == null) return;
         if (CamInkCanvas.CurrentTool == BoardTool.Highlighter)
         {
             CamInkCanvas.HighlighterThickness = e.NewValue;
-            Settings.CameraHighlighterThickness = e.NewValue;
+            Settings.DefaultHighlighterThickness = e.NewValue;
             CamThicknessLabel.Text = $"荧光笔宽度: {e.NewValue:0}";
         }
         else
         {
             CamInkCanvas.PenThickness = e.NewValue;
-            Settings.CameraPenThickness = e.NewValue;
+            Settings.DefaultPenThickness = e.NewValue;
             CamThicknessLabel.Text = $"画笔粗细: {e.NewValue:0}";
         }
         Settings.SaveDebounced();
+        InkPreferencesChanged?.Invoke();
     }
 
     private void OpenCamPopover(FrameworkElement target, FrameworkElement anchor)

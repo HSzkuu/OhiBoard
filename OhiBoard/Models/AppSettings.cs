@@ -9,20 +9,12 @@ public sealed class AppSettings
     public BackgroundPattern DefaultPattern { get; set; } = BackgroundPattern.None;
     public string DefaultPenColor { get; set; } = "#FFFFFF";
     public BrushStyle DefaultBrushStyle { get; set; } = BrushStyle.Monoline;
-    public double DefaultPenThickness { get; set; } = 4.5;
+    public double DefaultPenThickness { get; set; } = 6.0;
     public double DefaultHighlighterThickness { get; set; } = 24.0;
     public double DefaultEraserRadius { get; set; } = 28.0;
     public List<string> RecentPenColors { get; set; } = ["#FFFFFF", "#EF4444", "#2563EB"];
     public double PalmEraserThresholdPx { get; set; } = 32.0;
     public bool EnableTwoFingerPanZoom { get; set; } = true;
-
-    // Camera Annotation Preferences (persisted independently from whiteboard!)
-    public string CameraPenColor { get; set; } = "#EF4444";
-    public BrushStyle CameraBrushStyle { get; set; } = BrushStyle.Monoline;
-    public double CameraPenThickness { get; set; } = 4.5;
-    public double CameraHighlighterThickness { get; set; } = 24.0;
-    public double CameraEraserRadius { get; set; } = 30.0;
-    public List<string> RecentCameraColors { get; set; } = ["#FFFFFF", "#EF4444", "#2563EB"];
 
     // Camera & Hardware
     public string PreferredCameraName { get; set; } = "";

@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     private bool _cameraDocked = false;
     private bool _lastCameraFromRight = true;
     private bool _isFullscreen = true;
+    private bool _suppressInkSync;
     private string? _currentDocumentPath;
 
     // Bottom edge-swipe gesture tracking (right edge is now a click-only button!)
@@ -59,7 +60,9 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         _settings = AppSettings.Load();
+        _suppressInkSync = true;
         InitializeComponent();
+        _suppressInkSync = false;
 
         _cameraDocked = _settings.CameraDockedMode;
         CameraStage.ApplySettings(_settings);
@@ -120,6 +123,7 @@ public partial class MainWindow : Window
             BoardCanvas.PenBrush = style;
             _settings.DefaultBrushStyle = style;
             _settings.SaveDebounced();
+            CameraStage.SyncInkFromSettings();
         };
         BgColorPicker.ColorSelected += c =>
         {
@@ -138,6 +142,7 @@ public partial class MainWindow : Window
             BoardCanvas.EraserRadius = r;
             _settings.DefaultEraserRadius = r;
             _settings.SaveDebounced();
+            CameraStage.SyncInkFromSettings();
         };
         BoardEraserPopover.SlideClearConfirmed += () =>
         {
@@ -160,6 +165,7 @@ public partial class MainWindow : Window
         CameraStage.ToggleDockModeRequested += ToggleCameraDockMode;
         CameraStage.OpenCompareRequested += () => OpenCompareView();
         CameraStage.ToastMessage += ShowToast;
+        CameraStage.InkPreferencesChanged += SyncInkFromSettings;
         ClassroomWidgets.ToastMessage += ShowToast;
         SettingsModal.ToastMessage += ShowToast;
         SettingsModal.SettingsApplied += ApplyAllSettingsLive;
@@ -755,6 +761,51 @@ public partial class MainWindow : Window
         }
         _settings.SaveDebounced();
         RebuildQuickColorBar();
+        CameraStage.SyncInkFromSettings();
+    }
+
+    private void SyncInkFromSettings()
+    {
+        if (BoardCanvas == null || _settings == null) return;
+        _suppressInkSync = true;
+        try
+        {
+            BoardCanvas.PenBrush = _settings.DefaultBrushStyle;
+            BoardCanvas.PenColor = ParseColor(_settings.DefaultPenColor, Colors.White);
+            BoardCanvas.PenThickness = Math.Clamp(_settings.DefaultPenThickness, 1.0, 28.0);
+            BoardCanvas.HighlighterThickness = Math.Clamp(_settings.DefaultHighlighterThickness, 10.0, 50.0);
+            BoardCanvas.EraserRadius = Math.Clamp(_settings.DefaultEraserRadius, 12.0, 90.0);
+
+            if (_settings.RecentPenColors is { Count: > 0 })
+            {
+                _recentPenColors.Clear();
+                foreach (string hex in _settings.RecentPenColors.Take(3))
+                {
+                    _recentPenColors.Add(ParseColor(hex, Colors.White));
+                }
+                while (_recentPenColors.Count < 3) _recentPenColors.Add(Colors.White);
+            }
+
+            PenColorDot.Fill = new SolidColorBrush(BoardCanvas.PenColor);
+            if (ThicknessSlider != null && ThicknessLabel != null)
+            {
+                if (BoardCanvas.CurrentTool == BoardTool.Highlighter)
+                {
+                    ThicknessSlider.Value = BoardCanvas.HighlighterThickness;
+                    ThicknessLabel.Text = $"荧光笔宽度: {BoardCanvas.HighlighterThickness:0}";
+                }
+                else
+                {
+                    ThicknessSlider.Value = BoardCanvas.PenThickness;
+                    ThicknessLabel.Text = $"画笔粗细: {BoardCanvas.PenThickness:0}";
+                }
+            }
+            RebuildQuickColorBar();
+        }
+        finally
+        {
+            _suppressInkSync = false;
+        }
     }
 
     private void RebuildQuickColorBar()
@@ -896,7 +947,7 @@ public partial class MainWindow : Window
 
     private void ThicknessSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (BoardCanvas == null || _settings == null) return;
+        if (_suppressInkSync || !IsInitialized || BoardCanvas == null || _settings == null) return;
         if (BoardCanvas.CurrentTool == BoardTool.Highlighter)
         {
             BoardCanvas.HighlighterThickness = e.NewValue;
@@ -910,6 +961,7 @@ public partial class MainWindow : Window
             if (ThicknessLabel != null) ThicknessLabel.Text = $"画笔粗细: {e.NewValue:0}";
         }
         _settings.SaveDebounced();
+        CameraStage?.SyncInkFromSettings();
     }
 
     private void Undo_Click(object sender, RoutedEventArgs e) => BoardCanvas.Undo();
@@ -1194,6 +1246,8 @@ public partial class MainWindow : Window
     {
         BoardCanvas.PalmEraserThresholdPx = _settings.PalmEraserThresholdPx;
         BoardCanvas.EnableTwoFingerPanZoom = _settings.EnableTwoFingerPanZoom;
+        SyncInkFromSettings();
+        CameraStage.SyncInkFromSettings();
         _uvcMonitor.Enabled = _settings.EnableHardwareArmLift;
         _ciBridge.Enabled = _settings.EnableClassIslandSync;
         _cameraDocked = _settings.CameraDockedMode;

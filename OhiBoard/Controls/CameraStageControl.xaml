@@ -95,8 +95,8 @@
                 <local:BrushPickerStrip x:Name="CamBrushPicker" Margin="0,6,0,0"/>
                 <Border Background="#FCFFFFFF" BorderBrush="#2E0F172A" BorderThickness="1.2" CornerRadius="12" Padding="11,8" Margin="0,6,0,0">
                     <DockPanel>
-                        <TextBlock x:Name="CamThicknessLabel" Text="画笔粗细: 5" Foreground="#334155" FontSize="11" FontWeight="SemiBold" Width="76" VerticalAlignment="Center"/>
-                        <Slider x:Name="CamThicknessSlider" Minimum="1" Maximum="36" Value="4.5" ValueChanged="CamThicknessSlider_ValueChanged" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="CamThicknessLabel" Text="画笔粗细: 6" Foreground="#334155" FontSize="11" FontWeight="SemiBold" Width="76" VerticalAlignment="Center"/>
+                        <Slider x:Name="CamThicknessSlider" Minimum="1" Maximum="36" Value="6" ValueChanged="CamThicknessSlider_ValueChanged" VerticalAlignment="Center"/>
                     </DockPanel>
                 </Border>
             </StackPanel>
@@ -216,7 +216,7 @@
                     <StackPanel HorizontalAlignment="Center">
                         <Grid HorizontalAlignment="Center" Width="18" Height="16">
                             <local:LucideIcon Kind="Pencil"/>
-                            <Ellipse x:Name="CamPenColorDot" Width="6" Height="6" Fill="#EF4444" Stroke="#660F172A" StrokeThickness="1"
+                            <Ellipse x:Name="CamPenColorDot" Width="6" Height="6" Fill="White" Stroke="#660F172A" StrokeThickness="1"
                                      HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
                         </Grid>
                         <TextBlock Text="画笔" Margin="0,2,0,0" HorizontalAlignment="Center"/>

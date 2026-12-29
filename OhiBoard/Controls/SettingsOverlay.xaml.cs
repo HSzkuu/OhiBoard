@@ -194,11 +194,18 @@ public partial class SettingsOverlay : UserControl
     {
         if (_settings == null) return;
         var def = new AppSettings();
+        _settings.DefaultPenColor = def.DefaultPenColor;
+        _settings.DefaultBrushStyle = def.DefaultBrushStyle;
+        _settings.DefaultPenThickness = def.DefaultPenThickness;
+        _settings.DefaultHighlighterThickness = def.DefaultHighlighterThickness;
+        _settings.DefaultEraserRadius = def.DefaultEraserRadius;
+        _settings.RecentPenColors = new List<string>(def.RecentPenColors);
         _settings.EnableClassIslandSync = def.EnableClassIslandSync;
         _settings.ShowTopClock = def.ShowTopClock;
         _settings.ShowClockSeconds = def.ShowClockSeconds;
         _settings.ShowClockDate = def.ShowClockDate;
         _settings.ShowTopCourse = def.ShowTopCourse;
+        _settings.ShowCourseCountdown = def.ShowCourseCountdown;
         _settings.ShowNextCourse = def.ShowNextCourse;
         _settings.ShowCourseTeacher = def.ShowCourseTeacher;
         _settings.TopHudOpacity = def.TopHudOpacity;
