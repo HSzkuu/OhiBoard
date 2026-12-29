@@ -298,11 +298,16 @@ namespace OhiBoardInstaller
             };
             Controls.Add(dirLbl);
 
+            string existingDir = GetExistingInstallLocation();
+            string defaultDir = !string.IsNullOrEmpty(existingDir) && Directory.Exists(existingDir)
+                ? existingDir
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "OhiBoard");
+
             int browseW = S(88);
             int rowH = S(32);
             _dirBox = new TextBox
             {
-                Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "OhiBoard"),
+                Text = defaultDir,
                 Location = new Point(padX, S(162)),
                 Width = contentW - browseW - S(10),
                 Height = rowH,
@@ -376,9 +381,12 @@ namespace OhiBoardInstaller
             Controls.Add(_chkLaunch);
 
             // Progress & status
+            string readyMsg = !string.IsNullOrEmpty(existingDir) && Directory.Exists(existingDir)
+                ? "检测到已安装版本，修改目录后安装将自动迁移并清理旧目录。"
+                : "准备就绪，点击“立即安装”开始。";
             _statusLabel = new Label
             {
-                Text = "准备就绪，点击“立即安装”开始。",
+                Text = readyMsg,
                 ForeColor = Color.FromArgb(100, 116, 139),
                 AutoSize = false,
                 Location = new Point(padX, S(362)),
@@ -508,6 +516,9 @@ namespace OhiBoardInstaller
 
         private void PerformInstall(string targetDir, bool makeDesktop, bool makeStartMenu, bool installOhiDesktop, bool installSvc, bool launchAfter)
         {
+            string previousDir = GetExistingInstallLocation();
+            string migratedFrom = null;
+
             UpdateProgress(5, "正在停止旧进程与服务...");
             Program.KillProcessByName("OhiBoard");
             Program.KillProcessByName("OhiDesktop");
@@ -571,6 +582,15 @@ namespace OhiBoardInstaller
             string mainExe = Path.Combine(targetDir, "OhiBoard.exe");
             string uninstallExe = Path.Combine(targetDir, "Uninstall.exe");
 
+            // If installing to a DIFFERENT directory than an existing installation,
+            // migrate user data (portable config\ & plugins\) and cleanly delete old installation files!
+            if (IsSafeMigrationSource(previousDir, targetDir))
+            {
+                UpdateProgress(80, "正在迁移旧目录配置与插件，并清理原安装文件...");
+                MigrateAndRemoveOldInstall(previousDir, targetDir, installOhiDesktop);
+                migratedFrom = previousDir;
+            }
+
             // Copy self as Uninstall.exe
             UpdateProgress(82, "正在生成卸载程序与注册系统信息...");
             string selfExe = Assembly.GetExecutingAssembly().Location;
@@ -627,7 +647,9 @@ namespace OhiBoardInstaller
                     Path.Combine(targetDir, "core", "OhiDesktop.dll"),
                     Path.Combine(targetDir, "core", "OhiDesktop.deps.json"),
                     Path.Combine(targetDir, "core", "OhiDesktop.runtimeconfig.json"),
-                    Path.Combine(targetDir, "runtime", "OhiDesktop.exe")
+                    Path.Combine(targetDir, "runtime", "OhiDesktop.exe"),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "OhiDesktop.lnk"),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu), "Programs", Program.AppName, "OhiDesktop.lnk")
                 };
                 foreach (string f in odFiles)
                 {
@@ -683,7 +705,10 @@ namespace OhiBoardInstaller
             Invoke(new Action(delegate()
             {
                 _closeBtn.Text = "完成";
-                MessageBox.Show("OhiBoard 已成功安装到：\n" + targetDir, "安装完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                string doneMsg = migratedFrom != null
+                    ? "OhiBoard 已成功迁移并安装到：\n" + targetDir + "\n\n已自动迁移原有配置/插件并删除旧目录文件：\n" + migratedFrom
+                    : "OhiBoard 已成功安装到：\n" + targetDir;
+                MessageBox.Show(doneMsg, "安装完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 if (launchAfter && File.Exists(mainExe))
                 {
                     try
@@ -701,6 +726,170 @@ namespace OhiBoardInstaller
                 }
                 Close();
             }));
+        }
+
+        private static string GetExistingInstallLocation()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(Program.UninstallRegPath))
+                {
+                    if (key != null)
+                    {
+                        string loc = key.GetValue("InstallLocation") as string;
+                        if (!string.IsNullOrWhiteSpace(loc)) return loc.Trim();
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static bool IsSafeMigrationSource(string oldDir, string newDir)
+        {
+            if (string.IsNullOrWhiteSpace(oldDir) || !Directory.Exists(oldDir)) return false;
+            try
+            {
+                string oldNorm = Path.GetFullPath(oldDir).TrimEnd('\\', '/');
+                string newNorm = Path.GetFullPath(newDir).TrimEnd('\\', '/');
+                if (string.Equals(oldNorm, newNorm, StringComparison.OrdinalIgnoreCase)) return false;
+
+                // Never migrate/delete drive roots, system dirs, or an ancestor of targetDir
+                string root = Path.GetPathRoot(oldNorm);
+                if (string.Equals(oldNorm, (root ?? "").TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) return false;
+                if (newNorm.StartsWith(oldNorm + "\\", StringComparison.OrdinalIgnoreCase)) return false;
+
+                string[] protectedDirs =
+                {
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                    Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+                };
+                foreach (string p in protectedDirs)
+                {
+                    if (!string.IsNullOrEmpty(p) &&
+                        string.Equals(oldNorm, Path.GetFullPath(p).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+
+                // Require at least one OhiBoard installation marker before cleaning oldDir
+                return File.Exists(Path.Combine(oldNorm, "OhiBoard.exe"))
+                    || File.Exists(Path.Combine(oldNorm, "Uninstall.exe"))
+                    || File.Exists(Path.Combine(oldNorm, "core", "OhiBoard.dll"));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void MigrateAndRemoveOldInstall(string oldDir, string newDir, bool installOhiDesktop)
+        {
+            try
+            {
+                // 1. Migrate portable config\ folder if present
+                string oldCfg = Path.Combine(oldDir, "config");
+                if (Directory.Exists(oldCfg))
+                {
+                    CopyDirectoryRecursive(oldCfg, Path.Combine(newDir, "config"), overwrite: true);
+                }
+
+                // 2. Migrate user-added third-party plugins\ (skip generated README.txt)
+                string oldPlg = Path.Combine(oldDir, "plugins");
+                if (Directory.Exists(oldPlg))
+                {
+                    string newPlg = Path.Combine(newDir, "plugins");
+                    Directory.CreateDirectory(newPlg);
+                    foreach (string sub in Directory.GetDirectories(oldPlg))
+                    {
+                        CopyDirectoryRecursive(sub, Path.Combine(newPlg, Path.GetFileName(sub)), overwrite: true);
+                    }
+                    foreach (string f in Directory.GetFiles(oldPlg))
+                    {
+                        string fn = Path.GetFileName(f);
+                        if (string.Equals(fn, "README.txt", StringComparison.OrdinalIgnoreCase)) continue;
+                        try { File.Copy(f, Path.Combine(newPlg, fn), true); } catch { }
+                    }
+                }
+
+                // 3. Migrate legacy root settings.json / roster.txt if any
+                foreach (string legacyFile in new[] { "settings.json", "roster.txt" })
+                {
+                    string src = Path.Combine(oldDir, legacyFile);
+                    if (File.Exists(src))
+                    {
+                        string dstCfg = Path.Combine(newDir, "config");
+                        Directory.CreateDirectory(dstCfg);
+                        try { File.Copy(src, Path.Combine(dstCfg, legacyFile), true); } catch { }
+                    }
+                }
+
+                // 4. Update OhiDesktop HKCU Run autostart registry entry if it pointed to oldDir
+                try
+                {
+                    using (RegistryKey runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                    {
+                        if (runKey != null)
+                        {
+                            string curVal = runKey.GetValue("OhiDesktop") as string;
+                            if (!string.IsNullOrEmpty(curVal) && curVal.IndexOf(oldDir, StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                string newOdExe = Path.Combine(newDir, "OhiDesktop.exe");
+                                if (installOhiDesktop && File.Exists(newOdExe))
+                                    runKey.SetValue("OhiDesktop", "\"" + newOdExe + "\"");
+                                else
+                                    runKey.DeleteValue("OhiDesktop", false);
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                // 5. Remove all OhiBoard installation subfolders & program files from oldDir
+                string[] knownDirs = { "core", "libs", "runtime", "service", "docs", "plugins", "app", "config", "cs", "de", "es", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "tr", "zh-Hans", "zh-Hant" };
+                foreach (string d in knownDirs)
+                {
+                    string full = Path.Combine(oldDir, d);
+                    if (Directory.Exists(full))
+                    {
+                        try { Directory.Delete(full, true); } catch { }
+                    }
+                }
+
+                string[] knownRootFiles = { "OhiBoard.exe", "OhiDesktop.exe", "Uninstall.exe", "settings.json", "roster.txt" };
+                foreach (string f in knownRootFiles)
+                {
+                    string full = Path.Combine(oldDir, f);
+                    if (File.Exists(full))
+                    {
+                        try { File.Delete(full); } catch { }
+                    }
+                }
+                CleanupLegacyLooseFiles(oldDir);
+
+                // 6. Delete oldDir itself if now completely empty (never deletes unrelated user files!)
+                if (Directory.Exists(oldDir) &&
+                    Directory.GetFiles(oldDir).Length == 0 &&
+                    Directory.GetDirectories(oldDir).Length == 0)
+                {
+                    try { Directory.Delete(oldDir, false); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static void CopyDirectoryRecursive(string srcDir, string dstDir, bool overwrite)
+        {
+            Directory.CreateDirectory(dstDir);
+            foreach (string f in Directory.GetFiles(srcDir))
+            {
+                try { File.Copy(f, Path.Combine(dstDir, Path.GetFileName(f)), overwrite); } catch { }
+            }
+            foreach (string sub in Directory.GetDirectories(srcDir))
+            {
+                CopyDirectoryRecursive(sub, Path.Combine(dstDir, Path.GetFileName(sub)), overwrite);
+            }
         }
 
         private static void CleanupLegacyLooseFiles(string targetDir)
