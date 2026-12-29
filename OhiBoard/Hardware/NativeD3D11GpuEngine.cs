@@ -55,8 +55,8 @@ public sealed unsafe class NativeGpuContext : IDisposable
             return;
         }
 
-        // 1. Create Hardware Direct3D 11 Device with BGRA support (required for Direct2D 1.1 & D3D9Ex shared surfaces)
-        uint[] featureLevels = [0xB100, 0xB000, 0xA100, 0xA000]; // 11.1, 11.0, 10.1, 10.0
+        // 1. Create Hardware Direct3D 11 Device with BGRA support (Win7/Win10 1809/1903+/Win11 compatible!)
+        uint[] featureLevels = [0xB100, 0xB000, 0xA100, 0xA000, 0x9300]; // 11.1, 11.0, 10.1, 10.0, 9.3
         uint flags = 0x20; // D3D11_CREATE_DEVICE_BGRA_SUPPORT
         int hr;
         fixed (uint* pLevels = featureLevels)

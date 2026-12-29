@@ -34,7 +34,7 @@
 
 | 依赖 | 最低要求 | 说明 |
 | :--- | :--- | :--- |
-| **操作系统** | Windows 10 21H2+ / Windows 11 (x64) | 需 WPF Desktop & Media Foundation 支持 |
+| **操作系统** | Windows 10 1809 (LTSC 2019) / 1903 / 1909+ / Windows 11 (x64) | 兼容老旧教室 Win10 机与 Win11，全部原生 API 均不依赖 Win11 特性 |
 | **.NET SDK** | **.NET 10.0 SDK** (`net10.0-windows`) | 编译主程序、OhiDesktop、示例插件与 ReadyToRun 发布 |
 | **.NET Framework 4.x** | 系统自带 `csc.exe` (`.NET 4.0.30319`) | 编译轻量根目录启动器 `OhiBoardLauncher.exe` 与安装包向导 |
 | **IDE（可选）** | Visual Studio 2022+ / JetBrains Rider / VS Code | 推荐搭配 C# Dev Kit |
