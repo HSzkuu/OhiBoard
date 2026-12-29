@@ -1,0 +1,674 @@
+using System.Diagnostics;
+using System.IO;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using OhiBoard.Models;
+
+namespace OhiBoard.Services;
+
+public enum OhiBoardEdition
+{
+    Installed = 0,
+    Portable = 1,
+    SingleFile = 2
+}
+
+public sealed record UpdateMirrorPreset(string Id, string DisplayName, string PrefixUrl, bool IsChinaMirror);
+
+public sealed record MirrorProbeResult(
+    string Id,
+    string DisplayName,
+    string PrefixUrl,
+    bool Reachable,
+    int LatencyMs,
+    string StatusText);
+
+public sealed class UpdateAssetInfo
+{
+    [JsonPropertyName("fileName")] public string FileName { get; set; } = "";
+    [JsonPropertyName("url")] public string Url { get; set; } = "";
+    [JsonPropertyName("sizeBytes")] public long SizeBytes { get; set; }
+    [JsonPropertyName("sha256")] public string Sha256 { get; set; } = "";
+}
+
+public sealed class UpdateManifest
+{
+    [JsonPropertyName("version")] public string Version { get; set; } = "";
+    [JsonPropertyName("tag")] public string Tag { get; set; } = "";
+    [JsonPropertyName("publishedAt")] public string PublishedAt { get; set; } = "";
+    [JsonPropertyName("releasePageUrl")] public string ReleasePageUrl { get; set; } = "";
+    [JsonPropertyName("notes")] public string Notes { get; set; } = "";
+    [JsonPropertyName("setup")] public UpdateAssetInfo? Setup { get; set; }
+    [JsonPropertyName("portable")] public UpdateAssetInfo? Portable { get; set; }
+    [JsonPropertyName("singleFile")] public UpdateAssetInfo? SingleFile { get; set; }
+}
+
+public sealed record UpdateCheckResult(
+    bool Success,
+    bool HasUpdate,
+    string CurrentVersion,
+    string LatestVersion,
+    string SourceMirrorName,
+    UpdateManifest? Manifest,
+    UpdateAssetInfo? TargetAsset,
+    string? ErrorMessage);
+
+public sealed record UpdateDownloadProgress(
+    long BytesReceived,
+    long TotalBytes,
+    double BytesPerSecond,
+    string ActiveMirrorName,
+    string StageText);
+
+/// <summary>
+/// China-network-optimized auto-updater for OhiBoard:
+/// - Races / fails over across fast domestic CDN &amp; GitHub proxy mirrors for both manifest (update.json) &amp; binary download
+/// - Supports automatic mirror speed probing, custom campus/private mirror URLs, SHA-256 verification, and HTML error page rejection
+/// - Seamlessly updates Installed (Setup), Portable (ZIP preserving data\ &amp; plugins\), and SingleFile (.exe) editions!
+/// </summary>
+public static class UpdateService
+{
+    public const string RepoOwner = "HSzkuu";
+    public const string RepoName = "OhiBoard";
+    public const string RepoReleasesUrl = $"https://github.com/{RepoOwner}/{RepoName}/releases";
+
+    public static readonly IReadOnlyList<UpdateMirrorPreset> BuiltinMirrors =
+    [
+        new("ghfast", "ghfast.top（国内加速 · 推荐）", "https://ghfast.top/", true),
+        new("ghproxy_com", "gh-proxy.com（国内加速）", "https://gh-proxy.com/", true),
+        new("ghproxy_net", "ghproxy.net（国内加速）", "https://ghproxy.net/", true),
+        new("mirror_ghproxy", "mirror.ghproxy.com（国内加速）", "https://mirror.ghproxy.com/", true),
+        new("gh_llkk", "gh.llkk.cc（国内加速）", "https://gh.llkk.cc/", true),
+        new("direct", "GitHub 官方直连", "", false)
+    ];
+
+    private static readonly (string Name, string Url)[] ManifestSources =
+    [
+        ("jsDelivr Fastly CDN", $"https://fastly.jsdelivr.net/gh/{RepoOwner}/{RepoName}@main/update.json"),
+        ("jsDelivr Gcore CDN", $"https://gcore.jsdelivr.net/gh/{RepoOwner}/{RepoName}@main/update.json"),
+        ("jsDelivr Cloudflare CDN", $"https://testingcf.jsdelivr.net/gh/{RepoOwner}/{RepoName}@main/update.json"),
+        ("ghfast.top 镜像", $"https://ghfast.top/https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json"),
+        ("gh-proxy.com 镜像", $"https://gh-proxy.com/https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json"),
+        ("ghproxy.net 镜像", $"https://ghproxy.net/https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json"),
+        ("GitHub Raw 直连", $"https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json")
+    ];
+
+    private static readonly HttpClient SharedHttp = CreateHttpClient();
+
+    private static HttpClient CreateHttpClient()
+    {
+        var handler = new HttpClientHandler
+        {
+            AllowAutoRedirect = true,
+            AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate
+        };
+        var client = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromMinutes(15)
+        };
+        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("OhiBoard", CurrentVersionString));
+        client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("*/*"));
+        return client;
+    }
+
+    public static string CurrentVersionString
+    {
+        get
+        {
+            var v = Assembly.GetExecutingAssembly().GetName().Version;
+            if (v == null) return "1.9.0";
+            return $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
+        }
+    }
+
+    public static OhiBoardEdition DetectCurrentEdition()
+    {
+        string root = AppSettings.InstallRootDir;
+        if (File.Exists(Path.Combine(root, "Uninstall.exe")))
+            return OhiBoardEdition.Installed;
+        if (File.Exists(Path.Combine(root, "core", "OhiBoard.dll")))
+            return OhiBoardEdition.Portable;
+        return OhiBoardEdition.SingleFile;
+    }
+
+    public static string GetEditionDisplayName(OhiBoardEdition edition) => edition switch
+    {
+        OhiBoardEdition.Installed => "标准安装版",
+        OhiBoardEdition.Portable => "绿色便携版",
+        _ => "单文件独立版"
+    };
+
+    public static string UpdatesCacheDir
+    {
+        get
+        {
+            string dir = Path.Combine(AppSettings.UserDataRoot, "updates");
+            try { Directory.CreateDirectory(dir); } catch { }
+            return dir;
+        }
+    }
+
+    public static bool IsNewerVersion(string latest, string current)
+    {
+        if (!TryParseSemVer(latest, out var lv) || !TryParseSemVer(current, out var cv))
+            return false;
+        return lv > cv;
+    }
+
+    private static bool TryParseSemVer(string? raw, out Version ver)
+    {
+        ver = new Version(0, 0, 0);
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string clean = raw.Trim().TrimStart('v', 'V');
+        int dash = clean.IndexOf('-');
+        if (dash > 0) clean = clean[..dash];
+        return Version.TryParse(clean, out ver!);
+    }
+
+    /// <summary>
+    /// Checks for updates using China CDN mirrors + proxy fallbacks + GitHub Releases API fallback.
+    /// Completely asynchronous and off-UI-thread (zero impact on writing smoothness).
+    /// </summary>
+    public static async Task<UpdateCheckResult> CheckForUpdatesAsync(AppSettings settings, CancellationToken ct = default)
+    {
+        string curVer = CurrentVersionString;
+        var edition = DetectCurrentEdition();
+        OhiBoardDebugLogger.Log("UPDATE", $"CheckForUpdates start current=v{curVer} edition={edition} mirror={settings.UpdateMirrorId}");
+
+        var candidates = new List<(string Name, string Url)>();
+
+        // 1. If user configured a custom mirror or custom manifest JSON URL, try it first
+        string custom = (settings.CustomUpdateMirrorUrl ?? "").Trim();
+        if (!string.IsNullOrEmpty(custom))
+        {
+            if (custom.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            {
+                candidates.Add(("自定义更新源", custom));
+            }
+            else
+            {
+                string prefix = NormalizeMirrorPrefix(custom);
+                candidates.Add(("自定义镜像站", $"{prefix}https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json"));
+            }
+        }
+
+        // 2. If user pinned a specific mirror, prioritize its raw manifest URL first
+        var pinned = BuiltinMirrors.FirstOrDefault(m => string.Equals(m.Id, settings.UpdateMirrorId, StringComparison.OrdinalIgnoreCase));
+        if (pinned != null && !string.IsNullOrEmpty(pinned.PrefixUrl))
+        {
+            candidates.Add((pinned.DisplayName, $"{pinned.PrefixUrl}https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json"));
+        }
+
+        // 3. Built-in China CDN & GitHub proxy manifest sources
+        candidates.AddRange(ManifestSources);
+
+        // Try each manifest endpoint with short 4.5s timeout so blocked sources skip cleanly!
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, url) in candidates)
+        {
+            if (!seen.Add(url)) continue;
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromSeconds(4.5));
+                using var resp = await SharedHttp.GetAsync(url, HttpCompletionOption.ResponseContentRead, cts.Token);
+                if (!resp.IsSuccessStatusCode) continue;
+
+                string body = await resp.Content.ReadAsStringAsync(cts.Token);
+                if (string.IsNullOrWhiteSpace(body) || !body.TrimStart().StartsWith('{')) continue;
+
+                var manifest = JsonSerializer.Deserialize<UpdateManifest>(body, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                if (manifest != null && !string.IsNullOrWhiteSpace(manifest.Version))
+                {
+                    var asset = SelectAssetForEdition(manifest, edition);
+                    bool hasUpdate = IsNewerVersion(manifest.Version, curVer);
+                    OhiBoardDebugLogger.Log("UPDATE", $"Manifest OK via {name}: latest=v{manifest.Version} hasUpdate={hasUpdate}");
+                    return new UpdateCheckResult(true, hasUpdate, curVer, manifest.Version.TrimStart('v', 'V'), name, manifest, asset, null);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+            }
+        }
+
+        // 4. Final fallback: GitHub Releases API (direct)
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(6.0));
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest");
+            req.Headers.Accept.Clear();
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+
+            using var resp = await SharedHttp.SendAsync(req, cts.Token);
+            if (resp.IsSuccessStatusCode)
+            {
+                string json = await resp.Content.ReadAsStringAsync(cts.Token);
+                var manifest = ParseGitHubReleaseApi(json);
+                if (manifest != null && !string.IsNullOrWhiteSpace(manifest.Version))
+                {
+                    var asset = SelectAssetForEdition(manifest, edition);
+                    bool hasUpdate = IsNewerVersion(manifest.Version, curVer);
+                    OhiBoardDebugLogger.Log("UPDATE", $"GitHub API fallback OK: latest=v{manifest.Version} hasUpdate={hasUpdate}");
+                    return new UpdateCheckResult(true, hasUpdate, curVer, manifest.Version.TrimStart('v', 'V'), "GitHub API 直连", manifest, asset, null);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+        }
+
+        OhiBoardDebugLogger.Log("UPDATE", "CheckForUpdates failed across all mirrors.");
+        return new UpdateCheckResult(
+            false, false, curVer, curVer, "", null, null,
+            "无法连接所有国内镜像站与 GitHub 更新源。请检查网络连接，或在下方填入可用的自定义镜像站地址。");
+    }
+
+    /// <summary>
+    /// Concurrently measures latency of all built-in China mirrors (+ custom mirror if configured).
+    /// </summary>
+    public static async Task<List<MirrorProbeResult>> ProbeMirrorsAsync(AppSettings settings, CancellationToken ct = default)
+    {
+        var list = new List<UpdateMirrorPreset>();
+        string custom = (settings.CustomUpdateMirrorUrl ?? "").Trim();
+        if (!string.IsNullOrEmpty(custom) && !custom.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            list.Add(new UpdateMirrorPreset("custom", "自定义镜像站", NormalizeMirrorPrefix(custom), true));
+        }
+        list.AddRange(BuiltinMirrors);
+
+        // Probe tiny raw README/update.json through each mirror to test real proxy forwarding speed
+        const string probeTarget = $"https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/README.md";
+
+        var tasks = list.Select(async mirror =>
+        {
+            string url = BuildDownloadUrl(probeTarget, mirror.PrefixUrl);
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromSeconds(3.0));
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.Range = new RangeHeaderValue(0, 64);
+                using var resp = await SharedHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                sw.Stop();
+                if ((int)resp.StatusCode >= 200 && (int)resp.StatusCode < 400)
+                {
+                    int ms = Math.Max(1, (int)sw.ElapsedMilliseconds);
+                    return new MirrorProbeResult(mirror.Id, mirror.DisplayName, mirror.PrefixUrl, true, ms, $"{ms} ms");
+                }
+                return new MirrorProbeResult(mirror.Id, mirror.DisplayName, mirror.PrefixUrl, false, 9999, $"HTTP {(int)resp.StatusCode}");
+            }
+            catch
+            {
+                sw.Stop();
+                return new MirrorProbeResult(mirror.Id, mirror.DisplayName, mirror.PrefixUrl, false, 9999, "超时/不可达");
+            }
+        }).ToArray();
+
+        var results = (await Task.WhenAll(tasks))
+            .OrderByDescending(r => r.Reachable)
+            .ThenBy(r => r.LatencyMs)
+            .ToList();
+
+        OhiBoardDebugLogger.Log("UPDATE", "Mirror probe: " + string.Join(", ", results.Select(r => $"{r.Id}={r.StatusText}")));
+        return results;
+    }
+
+    /// <summary>
+    /// Downloads the update binary using fastest/selected China mirror with automatic failover and SHA-256 verification.
+    /// </summary>
+    public static async Task<(bool Success, string? LocalFilePath, string? UsedMirrorName, string? ErrorMessage)> DownloadUpdateAsync(
+        UpdateAssetInfo asset,
+        AppSettings settings,
+        IProgress<UpdateDownloadProgress>? progress,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(asset.Url))
+            return (false, null, null, "更新清单缺少下载地址");
+
+        // Build ordered mirror queue: selected or fastest-probed first, then remaining China mirrors, then Direct GitHub
+        var mirrorOrder = new List<(string Name, string Prefix)>();
+        string custom = (settings.CustomUpdateMirrorUrl ?? "").Trim();
+
+        if (string.Equals(settings.UpdateMirrorId, "custom", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrEmpty(custom) && !custom.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            mirrorOrder.Add(("自定义镜像站", NormalizeMirrorPrefix(custom)));
+        }
+        else if (string.Equals(settings.UpdateMirrorId, "Auto", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(settings.UpdateMirrorId))
+        {
+            progress?.Report(new UpdateDownloadProgress(0, asset.SizeBytes, 0, "自动测速", "正在并发测速国内镜像站，挑选最快节点..."));
+            var probed = await ProbeMirrorsAsync(settings, ct);
+            foreach (var p in probed.Where(x => x.Reachable))
+                mirrorOrder.Add(($"{p.DisplayName} ({p.LatencyMs}ms)", p.PrefixUrl));
+            // Also append any unprobed/timed-out mirrors as fallback just in case
+            foreach (var m in BuiltinMirrors)
+                if (!mirrorOrder.Any(x => string.Equals(x.Prefix, m.PrefixUrl, StringComparison.OrdinalIgnoreCase)))
+                    mirrorOrder.Add((m.DisplayName, m.PrefixUrl));
+        }
+        else
+        {
+            var chosen = BuiltinMirrors.FirstOrDefault(m => string.Equals(m.Id, settings.UpdateMirrorId, StringComparison.OrdinalIgnoreCase));
+            if (chosen != null)
+                mirrorOrder.Add((chosen.DisplayName, chosen.PrefixUrl));
+            if (!string.IsNullOrEmpty(custom) && !custom.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                mirrorOrder.Add(("自定义镜像站", NormalizeMirrorPrefix(custom)));
+            foreach (var m in BuiltinMirrors)
+                if (!mirrorOrder.Any(x => string.Equals(x.Prefix, m.PrefixUrl, StringComparison.OrdinalIgnoreCase)))
+                    mirrorOrder.Add((m.DisplayName, m.PrefixUrl));
+        }
+
+        string safeFileName = string.IsNullOrWhiteSpace(asset.FileName)
+            ? Path.GetFileName(new Uri(asset.Url).AbsolutePath)
+            : asset.FileName;
+        string finalPath = Path.Combine(UpdatesCacheDir, safeFileName);
+        string tempPath = finalPath + ".downloading";
+
+        string lastError = "所有镜像均下载失败";
+        foreach (var (mirrorName, prefix) in mirrorOrder)
+        {
+            ct.ThrowIfCancellationRequested();
+            string downloadUrl = BuildDownloadUrl(asset.Url, prefix);
+            OhiBoardDebugLogger.Log("UPDATE", $"Trying download via {mirrorName}: {downloadUrl}");
+            progress?.Report(new UpdateDownloadProgress(0, asset.SizeBytes, 0, mirrorName, $"正在连接 {mirrorName}..."));
+
+            try
+            {
+                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                connectCts.CancelAfter(TimeSpan.FromSeconds(12));
+                using var resp = await SharedHttp.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead, connectCts.Token);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    lastError = $"{mirrorName} 返回 HTTP {(int)resp.StatusCode}";
+                    continue;
+                }
+
+                // Reject mirror HTML error pages disguised as 200 OK!
+                string? mediaType = resp.Content.Headers.ContentType?.MediaType;
+                if (!string.IsNullOrEmpty(mediaType) && mediaType.Contains("text/html", StringComparison.OrdinalIgnoreCase))
+                {
+                    lastError = $"{mirrorName} 返回了网页而非安装包，自动切换下一镜像";
+                    continue;
+                }
+
+                long totalBytes = resp.Content.Headers.ContentLength ?? asset.SizeBytes;
+                if (totalBytes > 0 && totalBytes < 512 * 1024 && asset.SizeBytes > 5 * 1024 * 1024)
+                {
+                    lastError = $"{mirrorName} 返回文件过小，自动切换下一镜像";
+                    continue;
+                }
+
+                if (File.Exists(tempPath)) File.Delete(tempPath);
+
+                await using (var netStream = await resp.Content.ReadAsStreamAsync(ct))
+                await using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
+                {
+                    byte[] buf = new byte[81920];
+                    long received = 0;
+                    long lastBytes = 0;
+                    var sw = Stopwatch.StartNew();
+                    double lastReportSec = 0;
+
+                    while (true)
+                    {
+                        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        readCts.CancelAfter(TimeSpan.FromSeconds(25));
+                        int n = await netStream.ReadAsync(buf.AsMemory(0, buf.Length), readCts.Token);
+                        if (n <= 0) break;
+
+                        await fs.WriteAsync(buf.AsMemory(0, n), ct);
+                        received += n;
+
+                        double nowSec = sw.Elapsed.TotalSeconds;
+                        if (nowSec - lastReportSec >= 0.2 || received == totalBytes)
+                        {
+                            double dt = Math.Max(0.05, nowSec - lastReportSec);
+                            double speed = (received - lastBytes) / dt;
+                            lastBytes = received;
+                            lastReportSec = nowSec;
+                            progress?.Report(new UpdateDownloadProgress(received, totalBytes, speed, mirrorName, $"正在通过 {mirrorName} 下载..."));
+                        }
+                    }
+
+                    if (received < 1024 * 1024 && asset.SizeBytes > 5 * 1024 * 1024)
+                    {
+                        lastError = $"{mirrorName} 下载不完整，自动切换下一镜像";
+                        continue;
+                    }
+                }
+
+                // Cryptographic SHA-256 verification (prevents tampered/corrupted mirror payloads!)
+                if (!string.IsNullOrWhiteSpace(asset.Sha256))
+                {
+                    progress?.Report(new UpdateDownloadProgress(totalBytes, totalBytes, 0, mirrorName, "正在校验安装包 SHA-256 完整性..."));
+                    string actualHash = await ComputeSha256Async(tempPath, ct);
+                    if (!string.Equals(actualHash, asset.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        OhiBoardDebugLogger.Log("UPDATE", $"SHA-256 mismatch via {mirrorName}: expected={asset.Sha256} actual={actualHash}");
+                        try { File.Delete(tempPath); } catch { }
+                        lastError = $"{mirrorName} 校验失败（文件损坏），自动切换下一镜像";
+                        continue;
+                    }
+                }
+
+                if (File.Exists(finalPath)) File.Delete(finalPath);
+                File.Move(tempPath, finalPath);
+                OhiBoardDebugLogger.Log("UPDATE", $"Download OK via {mirrorName}: {finalPath}");
+                return (true, finalPath, mirrorName, null);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                return (false, null, mirrorName, "已取消下载");
+            }
+            catch (Exception ex)
+            {
+                lastError = $"{mirrorName} 失败: {ex.Message}";
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            }
+        }
+
+        return (false, null, null, lastError);
+    }
+
+    /// <summary>
+    /// Launches the edition-appropriate installer / updater script so OhiBoard updates cleanly while preserving data\ and plugins\.
+    /// Returns true if the update handoff started and the caller should immediately close the app.
+    /// </summary>
+    public static bool LaunchUpdateHandoff(string downloadedFilePath, OhiBoardEdition edition, out string? error)
+    {
+        error = null;
+        try
+        {
+            if (!File.Exists(downloadedFilePath))
+            {
+                error = "未找到已下载的更新文件";
+                return false;
+            }
+
+            if (edition == OhiBoardEdition.Installed || downloadedFilePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && edition != OhiBoardEdition.SingleFile)
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = downloadedFilePath,
+                    UseShellExecute = true
+                });
+                return true;
+            }
+
+            int pid = Environment.ProcessId;
+            string rootDir = AppSettings.InstallRootDir.TrimEnd('\\', '/');
+            string currentExe = Environment.ProcessPath ?? Path.Combine(rootDir, "OhiBoard.exe");
+
+            if (edition == OhiBoardEdition.Portable && downloadedFilePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                string scriptPath = Path.Combine(UpdatesCacheDir, "apply_portable_update.ps1");
+                string stageDir = Path.Combine(UpdatesCacheDir, $"stage_{DateTime.Now:yyyyMMdd_HHmmss}");
+                string ps = $@"
+$ErrorActionPreference = 'SilentlyContinue'
+$pidToWait = {pid}
+for ($i = 0; $i -lt 60; $i++) {{
+    if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 250
+}}
+Stop-Process -Name 'OhiBoard','OhiDesktop' -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 400
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+if (Test-Path '{EscapePs(stageDir)}') {{ Remove-Item '{EscapePs(stageDir)}' -Recurse -Force }}
+[System.IO.Compression.ZipFile]::ExtractToDirectory('{EscapePs(downloadedFilePath)}', '{EscapePs(stageDir)}')
+$srcRoot = '{EscapePs(stageDir)}'
+$sub = Get-ChildItem $srcRoot -Directory | Select-Object -First 1
+if ($sub -and (Test-Path (Join-Path $sub.FullName 'OhiBoard.exe'))) {{ $srcRoot = $sub.FullName }}
+$dstRoot = '{EscapePs(rootDir)}'
+# Replace ONLY program directories/executables — preserve data\ and user plugins\ 100%!
+foreach ($d in @('core','libs','runtime','docs','service')) {{
+    $s = Join-Path $srcRoot $d
+    $t = Join-Path $dstRoot $d
+    if (Test-Path $s) {{
+        if (Test-Path $t) {{ Remove-Item $t -Recurse -Force }}
+        Copy-Item $s $t -Recurse -Force
+    }}
+}}
+foreach ($f in @('OhiBoard.exe','OhiDesktop.exe','使用说明-绿色便携版.txt')) {{
+    $s = Join-Path $srcRoot $f
+    if (Test-Path $s) {{ Copy-Item $s (Join-Path $dstRoot $f) -Force }}
+}}
+Remove-Item '{EscapePs(stageDir)}' -Recurse -Force
+Remove-Item '{EscapePs(downloadedFilePath)}' -Force
+Start-Process -FilePath (Join-Path $dstRoot 'OhiBoard.exe')
+";
+                File.WriteAllText(scriptPath, ps, new UTF8Encoding(true));
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                });
+                return true;
+            }
+
+            // Single-File EXE atomic self-replacement
+            string sfScript = Path.Combine(UpdatesCacheDir, "apply_singlefile_update.ps1");
+            string sfPs = $@"
+$ErrorActionPreference = 'SilentlyContinue'
+$pidToWait = {pid}
+for ($i = 0; $i -lt 60; $i++) {{
+    if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 250
+}}
+Start-Sleep -Milliseconds 400
+Copy-Item '{EscapePs(downloadedFilePath)}' '{EscapePs(currentExe)}' -Force
+Remove-Item '{EscapePs(downloadedFilePath)}' -Force
+Start-Process -FilePath '{EscapePs(currentExe)}'
+";
+            File.WriteAllText(sfScript, sfPs, new UTF8Encoding(true));
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{sfScript}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    public static string BuildDownloadUrl(string rawGitHubUrl, string mirrorPrefix)
+    {
+        if (string.IsNullOrWhiteSpace(mirrorPrefix)) return rawGitHubUrl;
+        string p = NormalizeMirrorPrefix(mirrorPrefix);
+        // If user already supplied a full direct non-GitHub URL inside manifest, don't double-proxy it
+        if (!rawGitHubUrl.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase) &&
+            !rawGitHubUrl.StartsWith("https://raw.githubusercontent.com/", StringComparison.OrdinalIgnoreCase))
+        {
+            return rawGitHubUrl;
+        }
+        return p + rawGitHubUrl;
+    }
+
+    private static string NormalizeMirrorPrefix(string prefix)
+    {
+        string p = prefix.Trim();
+        if (!p.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !p.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            p = "https://" + p;
+        }
+        if (!p.EndsWith('/')) p += "/";
+        return p;
+    }
+
+    private static string EscapePs(string s) => s.Replace("'", "''");
+
+    private static UpdateAssetInfo? SelectAssetForEdition(UpdateManifest manifest, OhiBoardEdition edition) => edition switch
+    {
+        OhiBoardEdition.Installed => manifest.Setup ?? manifest.Portable ?? manifest.SingleFile,
+        OhiBoardEdition.Portable => manifest.Portable ?? manifest.Setup ?? manifest.SingleFile,
+        _ => manifest.SingleFile ?? manifest.Portable ?? manifest.Setup
+    };
+
+    private static async Task<string> ComputeSha256Async(string filePath, CancellationToken ct)
+    {
+        using var sha = SHA256.Create();
+        await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+        byte[] hash = await sha.ComputeHashAsync(fs, ct);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    private static UpdateManifest? ParseGitHubReleaseApi(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        string tag = root.TryGetProperty("tag_name", out var tagEl) ? (tagEl.GetString() ?? "") : "";
+        if (string.IsNullOrWhiteSpace(tag)) return null;
+
+        var manifest = new UpdateManifest
+        {
+            Tag = tag,
+            Version = tag.TrimStart('v', 'V'),
+            PublishedAt = root.TryGetProperty("published_at", out var pubEl) ? (pubEl.GetString() ?? "") : "",
+            ReleasePageUrl = root.TryGetProperty("html_url", out var urlEl) ? (urlEl.GetString() ?? RepoReleasesUrl) : RepoReleasesUrl,
+            Notes = root.TryGetProperty("body", out var bodyEl) ? (bodyEl.GetString() ?? "") : ""
+        };
+
+        if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var a in assetsEl.EnumerateArray())
+            {
+                string name = a.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "") : "";
+                string dl = a.TryGetProperty("browser_download_url", out var dEl) ? (dEl.GetString() ?? "") : "";
+                long size = a.TryGetProperty("size", out var sEl) ? sEl.GetInt64() : 0;
+                if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(dl)) continue;
+
+                var info = new UpdateAssetInfo { FileName = name, Url = dl, SizeBytes = size };
+                if (name.Contains("Setup", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    manifest.Setup = info;
+                else if (name.Contains("Portable", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    manifest.Portable = info;
+                else if (name.Contains("SingleFile", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    manifest.SingleFile = info;
+            }
+        }
+        return manifest;
+    }
+}

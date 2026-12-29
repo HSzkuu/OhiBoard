@@ -35,6 +35,7 @@ public partial class SettingsOverlay : UserControl
     public event Action? ReconnectClassIslandRequested;
     public event Action? OpenOhibLibraryRequested;
     public event Action? RunBenchmarkRequested;
+    public event Action? CheckUpdatesRequested;
     public event Action<string>? ToastMessage;
 
     public SettingsOverlay()
@@ -259,6 +260,11 @@ public partial class SettingsOverlay : UserControl
             if (TxtDebugPerfHudScale != null) TxtDebugPerfHudScale.Text = $"{SldDebugPerfHudScale.Value * 100:0}%";
         }
         if (TxtDataRootPath != null) TxtDataRootPath.Text = $"程序数据目录（与 core 同级）：{AppSettings.UserDataRoot}";
+        if (TxtCurrentVersionEdition != null)
+            TxtCurrentVersionEdition.Text = $"当前版本：v{UpdateService.CurrentVersionString} · {UpdateService.GetEditionDisplayName(UpdateService.DetectCurrentEdition())}";
+        if (ChkAutoCheckUpdates != null) ChkAutoCheckUpdates.IsChecked = s.AutoCheckUpdates;
+        if (CmbUpdateMirror != null) SelectComboByTag(CmbUpdateMirror, s.UpdateMirrorId, 0);
+        if (TxtCustomMirror != null) TxtCustomMirror.Text = s.CustomUpdateMirrorUrl ?? "";
         ChkStartFs.IsChecked = s.StartInFullscreen;
         ChkAntiHijack.IsChecked = s.AutoReassertFullscreen;
         ExportDirBox.Text = s.ResolveSaveDirectory();
@@ -467,6 +473,9 @@ public partial class SettingsOverlay : UserControl
         if (ChkDebugLogCam != null) _settings.DebugLogCameraEvents = ChkDebugLogCam.IsChecked == true;
         if (ChkDebugPerfHud != null) _settings.DebugShowPerfHud = ChkDebugPerfHud.IsChecked == true;
         if (SldDebugPerfHudScale != null) _settings.DebugPerfHudScale = Math.Clamp(SldDebugPerfHudScale.Value, 0.70, 1.60);
+        if (ChkAutoCheckUpdates != null) _settings.AutoCheckUpdates = ChkAutoCheckUpdates.IsChecked == true;
+        if (CmbUpdateMirror != null) _settings.UpdateMirrorId = GetSelectedTag(CmbUpdateMirror, "Auto");
+        if (TxtCustomMirror != null) _settings.CustomUpdateMirrorUrl = TxtCustomMirror.Text.Trim();
 
         if (_settings.AutoSelectCameraResolution)
         {
@@ -490,6 +499,68 @@ public partial class SettingsOverlay : UserControl
     private void StartupComboChanged(object sender, SelectionChangedEventArgs e) => WriteBackAndNotify();
     private void CamStartupComboChanged(object sender, SelectionChangedEventArgs e) => WriteBackAndNotify();
     private void AutoSaveComboChanged(object sender, SelectionChangedEventArgs e) => WriteBackAndNotify();
+    private void UpdateMirrorComboChanged(object sender, SelectionChangedEventArgs e) => WriteBackAndNotify();
+
+    private void SaveCustomMirror_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settings == null) return;
+        string url = TxtCustomMirror?.Text.Trim() ?? "";
+        _settings.CustomUpdateMirrorUrl = url;
+        if (!string.IsNullOrEmpty(url) && CmbUpdateMirror != null)
+        {
+            _suppress = true;
+            SelectComboByTag(CmbUpdateMirror, "custom", 0);
+            _settings.UpdateMirrorId = "custom";
+            _suppress = false;
+        }
+        _settings.Save();
+        SettingsApplied?.Invoke();
+        ToastMessage?.Invoke(string.IsNullOrEmpty(url) ? "已清空自定义镜像地址" : "已保存自定义镜像源");
+    }
+
+    private void CheckUpdatesNow_Click(object sender, RoutedEventArgs e)
+    {
+        WriteBackAndNotify();
+        if (TxtUpdateMirrorStatus != null)
+            TxtUpdateMirrorStatus.Text = "正在通过国内加速镜像检查最新版本...";
+        CheckUpdatesRequested?.Invoke();
+    }
+
+    public void SetUpdateStatusText(string text)
+    {
+        if (TxtUpdateMirrorStatus != null)
+            TxtUpdateMirrorStatus.Text = text;
+    }
+
+    private async void ProbeMirrors_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settings == null || BtnProbeMirrors == null || TxtUpdateMirrorStatus == null) return;
+        WriteBackAndNotify();
+        BtnProbeMirrors.IsEnabled = false;
+        BtnProbeMirrors.Content = "测速中...";
+        TxtUpdateMirrorStatus.Text = "正在并发探测各国内镜像站与 GitHub 直连延迟（最多 3 秒）...";
+        try
+        {
+            var results = await UpdateService.ProbeMirrorsAsync(_settings);
+            var lines = results.Select(r => r.Reachable
+                ? $"✓ {r.DisplayName}: {r.LatencyMs}ms"
+                : $"✕ {r.DisplayName}: {r.StatusText}");
+            var fastest = results.FirstOrDefault(r => r.Reachable);
+            string head = fastest != null
+                ? $"测速完成！当前最快节点：{fastest.DisplayName} ({fastest.LatencyMs}ms)\n"
+                : "测速完成：所有节点均超时，请检查联网或配置校园内网镜像。\n";
+            TxtUpdateMirrorStatus.Text = head + string.Join("  |  ", lines);
+        }
+        catch (Exception ex)
+        {
+            TxtUpdateMirrorStatus.Text = "镜像测速异常：" + ex.Message;
+        }
+        finally
+        {
+            BtnProbeMirrors.IsEnabled = true;
+            BtnProbeMirrors.Content = "一键测速全部镜像";
+        }
+    }
 
     private void UpdateBenchmarkSummaryLabel(AppSettings s)
     {
@@ -1114,6 +1185,10 @@ public partial class SettingsOverlay : UserControl
         _settings.DebugLogCameraEvents = def.DebugLogCameraEvents;
         _settings.DebugShowPerfHud = def.DebugShowPerfHud;
         _settings.DebugPerfHudScale = def.DebugPerfHudScale;
+        _settings.AutoCheckUpdates = def.AutoCheckUpdates;
+        _settings.UpdateMirrorId = def.UpdateMirrorId;
+        _settings.CustomUpdateMirrorUrl = def.CustomUpdateMirrorUrl;
+        _settings.SkippedUpdateVersion = "";
         _settings.StartInFullscreen = def.StartInFullscreen;
         _settings.AutoReassertFullscreen = def.AutoReassertFullscreen;
         _settings.ExportDirectory = "";

@@ -1,0 +1,25 @@
+﻿{
+    "version":  "1.9.0",
+    "tag":  "v1.9.0",
+    "publishedAt":  "2026-12-29T21:09:11+08:00",
+    "releasePageUrl":  "https://github.com/HSzkuu/OhiBoard/releases/tag/v1.9.0",
+    "notes":  "• 书写流畅度第一优先级：GPU 笔迹缓存、4ms/2.5ms 高刷低延迟直刷、连续无断点粉笔/铅笔\n• 全配置自适应：自动探测 CPU/GPU/屏幕分辨率与原生刷新率（60–240Hz+），过渡动画不再锁定 60FPS\n• 实测性能引擎：4 项 OhiBoard 真实算法跑分向导 + 11 项精细性能调节 + 左下角可调大小实时 FPS 状态栏\n• 统一 data\\ 目录（与 core\\ 同级，告别 AppData）+ 无锁后台全量 Debug 日志\n• 全幅高分辨率展台拍照相册、贴图 360° 旋转与图层上下置顶、凸包识纸满屏、静止智能节能\n• 新增国内多镜像自动更新（jsDelivr CDN + ghfast/gh-proxy/ghproxy 测速优选 + SHA-256 校验 + 自定义校园镜像源）",
+    "setup":  {
+                  "fileName":  "OhiBoard-Setup-1.9.0.exe",
+                  "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.9.0/OhiBoard-Setup-1.9.0.exe",
+                  "sizeBytes":  78223872,
+                  "sha256":  "bb97d83100df432b1e8cc046d67d4b848b2b4a4e82ba8baead79d6c340794ba8"
+              },
+    "portable":  {
+                     "fileName":  "OhiBoard-Portable-1.9.0-win-x64.zip",
+                     "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.9.0/OhiBoard-Portable-1.9.0-win-x64.zip",
+                     "sizeBytes":  74895751,
+                     "sha256":  "c1afa76cfa43ecabaad492f2f9705710c6017ec264dcd9bc99a017510b87060f"
+                 },
+    "singleFile":  {
+                       "fileName":  "OhiBoard-SingleFile-1.9.0-win-x64.exe",
+                       "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.9.0/OhiBoard-SingleFile-1.9.0-win-x64.exe",
+                       "sizeBytes":  65659441,
+                       "sha256":  "05a0d2ab42d972a2b6704053f4add853bccbef02d06ffdfd6bc6cefbb149c0cd"
+                   }
+}

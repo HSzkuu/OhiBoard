@@ -744,6 +744,51 @@
                                     </StackPanel>
                                 </Border>
 
+                                <TextBlock Text="版本更新与国内镜像加速（支持多镜像自动测速与 SHA-256 校验）" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,6"/>
+                                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <Grid Margin="0,0,0,6">
+                                            <TextBlock x:Name="TxtCurrentVersionEdition" Text="当前版本：v1.9.0" Foreground="#0F172A" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                                <Button x:Name="BtnProbeMirrors" Content="一键测速全部镜像" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#334155" Height="27" FontSize="11" Margin="0,0,6,0" Click="ProbeMirrors_Click"/>
+                                                <Button x:Name="BtnCheckUpdatesNow" Content="立即检查更新" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold" Height="27" FontSize="11" Click="CheckUpdatesNow_Click"/>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <CheckBox x:Name="ChkAutoCheckUpdates" Content="启动时自动检查新版本（延迟 8 秒后台静默检测，绝不阻塞书写）" FontSize="11.5" Foreground="#1E293B" Margin="0,0,0,7" Checked="SettingChanged" Unchecked="SettingChanged"/>
+
+                                        <DockPanel Margin="0,0,0,6">
+                                            <TextBlock Text="国内加速镜像" Width="88" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CmbUpdateMirror" Height="27" FontSize="11" SelectionChanged="UpdateMirrorComboChanged">
+                                                <ComboBoxItem Content="自动测速优选最快国内镜像（推荐，故障自动切换）" Tag="Auto"/>
+                                                <ComboBoxItem Content="ghfast.top（国内加速 · 推荐）" Tag="ghfast"/>
+                                                <ComboBoxItem Content="gh-proxy.com（国内加速）" Tag="ghproxy_com"/>
+                                                <ComboBoxItem Content="ghproxy.net（国内加速）" Tag="ghproxy_net"/>
+                                                <ComboBoxItem Content="mirror.ghproxy.com（国内加速）" Tag="mirror_ghproxy"/>
+                                                <ComboBoxItem Content="gh.llkk.cc（国内加速）" Tag="gh_llkk"/>
+                                                <ComboBoxItem Content="GitHub 官方直连" Tag="direct"/>
+                                                <ComboBoxItem Content="自定义镜像站 / 校园内网源" Tag="custom"/>
+                                            </ComboBox>
+                                        </DockPanel>
+
+                                        <Grid Margin="0,0,0,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="88"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="自定义镜像源" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <TextBox x:Name="TxtCustomMirror" Grid.Column="1" Height="27" Background="White" Foreground="#1E293B"
+                                                     BorderBrush="#CBD5E1" BorderThickness="1" Padding="6,2" FontSize="11" VerticalContentAlignment="Center"
+                                                     ToolTip="可填 GitHub 加速前缀（如 https://my-proxy.example.com/）或自定义 update.json 直链"/>
+                                            <Button Grid.Column="2" Content="保存" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="27" FontSize="11" Margin="6,0,0,0" Click="SaveCustomMirror_Click"/>
+                                        </Grid>
+
+                                        <TextBlock x:Name="TxtUpdateMirrorStatus" Text="提示：默认内置 jsDelivr CDN + ghfast / gh-proxy / ghproxy / llkk 等多个国内镜像，支持校园网自定义镜像源。"
+                                                   Foreground="#64748B" FontSize="10.5" LineHeight="16" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+
                                 <TextBlock Text="数据目录与系统维护" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
                                 <WrapPanel Margin="0,0,0,12">
                                     <Button Content="打开配置目录" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="30" Margin="0,2,6,4" Click="OpenConfigDir_Click"/>

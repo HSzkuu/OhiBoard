@@ -586,6 +586,9 @@
         <!-- New-Device & On-Demand Real-Algorithm Hardware Benchmark Modal -->
         <ctrl:BenchmarkOverlay x:Name="BenchmarkModal"/>
 
+        <!-- China-Mirror Auto-Update Modal -->
+        <ctrl:UpdateOverlay x:Name="UpdateModal"/>
+
         <!-- In-App Saved .ohib Document Library Modal -->
         <ctrl:OhibLibraryOverlay x:Name="OhibLibraryModal"/>
 

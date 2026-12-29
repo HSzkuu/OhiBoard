@@ -83,5 +83,43 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $singleDst = Join-Path $outDir "OhiBoard-SingleFile-$Version-win-x64.exe"
 Copy-Item (Join-Path $singleStage "OhiBoard.exe") $singleDst -Force
 
+# Auto-generate update.json manifest (with exact SHA-256 & sizes for China CDN mirror auto-updates!)
+$setupDst = Join-Path $outDir "OhiBoard-Setup-$Version.exe"
+$tag = "v$Version"
+$dlBase = "https://github.com/HSzkuu/OhiBoard/releases/download/$tag"
+function Build-AssetEntry([string]$filePath) {
+    $fi = Get-Item $filePath
+    $hash = (Get-FileHash -Path $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    return [ordered]@{
+        fileName = $fi.Name
+        url = "$dlBase/$($fi.Name)"
+        sizeBytes = $fi.Length
+        sha256 = $hash
+    }
+}
+$manifest = [ordered]@{
+    version = $Version
+    tag = $tag
+    publishedAt = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ssK")
+    releasePageUrl = "https://github.com/HSzkuu/OhiBoard/releases/tag/$tag"
+    notes = @"
+• 书写流畅度第一优先级：GPU 笔迹缓存、4ms/2.5ms 高刷低延迟直刷、连续无断点粉笔/铅笔
+• 全配置自适应：自动探测 CPU/GPU/屏幕分辨率与原生刷新率（60–240Hz+），过渡动画不再锁定 60FPS
+• 实测性能引擎：4 项 OhiBoard 真实算法跑分向导 + 11 项精细性能调节 + 左下角可调大小实时 FPS 状态栏
+• 统一 data\ 目录（与 core\ 同级，告别 AppData）+ 无锁后台全量 Debug 日志
+• 全幅高分辨率展台拍照相册、贴图 360° 旋转与图层上下置顶、凸包识纸满屏、静止智能节能
+• 新增国内多镜像自动更新（jsDelivr CDN + ghfast/gh-proxy/ghproxy 测速优选 + SHA-256 校验 + 自定义校园镜像源）
+"@
+    setup = Build-AssetEntry $setupDst
+    portable = Build-AssetEntry $portableZip
+    singleFile = Build-AssetEntry $singleDst
+}
+$manifestJson = $manifest | ConvertTo-Json -Depth 5
+Set-Content -Path (Join-Path $outDir "update.json") -Value $manifestJson -Encoding UTF8
+$repoManifestPath = Join-Path $root "OhiBoard-GitHub\update.json"
+if (Test-Path (Split-Path -Parent $repoManifestPath)) {
+    Set-Content -Path $repoManifestPath -Value $manifestJson -Encoding UTF8
+}
+
 Write-Host "`n=== All Release Artifacts Ready in $outDir ===" -ForegroundColor Green
 Get-ChildItem $outDir | Where-Object { $_.Name -like "*$Version*" -or $_.Name -like "*$PluginVersion*" } | Select-Object Name, @{N='SizeMB';E={[math]::Round($_.Length/1MB,2)}} | Format-Table -AutoSize

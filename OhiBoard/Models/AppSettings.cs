@@ -116,6 +116,13 @@ public sealed class AppSettings
     public bool DebugShowPerfHud { get; set; } = false;
     public double DebugPerfHudScale { get; set; } = 1.0; // 0.70 .. 1.60
 
+    // Auto-Updater & China Mirror Acceleration
+    public bool AutoCheckUpdates { get; set; } = true;
+    /// <summary>Auto | ghfast | ghproxy_com | ghproxy_net | mirror_ghproxy | gh_llkk | direct | custom</summary>
+    public string UpdateMirrorId { get; set; } = "Auto";
+    public string CustomUpdateMirrorUrl { get; set; } = "";
+    public string SkippedUpdateVersion { get; set; } = "";
+
     // Plugin System
     public List<string> DisabledPluginIds { get; set; } = new();
 

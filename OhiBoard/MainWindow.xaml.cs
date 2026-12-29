@@ -231,6 +231,14 @@ public partial class MainWindow : Window
         };
         BenchmarkModal.BenchmarkApplied += ApplyAllSettingsLive;
         BenchmarkModal.ToastMessage += ShowToast;
+        SettingsModal.CheckUpdatesRequested += () => _ = CheckForUpdatesFlowAsync(userInitiated: true);
+        UpdateModal.ToastMessage += ShowToast;
+        UpdateModal.MirrorSettingChanged += ApplyAllSettingsLive;
+        UpdateModal.RequestAppShutdownForUpdate += () =>
+        {
+            Close();
+            Application.Current?.Shutdown();
+        };
         SettingsModal.OpenOhibLibraryRequested += () =>
         {
             SettingsModal.Close();
@@ -474,7 +482,64 @@ public partial class MainWindow : Window
                     }
                 });
             }
+
+            // Delayed silent background update check via China CDN mirrors (8s after startup -> 0ms impact on launch/writing!)
+            if (_settings.AutoCheckUpdates)
+            {
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(8000);
+                    await CheckForUpdatesFlowAsync(userInitiated: false);
+                });
+            }
         };
+    }
+
+    private async Task CheckForUpdatesFlowAsync(bool userInitiated)
+    {
+        try
+        {
+            var result = await UpdateService.CheckForUpdatesAsync(_settings);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (!IsLoaded) return;
+                if (!result.Success)
+                {
+                    SettingsModal.SetUpdateStatusText(result.ErrorMessage ?? "检查更新失败");
+                    if (userInitiated)
+                        ShowToast(result.ErrorMessage ?? "检查更新失败，请检查网络或切换国内镜像");
+                    return;
+                }
+
+                if (result.HasUpdate && result.Manifest != null)
+                {
+                    SettingsModal.SetUpdateStatusText($"发现新版本 v{result.LatestVersion}（检测源：{result.SourceMirrorName}）");
+                    if (!userInitiated &&
+                        string.Equals(_settings.SkippedUpdateVersion, result.LatestVersion, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+                    if (!userInitiated && (_cameraVisible || BenchmarkModal.Visibility == Visibility.Visible || SettingsModal.Visibility == Visibility.Visible))
+                    {
+                        ShowToast($"发现新版本 OhiBoard v{result.LatestVersion}，可在「设置 → 性能与调试」一键加速更新");
+                        return;
+                    }
+                    SettingsModal.Close();
+                    UpdateModal.ShowUpdate(_settings, result);
+                }
+                else
+                {
+                    string okMsg = $"当前已是最新版本 v{result.CurrentVersion}（检测源：{result.SourceMirrorName}）";
+                    SettingsModal.SetUpdateStatusText(okMsg);
+                    if (userInitiated)
+                        ShowToast(okMsg);
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            OhiBoardDebugLogger.LogError("UPDATE", "CheckForUpdatesFlowAsync exception", ex);
+        }
     }
 
     private void RebuildPluginExtensionsUi()
