@@ -24,16 +24,47 @@ public partial class MainWindow : Window
     private bool _isCollapsed;
 
     private const int WM_DEVICECHANGE = 0x0219;
+    private const int DBT_DEVNODES_CHANGED = 0x0007;
     private const int DBT_DEVICEARRIVAL = 0x8000;
     private const int DBT_DEVICEREMOVECOMPLETE = 0x8004;
+    private const int WM_WINDOWPOSCHANGING = 0x0046;
     private const int GWL_EXSTYLE = -20;
+    private const int GWLP_HWNDPARENT = -8;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private static readonly IntPtr HWND_BOTTOM = new(1);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WINDOWPOS
+    {
+        public IntPtr hwnd;
+        public IntPtr hwndInsertAfter;
+        public int x;
+        public int y;
+        public int cx;
+        public int cy;
+        public uint flags;
+    }
 
     [DllImport("user32.dll")]
     private static extern int GetWindowLong(IntPtr hwnd, int index);
 
     [DllImport("user32.dll")]
     private static extern int SetWindowLong(IntPtr hwnd, int index, int newStyle);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
+    private static extern IntPtr SetWindowLongPtr64(IntPtr hwnd, int index, IntPtr newVal);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    private int _usbPollTicks;
 
     public MainWindow()
     {
@@ -43,7 +74,16 @@ public partial class MainWindow : Window
         _clockTimer.Tick += (_, _) => UpdateClock();
         _clockTimer.Start();
 
-        _statusTimer.Tick += (_, _) => UpdateWhiteboardStatus();
+        _statusTimer.Tick += (_, _) =>
+        {
+            UpdateWhiteboardStatus();
+            // Lightweight USB fallback scan every 3s in case a fixed-bus USB SSD or Windows shell skips WM_DEVICECHANGE
+            _usbPollTicks++;
+            if (_usbPollTicks % 2 == 0)
+            {
+                RefreshUsbDrives(autoShowOnNew: true);
+            }
+        };
         _statusTimer.Start();
 
         _toastTimer.Tick += (_, _) =>
@@ -69,22 +109,55 @@ public partial class MainWindow : Window
         base.OnSourceInitialized(e);
         if (PresentationSource.FromVisual(this) is HwndSource src)
         {
-            // Keep OhiDesktop out of Alt-Tab switcher as a clean floating desktop widget
+            // Keep OhiDesktop out of Alt-Tab switcher as a clean desktop widget
             int ex = GetWindowLong(src.Handle, GWL_EXSTYLE);
             SetWindowLong(src.Handle, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW);
             src.AddHook(WndProc);
+            ApplyDesktopWidgetLayer();
+        }
+    }
+
+    /// <summary>
+    /// Pins OhiDesktop strictly to the Windows Desktop layer (behind normal apps &amp; immune to Win+D Show Desktop!)
+    /// unless the user explicitly enables Topmost floating mode in Settings.
+    /// </summary>
+    private void ApplyDesktopWidgetLayer()
+    {
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        if (_settings.Topmost)
+        {
+            SetWindowLongPtr64(hwnd, GWLP_HWNDPARENT, IntPtr.Zero);
+            Topmost = true;
+        }
+        else
+        {
+            Topmost = false;
+            IntPtr progman = FindWindow("Progman", null);
+            if (progman != IntPtr.Zero)
+            {
+                SetWindowLongPtr64(hwnd, GWLP_HWNDPARENT, progman);
+            }
+            SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == WM_DEVICECHANGE)
+        if (msg == WM_WINDOWPOSCHANGING && !_settings.Topmost && lParam != IntPtr.Zero)
+        {
+            // Force desktop-widget Z-order to stay behind all normal application windows even when clicked!
+            var wp = Marshal.PtrToStructure<WINDOWPOS>(lParam);
+            wp.hwndInsertAfter = HWND_BOTTOM;
+            Marshal.StructureToPtr(wp, lParam, true);
+        }
+        else if (msg == WM_DEVICECHANGE)
         {
             int evt = wParam.ToInt32();
-            if (evt == DBT_DEVICEARRIVAL || evt == DBT_DEVICEREMOVECOMPLETE)
+            if (evt == DBT_DEVICEARRIVAL || evt == DBT_DEVICEREMOVECOMPLETE || evt == DBT_DEVNODES_CHANGED)
             {
-                bool arrived = evt == DBT_DEVICEARRIVAL;
-                // Wait briefly for Windows to finish mounting the volume before reading label & files
+                bool arrived = evt == DBT_DEVICEARRIVAL || evt == DBT_DEVNODES_CHANGED;
                 _ = Task.Delay(arrived ? 450 : 250).ContinueWith(_ =>
                     Dispatcher.BeginInvoke(() => RefreshUsbDrives(autoShowOnNew: arrived)));
             }
@@ -94,7 +167,7 @@ public partial class MainWindow : Window
 
     public void ApplyAllSettings()
     {
-        Topmost = _settings.Topmost;
+        ApplyDesktopWidgetLayer();
         double s = Math.Clamp(_settings.DockScale, 0.80, 1.30);
         DockScaleTransform.ScaleX = s;
         DockScaleTransform.ScaleY = s;
@@ -508,7 +581,7 @@ public partial class MainWindow : Window
     private void OpenSettingsDialog(int initialTab)
     {
         UsbPopupCard.Visibility = Visibility.Collapsed;
-        var dlg = new SettingsWindow(_settings, initialTab) { Owner = this };
+        var dlg = new SettingsWindow(_settings, initialTab);
         dlg.SettingsChanged += ApplyAllSettings;
         dlg.ExitRequested += () => Close();
         dlg.ShowDialog();

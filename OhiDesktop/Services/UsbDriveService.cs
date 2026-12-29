@@ -43,12 +43,23 @@ public static class UsbDriveService
     public static List<UsbDriveInfoItem> GetRemovableDrives()
     {
         var result = new List<UsbDriveInfoItem>();
+        string sysRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
         try
         {
             foreach (var d in DriveInfo.GetDrives())
             {
-                if (d.DriveType != DriveType.Removable) continue;
+                if (d.DriveType != DriveType.Removable && d.DriveType != DriveType.Fixed) continue;
                 if (!d.IsReady) continue;
+
+                // Many modern USB flash drives (SanDisk/Kingston/Samsung/Ventoy) and ALL portable USB SSDs
+                // report DriveType.Fixed instead of Removable! Query actual hardware BusType via IOCTL_STORAGE_QUERY_PROPERTY!
+                bool isUsb = d.DriveType == DriveType.Removable;
+                if (!isUsb)
+                {
+                    if (string.Equals(d.Name, sysRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                    isUsb = IsExternalUsbOrCardBus(d.Name);
+                }
+                if (!isUsb) continue;
 
                 string letter = d.Name.TrimEnd('\\');
                 var quickFiles = new List<UsbQuickFile>();
@@ -86,6 +97,58 @@ public static class UsbDriveService
         return result;
     }
 
+    /// <summary>
+    /// Queries STORAGE_DEVICE_DESCRIPTOR via metadata-only handle (dwDesiredAccess = 0, works WITHOUT Admin!).
+    /// Returns true if the volume sits on USB (BusType=7), SD (12), MMC (13), or reports RemovableMedia=1.
+    /// </summary>
+    private static bool IsExternalUsbOrCardBus(string driveRoot)
+    {
+        string letter = driveRoot.TrimEnd('\\', ':');
+        if (string.IsNullOrWhiteSpace(letter)) return false;
+
+        IntPtr h = CreateFile(
+            $@"\\.\{letter}:",
+            0, // Metadata-only query access: requires ZERO admin rights!
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            IntPtr.Zero,
+            OPEN_EXISTING,
+            0,
+            IntPtr.Zero);
+
+        if (h == INVALID_HANDLE_VALUE) return false;
+        try
+        {
+            byte[] query = new byte[12]; // PropertyId=0 (StorageDeviceProperty), QueryType=0 (PropertyStandardQuery)
+            byte[] output = new byte[1024];
+            GCHandle hIn = GCHandle.Alloc(query, GCHandleType.Pinned);
+            GCHandle hOut = GCHandle.Alloc(output, GCHandleType.Pinned);
+            try
+            {
+                if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY,
+                        hIn.AddrOfPinnedObject(), (uint)query.Length,
+                        hOut.AddrOfPinnedObject(), (uint)output.Length,
+                        out uint returned, IntPtr.Zero) && returned >= 32)
+                {
+                    bool removableMedia = output[10] != 0;
+                    int busType = BitConverter.ToInt32(output, 28);
+                    // BusTypeUsb = 7, BusTypeSd = 12, BusTypeMmc = 13
+                    return removableMedia || busType == 7 || busType == 12 || busType == 13;
+                }
+            }
+            finally
+            {
+                hIn.Free();
+                hOut.Free();
+            }
+        }
+        catch { }
+        finally
+        {
+            CloseHandle(h);
+        }
+        return false;
+    }
+
     public static void OpenDrive(string rootPath)
     {
         try
@@ -120,7 +183,12 @@ public static class UsbDriveService
 
         if (handle == INVALID_HANDLE_VALUE)
         {
-            return (false, $"无法访问 {letter}: 盘（可能正在被占用或需要权限）");
+            // Fallback for non-admin users / USB Fixed SSDs: invoke Windows Shell native Eject verb!
+            if (TryShellEject(letter))
+            {
+                return (true, $"已请求系统安全弹出 {letter}: 盘");
+            }
+            return (false, $"无法直接卸载 {letter}: 盘（可能正被占用，请关闭课件后重试）");
         }
 
         try
@@ -167,12 +235,33 @@ public static class UsbDriveService
         }
     }
 
+    private static bool TryShellEject(string letter)
+    {
+        try
+        {
+            Type? shellType = Type.GetTypeFromProgID("Shell.Application");
+            if (shellType == null) return false;
+            dynamic? shell = Activator.CreateInstance(shellType);
+            if (shell == null) return false;
+            dynamic? ns = shell.NameSpace(17); // ssfDRIVES (This PC)
+            dynamic? item = ns?.ParseName($"{letter}:\\");
+            if (item == null) return false;
+            item.InvokeVerb("Eject");
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static readonly IntPtr INVALID_HANDLE_VALUE = new(-1);
     private const uint GENERIC_READ = 0x80000000;
     private const uint GENERIC_WRITE = 0x40000000;
     private const uint FILE_SHARE_READ = 0x00000001;
     private const uint FILE_SHARE_WRITE = 0x00000002;
     private const uint OPEN_EXISTING = 3;
+    private const uint IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400;
     private const uint FSCTL_LOCK_VOLUME = 0x00090018;
     private const uint FSCTL_DISMOUNT_VOLUME = 0x00090020;
     private const uint IOCTL_STORAGE_MEDIA_REMOVAL = 0x002D4804;

@@ -13,6 +13,7 @@ public sealed class PinnedAppItem
 
 public sealed class DesktopSettings
 {
+    public int ConfigVersion { get; set; } = 2;
     public List<PinnedAppItem> Apps { get; set; } = new();
     public string OhiBoardPath { get; set; } = "";
     public string DockPosition { get; set; } = "BottomCenter"; // BottomCenter | TopCenter | FreeDrag
@@ -20,7 +21,7 @@ public sealed class DesktopSettings
     public double FreeLeft { get; set; } = double.NaN;
     public double FreeTop { get; set; } = double.NaN;
     public bool DarkTheme { get; set; } = false;
-    public bool Topmost { get; set; } = true;
+    public bool Topmost { get; set; } = false; // Default false = Desktop-only widget layer (stays on desktop, never covers apps!)
     public bool ShowAppLabels { get; set; } = true;
     public bool ShowClock { get; set; } = true;
     public bool AutoPopupOnUsbInsert { get; set; } = true;
@@ -62,6 +63,13 @@ public sealed class DesktopSettings
                 if (loaded != null)
                 {
                     loaded.Apps ??= new List<PinnedAppItem>();
+                    // Migrate v1 (which defaulted Topmost=true) to desktop-only widget layer once
+                    if (loaded.ConfigVersion < 2)
+                    {
+                        loaded.Topmost = false;
+                        loaded.ConfigVersion = 2;
+                        loaded.Save();
+                    }
                     return loaded;
                 }
             }

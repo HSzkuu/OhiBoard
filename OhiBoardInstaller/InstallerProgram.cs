@@ -150,6 +150,7 @@ namespace OhiBoardInstaller
         private readonly Button _browseBtn;
         private readonly CheckBox _chkDesktop;
         private readonly CheckBox _chkStartMenu;
+        private readonly CheckBox _chkInstallOhiDesktop;
         private readonly CheckBox _chkService;
         private readonly CheckBox _chkLaunch;
         private readonly ProgressBar _progress;
@@ -158,7 +159,11 @@ namespace OhiBoardInstaller
         private readonly Button _closeBtn;
         private readonly PrivateFontCollection _pfc = new PrivateFontCollection();
         private FontFamily _brandFamily;
+        private IntPtr _fontMemHandle = IntPtr.Zero;
         private readonly float _dpiScale = 1.0f;
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr AddFontMemResourceEx(IntPtr pbFont, uint cbFont, IntPtr pdv, [In] ref uint pcFonts);
 
         private int S(int px)
         {
@@ -178,7 +183,7 @@ namespace OhiBoardInstaller
             MaximizeBox = false;
             MinimizeBox = true;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(S(600), S(456));
+            ClientSize = new Size(S(600), S(486));
             BackColor = Color.White;
             Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
 
@@ -227,6 +232,10 @@ namespace OhiBoardInstaller
                         fs.Read(fontBytes, 0, fontBytes.Length);
                         IntPtr ptr = Marshal.AllocCoTaskMem(fontBytes.Length);
                         Marshal.Copy(fontBytes, 0, ptr, fontBytes.Length);
+                        // Register in BOTH GDI (AddFontMemResourceEx) and GDI+ (PrivateFontCollection)
+                        // so WinForms renders megamaru.ttf crisply regardless of text rendering path!
+                        uint dummy = 0;
+                        _fontMemHandle = AddFontMemResourceEx(ptr, (uint)fontBytes.Length, IntPtr.Zero, ref dummy);
                         _pfc.AddMemoryFont(ptr, fontBytes.Length);
                         Marshal.FreeCoTaskMem(ptr);
                         if (_pfc.Families.Length > 0) _brandFamily = _pfc.Families[0];
@@ -235,25 +244,34 @@ namespace OhiBoardInstaller
             }
             catch { }
 
+            Font titleFont = _brandFamily != null
+                ? new Font(_brandFamily, 22f, FontStyle.Regular)
+                : new Font("Microsoft YaHei UI", 18f, FontStyle.Bold);
+
             Label title = new Label
             {
                 Text = "OhiBoard",
                 ForeColor = Color.White,
-                Font = _brandFamily != null ? new Font(_brandFamily, 20f, FontStyle.Regular) : new Font("Microsoft YaHei UI", 18f, FontStyle.Bold),
+                Font = titleFont,
+                UseCompatibleTextRendering = true,
                 AutoSize = true,
-                Location = new Point(S(114), S(20))
+                Location = new Point(S(114), S(18))
             };
             header.Controls.Add(title);
 
-            // Place version badge dynamically to the right of measured OhiBoard wordmark
-            Size titleSize = TextRenderer.MeasureText(title.Text, title.Font);
+            // Place version badge dynamically to the right of GDI+ measured OhiBoard wordmark
+            int titleW;
+            using (Graphics g = CreateGraphics())
+            {
+                titleW = (int)Math.Ceiling(g.MeasureString(title.Text, title.Font).Width);
+            }
             Label ver = new Label
             {
                 Text = "v" + Program.AppVersion,
                 ForeColor = Color.FromArgb(167, 243, 208),
                 Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
                 AutoSize = true,
-                Location = new Point(S(114) + titleSize.Width + S(6), S(32))
+                Location = new Point(S(114) + titleW + S(6), S(33))
             };
             header.Controls.Add(ver);
 
@@ -309,10 +327,10 @@ namespace OhiBoardInstaller
             // Checkboxes with generous vertical spacing
             _chkDesktop = new CheckBox
             {
-                Text = "创建桌面快捷方式 (OhiBoard)",
+                Text = "创建桌面快捷方式",
                 Checked = true,
                 AutoSize = true,
-                Location = new Point(padX, S(210)),
+                Location = new Point(padX, S(208)),
                 ForeColor = Color.FromArgb(30, 41, 59)
             };
             Controls.Add(_chkDesktop);
@@ -322,17 +340,27 @@ namespace OhiBoardInstaller
                 Text = "创建开始菜单快捷方式",
                 Checked = true,
                 AutoSize = true,
-                Location = new Point(padX, S(240)),
+                Location = new Point(padX, S(236)),
                 ForeColor = Color.FromArgb(30, 41, 59)
             };
             Controls.Add(_chkStartMenu);
+
+            _chkInstallOhiDesktop = new CheckBox
+            {
+                Text = "安装 OhiDesktop 桌面小组件（桌面自定义应用 / 白板开关 / U盘检测）",
+                Checked = true,
+                AutoSize = true,
+                Location = new Point(padX, S(264)),
+                ForeColor = Color.FromArgb(30, 41, 59)
+            };
+            Controls.Add(_chkInstallOhiDesktop);
 
             _chkService = new CheckBox
             {
                 Text = "安装展台抬臂自启服务 (展开自动打开 OhiBoard)",
                 Checked = true,
                 AutoSize = true,
-                Location = new Point(padX, S(270)),
+                Location = new Point(padX, S(292)),
                 ForeColor = Color.FromArgb(30, 41, 59)
             };
             Controls.Add(_chkService);
@@ -342,7 +370,7 @@ namespace OhiBoardInstaller
                 Text = "安装完成后立即启动 OhiBoard",
                 Checked = true,
                 AutoSize = true,
-                Location = new Point(padX, S(300)),
+                Location = new Point(padX, S(320)),
                 ForeColor = Color.FromArgb(30, 41, 59)
             };
             Controls.Add(_chkLaunch);
@@ -353,14 +381,14 @@ namespace OhiBoardInstaller
                 Text = "准备就绪，点击“立即安装”开始。",
                 ForeColor = Color.FromArgb(100, 116, 139),
                 AutoSize = false,
-                Location = new Point(padX, S(340)),
+                Location = new Point(padX, S(362)),
                 Size = new Size(contentW, S(24))
             };
             Controls.Add(_statusLabel);
 
             _progress = new ProgressBar
             {
-                Location = new Point(padX, S(368)),
+                Location = new Point(padX, S(390)),
                 Size = new Size(contentW, S(14)),
                 Minimum = 0,
                 Maximum = 100
@@ -371,7 +399,7 @@ namespace OhiBoardInstaller
             int cancelW = S(84);
             int installW = S(132);
             int btnH = S(38);
-            int btnY = S(398);
+            int btnY = S(422);
 
             _closeBtn = new Button
             {
@@ -432,6 +460,7 @@ namespace OhiBoardInstaller
 
             bool makeDesktop = _chkDesktop.Checked;
             bool makeStartMenu = _chkStartMenu.Checked;
+            bool installOhiDesktop = _chkInstallOhiDesktop.Checked;
             bool installSvc = _chkService.Checked;
             bool launchAfter = _chkLaunch.Checked;
 
@@ -440,6 +469,7 @@ namespace OhiBoardInstaller
             _dirBox.Enabled = false;
             _chkDesktop.Enabled = false;
             _chkStartMenu.Enabled = false;
+            _chkInstallOhiDesktop.Enabled = false;
             _chkService.Enabled = false;
             _chkLaunch.Enabled = false;
 
@@ -447,7 +477,7 @@ namespace OhiBoardInstaller
             {
                 try
                 {
-                    PerformInstall(targetDir, makeDesktop, makeStartMenu, installSvc, launchAfter);
+                    PerformInstall(targetDir, makeDesktop, makeStartMenu, installOhiDesktop, installSvc, launchAfter);
                 }
                 catch (Exception ex)
                 {
@@ -476,10 +506,11 @@ namespace OhiBoardInstaller
             _statusLabel.Text = msg;
         }
 
-        private void PerformInstall(string targetDir, bool makeDesktop, bool makeStartMenu, bool installSvc, bool launchAfter)
+        private void PerformInstall(string targetDir, bool makeDesktop, bool makeStartMenu, bool installOhiDesktop, bool installSvc, bool launchAfter)
         {
             UpdateProgress(5, "正在停止旧进程与服务...");
             Program.KillProcessByName("OhiBoard");
+            Program.KillProcessByName("OhiDesktop");
             Program.RunHidden("sc.exe", "stop " + Program.ServiceName);
             Thread.Sleep(500);
 
@@ -504,6 +535,11 @@ namespace OhiBoardInstaller
                     {
                         string rel = entry.FullName.Replace('/', '\\').TrimStart('\\');
                         if (string.IsNullOrEmpty(rel)) continue;
+                        if (!installOhiDesktop && rel.IndexOf("OhiDesktop", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            done++;
+                            continue;
+                        }
                         string fullPath = Path.Combine(targetDir, rel);
 
                         if (entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\"))
@@ -583,6 +619,22 @@ namespace OhiBoardInstaller
             }
             catch { }
 
+            if (!installOhiDesktop)
+            {
+                string[] odFiles =
+                {
+                    Path.Combine(targetDir, "OhiDesktop.exe"),
+                    Path.Combine(targetDir, "core", "OhiDesktop.dll"),
+                    Path.Combine(targetDir, "core", "OhiDesktop.deps.json"),
+                    Path.Combine(targetDir, "core", "OhiDesktop.runtimeconfig.json"),
+                    Path.Combine(targetDir, "runtime", "OhiDesktop.exe")
+                };
+                foreach (string f in odFiles)
+                {
+                    try { if (File.Exists(f)) File.Delete(f); } catch { }
+                }
+            }
+
             // Create Shortcuts
             UpdateProgress(88, "正在创建快捷方式...");
             string desktopCompanionExe = Path.Combine(targetDir, "OhiDesktop.exe");
@@ -590,10 +642,10 @@ namespace OhiBoardInstaller
             {
                 string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "OhiBoard.lnk");
                 CreateShortcut(desktopLnk, mainExe, "", targetDir, "OhiBoard 教室无限白板与展台");
-                if (File.Exists(desktopCompanionExe))
+                if (installOhiDesktop && File.Exists(desktopCompanionExe))
                 {
                     string odLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "OhiDesktop.lnk");
-                    CreateShortcut(odLnk, desktopCompanionExe, "", targetDir, "OhiDesktop 教室桌面快捷栏（自定义应用 / 白板开关 / U盘检测）");
+                    CreateShortcut(odLnk, desktopCompanionExe, "", targetDir, "OhiDesktop 教室桌面小组件（自定义应用 / 白板开关 / U盘检测）");
                 }
             }
             if (makeStartMenu)
@@ -601,9 +653,9 @@ namespace OhiBoardInstaller
                 string smDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu), "Programs", Program.AppName);
                 Directory.CreateDirectory(smDir);
                 CreateShortcut(Path.Combine(smDir, "OhiBoard.lnk"), mainExe, "", targetDir, "OhiBoard 教室无限白板与展台");
-                if (File.Exists(desktopCompanionExe))
+                if (installOhiDesktop && File.Exists(desktopCompanionExe))
                 {
-                    CreateShortcut(Path.Combine(smDir, "OhiDesktop.lnk"), desktopCompanionExe, "", targetDir, "OhiDesktop 教室桌面快捷栏");
+                    CreateShortcut(Path.Combine(smDir, "OhiDesktop.lnk"), desktopCompanionExe, "", targetDir, "OhiDesktop 教室桌面小组件");
                 }
                 CreateShortcut(Path.Combine(smDir, "卸载 OhiBoard.lnk"), uninstallExe, "--uninstall", targetDir, "卸载 OhiBoard");
             }

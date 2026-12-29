@@ -9,7 +9,7 @@
         Background="Transparent"
         ResizeMode="NoResize"
         ShowInTaskbar="False"
-        Topmost="True"
+        Topmost="False"
         SizeToContent="WidthAndHeight"
         AllowDrop="True"
         Drop="Window_Drop"

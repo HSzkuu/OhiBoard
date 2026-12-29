@@ -104,7 +104,7 @@
                     </Border>
 
                     <CheckBox x:Name="ChkDarkTheme" Content="深色夜间黑板风格（默认浅色扁平白）" FontSize="12" Margin="0,5" Checked="CheckChanged" Unchecked="CheckChanged"/>
-                    <CheckBox x:Name="ChkTopmost" Content="始终置顶显示（方便在 PPT / 浏览器上方随时切白板和 U 盘）" FontSize="12" Margin="0,5" Checked="CheckChanged" Unchecked="CheckChanged"/>
+                    <CheckBox x:Name="ChkTopmost" Content="悬浮置顶显示（关闭时作为桌面小组件仅留在桌面层，不遮挡其他窗口）" FontSize="12" Margin="0,5" Checked="CheckChanged" Unchecked="CheckChanged"/>
                     <CheckBox x:Name="ChkShowLabels" Content="在图标下方显示应用名称文字" FontSize="12" Margin="0,5" Checked="CheckChanged" Unchecked="CheckChanged"/>
                     <CheckBox x:Name="ChkShowClock" Content="在桌面栏左侧显示实时时间与日期" FontSize="12" Margin="0,5" Checked="CheckChanged" Unchecked="CheckChanged"/>
                     <CheckBox x:Name="ChkAutoUsbPopup" Content="检测到新 U 盘插入时自动弹出快捷打开与安全弹出卡片" FontSize="12" Margin="0,5" Checked="CheckChanged" Unchecked="CheckChanged"/>
