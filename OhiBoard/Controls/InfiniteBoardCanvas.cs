@@ -1042,19 +1042,20 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             return;
         }
 
-        // Smart 2-finger pan/zoom vs simultaneous 2-student writing
+        // Smart 2-finger / 2-hand pan & zoom (works at ANY finger distance, including wide 2-hand dragging!)
+        // while still allowing simultaneous 2-student writing if the first finger is already actively writing.
         if (EnableTwoFingerPanZoom && _touches.Count == 2 && !isPalm)
         {
             var list = _touches.Values.ToList();
             if (!list[0].IsPalm && !list[1].IsPalm)
             {
                 double dist = (list[0].LastScreen - list[1].LastScreen).Length;
-                bool closeEnoughForOneHand = dist < 360.0 || CurrentTool == BoardTool.PanSelect;
-                bool firstStillFresh = (nowTicks - list[0].StartTicks) * InvTimestampFreqMs < 280.0
-                                       || (list[0].LastScreen - list[0].StartScreen).Length < 24.0
+                var older = list[0].StartTicks <= list[1].StartTicks ? list[0] : list[1];
+                bool olderStillFresh = (nowTicks - older.StartTicks) * InvTimestampFreqMs < 380.0
+                                       || (older.LastScreen - older.StartScreen).Length < 36.0
                                        || CurrentTool == BoardTool.PanSelect;
 
-                if (closeEnoughForOneHand && firstStillFresh)
+                if (olderStillFresh)
                 {
                     foreach (var t in list)
                     {
