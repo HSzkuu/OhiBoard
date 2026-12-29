@@ -14,14 +14,31 @@ public partial class SettingsOverlay : UserControl
     private AppSettings? _settings;
     private bool _suppress;
 
+    private static readonly string[] StartupPenSwatches =
+    [
+        "#FFFFFF", "#EF4444", "#2563EB", "#FACC15",
+        "#22C55E", "#111827", "#F97316", "#A855F7"
+    ];
+
+    private static readonly string[] StartupBgSwatches =
+    [
+        "#1B4332", "#14362B", "#14181F", "#16243E",
+        "#FFFFFF", "#F8F6F0", "#ECEFF4", "#FEF9C3"
+    ];
+
     public event Action? SettingsApplied;
+    public event Action? ApplyStartupDefaultsNowRequested;
+    public event Action? ApplyCameraDefaultsNowRequested;
     public event Action? ReconnectClassIslandRequested;
     public event Action<string>? ToastMessage;
 
     public SettingsOverlay()
     {
+        _suppress = true;
         InitializeComponent();
+        BuildStartupSwatchRows();
         SelectTab(0);
+        _suppress = false;
     }
 
     public void Open(AppSettings settings, ClassIslandSnapshot latestCi)
@@ -46,24 +63,141 @@ public partial class SettingsOverlay : UserControl
             : new SolidColorBrush(Color.FromRgb(148, 163, 184));
     }
 
+    private void BuildStartupSwatchRows()
+    {
+        StartupPenSwatchPanel.Children.Clear();
+        foreach (string hex in StartupPenSwatches)
+        {
+            Color c = ParseColor(hex, Colors.White);
+            var btn = CreateCircleSwatch(c, hex);
+            btn.Click += (_, _) =>
+            {
+                if (_settings == null) return;
+                _settings.StartupPenColor = hex;
+                UpdateStartupColorPreview();
+                _settings.SaveDebounced();
+            };
+            StartupPenSwatchPanel.Children.Add(btn);
+        }
+
+        StartupBgSwatchPanel.Children.Clear();
+        foreach (string hex in StartupBgSwatches)
+        {
+            Color c = ParseColor(hex, Color.FromRgb(27, 67, 50));
+            var btn = CreateCircleSwatch(c, hex);
+            btn.Click += (_, _) =>
+            {
+                if (_settings == null) return;
+                _settings.DefaultBoardColor = hex;
+                UpdateStartupColorPreview();
+                _settings.SaveDebounced();
+            };
+            StartupBgSwatchPanel.Children.Add(btn);
+        }
+    }
+
+    private static Button CreateCircleSwatch(Color c, string hex)
+    {
+        var tpl = new ControlTemplate(typeof(Button));
+        var bd = new FrameworkElementFactory(typeof(Border));
+        bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(12));
+        bd.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        bd.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        bd.SetBinding(Border.BorderThicknessProperty, new System.Windows.Data.Binding("BorderThickness") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        tpl.VisualTree = bd;
+
+        return new Button
+        {
+            Width = 24,
+            Height = 24,
+            Margin = new Thickness(0, 2, 6, 2),
+            Background = new SolidColorBrush(c),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(65, 15, 23, 42)),
+            BorderThickness = new Thickness(1.4),
+            Cursor = Cursors.Hand,
+            Tag = hex,
+            ToolTip = hex,
+            Template = tpl
+        };
+    }
+
+    private void UpdateStartupColorPreview()
+    {
+        if (_settings == null) return;
+        Color penC = ParseColor(_settings.StartupPenColor, Colors.White);
+        StartupPenHexText.Text = $"#{penC.R:X2}{penC.G:X2}{penC.B:X2}";
+        StartupPenColorPreview.Background = new SolidColorBrush(penC);
+        PrevStartupPenDot.Fill = new SolidColorBrush(penC);
+        PrevStartupHiDot.Fill = new SolidColorBrush(Color.FromArgb(170, penC.R, penC.G, penC.B));
+
+        foreach (UIElement el in StartupPenSwatchPanel.Children)
+        {
+            if (el is Button b && b.Tag is string hx)
+            {
+                bool active = hx.Equals(_settings.StartupPenColor, StringComparison.OrdinalIgnoreCase);
+                b.BorderBrush = active ? new SolidColorBrush(Color.FromRgb(37, 99, 235)) : new SolidColorBrush(Color.FromArgb(65, 15, 23, 42));
+                b.BorderThickness = new Thickness(active ? 2.4 : 1.4);
+            }
+        }
+
+        Color bgC = ParseColor(_settings.DefaultBoardColor, Color.FromRgb(27, 67, 50));
+        StartupBgColorPreview.Background = new SolidColorBrush(bgC);
+        foreach (UIElement el in StartupBgSwatchPanel.Children)
+        {
+            if (el is Button b && b.Tag is string hx)
+            {
+                bool active = hx.Equals(_settings.DefaultBoardColor, StringComparison.OrdinalIgnoreCase);
+                b.BorderBrush = active ? new SolidColorBrush(Color.FromRgb(37, 99, 235)) : new SolidColorBrush(Color.FromArgb(65, 15, 23, 42));
+                b.BorderThickness = new Thickness(active ? 2.4 : 1.4);
+            }
+        }
+    }
+
     private void LoadIntoUi(AppSettings s)
     {
         _suppress = true;
-        ChkCiSync.IsChecked = s.EnableClassIslandSync;
-        ChkTopClock.IsChecked = s.ShowTopClock;
-        ChkClockSec.IsChecked = s.ShowClockSeconds;
-        ChkClockDate.IsChecked = s.ShowClockDate;
-        ChkTopCourse.IsChecked = s.ShowTopCourse;
-        ChkCourseCountdown.IsChecked = s.ShowCourseCountdown;
-        ChkNextCourse.IsChecked = s.ShowNextCourse;
-        ChkCourseTeacher.IsChecked = s.ShowCourseTeacher;
-        HudOpacitySlider.Value = Math.Clamp(s.TopHudOpacity, 0.35, 1.0);
-        HudOpacityLabel.Text = $"顶栏透明度: {HudOpacitySlider.Value * 100:0}%";
 
+        // Tab 0: Visual Toolbar Layout & Scaling
+        SelectComboByTag(CmbMainDockPos, s.MainDockPosition, 0);
+        SldMainDockScale.Value = Math.Clamp(s.MainDockScale, 0.75, 1.35);
+        SelectComboByTag(CmbPageBarPos, s.PageBarPosition, 0);
+        SldPageBarScale.Value = Math.Clamp(s.PageBarScale, 0.75, 1.35);
+        SelectComboByTag(CmbUtilHudPos, s.UtilityHudPosition, 0);
+        SldUtilHudScale.Value = Math.Clamp(s.UtilityHudScale, 0.75, 1.35);
+        SelectComboByTag(CmbSwitchPos, s.SwitchBtnPosition, 0);
+        SldSwitchScale.Value = Math.Clamp(s.SwitchBtnScale, 0.80, 1.35);
+        SelectComboByTag(CmbTopHudPos, s.TopHudPosition, 0);
+        SldTopHudScale.Value = Math.Clamp(s.TopHudScale, 0.75, 1.35);
+        UpdateLayoutPreviewAndLabels();
+
+        // Tab 1: Startup Defaults & Ink
+        SelectComboByTag(CmbStartupBrush, s.StartupBrushStyle.ToString(), 0);
+        SldStartupPenSize.Value = Math.Clamp(s.StartupPenThickness, 1, 28);
+        SldStartupHiSize.Value = Math.Clamp(s.StartupHighlighterThickness, 10, 50);
+        SldStartupEraserSize.Value = Math.Clamp(s.StartupEraserRadius, 10, 90);
+        SelectComboByTag(CmbStartupPattern, s.DefaultPattern.ToString(), 0);
+        SelectComboByTag(CmbStabilizer, Math.Clamp(s.MicroStabilizerLevel, 0, 3).ToString(), 2);
         ChkTwoFingerPan.IsChecked = s.EnableTwoFingerPanZoom;
+        ChkPinchPanPriority.IsChecked = s.EnablePinchPanPriority;
         PalmThreshSlider.Value = Math.Clamp(s.PalmEraserThresholdPx, 18, 68);
         PalmThreshLabel.Text = $"手掌橡皮擦触发面积阈值: {PalmThreshSlider.Value:0} px";
-        ExportDirBox.Text = s.ResolveExportDirectory();
+        UpdateStartupColorPreview();
+        UpdateStartupSizePreviews();
+
+        // Tab 2: Camera Startup Params & Gestures
+        SelectComboByTag(CmbCamRes, $"{s.PreferredCameraWidth}x{s.PreferredCameraHeight}", 1);
+        SldCamStartupRot.Value = Math.Clamp(((s.DefaultCameraRotation % 360) + 360) % 360, 0, 360);
+        TxtCamStartupRot.Text = $"{SldCamStartupRot.Value:0}°";
+        ChkCamMirror.IsChecked = s.CameraMirrorH;
+        ChkCamAutoExp.IsChecked = s.CameraStartupAutoExposure;
+        ChkCamAutoFocus.IsChecked = s.CameraStartupAutoFocus;
+        ChkCamApplyTuning.IsChecked = s.CameraStartupApplyImageTuning;
+        SldCamBright.Value = Math.Clamp(s.CameraStartupBrightness, 0, 100);
+        TxtCamBright.Text = $"{SldCamBright.Value:0}%";
+        SldCamContrast.Value = Math.Clamp(s.CameraStartupContrast, 0, 100);
+        TxtCamContrast.Text = $"{SldCamContrast.Value:0}%";
+        CamTuningSlidersPanel.IsEnabled = s.CameraStartupApplyImageTuning;
+        CamTuningSlidersPanel.Opacity = s.CameraStartupApplyImageTuning ? 1.0 : 0.45;
 
         ChkEdgeRight.IsChecked = s.EnableEdgeSwipeRight;
         ChkEdgeBottom.IsChecked = s.EnableEdgeSwipeBottom;
@@ -72,15 +206,183 @@ public partial class SettingsOverlay : UserControl
         ChkCamWarm.IsChecked = s.KeepCameraWarm;
         ChkCamDocked.IsChecked = s.CameraDockedMode;
 
+        // Tab 3: ClassIsland
+        ChkCiSync.IsChecked = s.EnableClassIslandSync;
+        CiPortBox.Text = s.ClassIslandBridgePort.ToString();
+        ChkTopClock.IsChecked = s.ShowTopClock;
+        ChkClockSec.IsChecked = s.ShowClockSeconds;
+        ChkClockDate.IsChecked = s.ShowClockDate;
+        ChkTopCourse.IsChecked = s.ShowTopCourse;
+        ChkCourseCountdown.IsChecked = s.ShowCourseCountdown;
+        ChkNextCourse.IsChecked = s.ShowNextCourse;
+        ChkCourseTeacher.IsChecked = s.ShowCourseTeacher;
+        HudOpacitySlider.Value = Math.Clamp(s.TopHudOpacity, 0.35, 1.0);
+        HudOpacityLabel.Text = $"信息栏透明度: {HudOpacitySlider.Value * 100:0}%";
+
+        // Tab 4: System
         ChkStartFs.IsChecked = s.StartInFullscreen;
         ChkAntiHijack.IsChecked = s.AutoReassertFullscreen;
+        ExportDirBox.Text = s.ResolveExportDirectory();
+
         _suppress = false;
+    }
+
+    private void UpdateLayoutPreviewAndLabels()
+    {
+        if (TxtMainDockScale == null || PrevMainDock == null) return;
+
+        double mainS = SldMainDockScale.Value;
+        double pageS = SldPageBarScale.Value;
+        double utilS = SldUtilHudScale.Value;
+        double swS = SldSwitchScale.Value;
+        double hudS = SldTopHudScale.Value;
+
+        TxtMainDockScale.Text = $"{mainS * 100:0}%";
+        TxtPageBarScale.Text = $"{pageS * 100:0}%";
+        TxtUtilHudScale.Text = $"{utilS * 100:0}%";
+        TxtSwitchScale.Text = $"{swS * 100:0}%";
+        TxtTopHudScale.Text = $"{hudS * 100:0}%";
+
+        PrevMainScale.ScaleX = PrevMainScale.ScaleY = mainS;
+        PrevPageScale.ScaleX = PrevPageScale.ScaleY = pageS;
+        PrevUtilScale.ScaleX = PrevUtilScale.ScaleY = utilS;
+        PrevSwitchScale.ScaleX = PrevSwitchScale.ScaleY = swS;
+        PrevClockScale.ScaleX = PrevClockScale.ScaleY = hudS;
+        PrevCourseScale.ScaleX = PrevCourseScale.ScaleY = hudS;
+
+        string mainPos = GetSelectedTag(CmbMainDockPos, "BottomCenter");
+        switch (mainPos)
+        {
+            case "TopCenter": PrevMainDock.HorizontalAlignment = HorizontalAlignment.Center; PrevMainDock.VerticalAlignment = VerticalAlignment.Top; break;
+            case "BottomLeft": PrevMainDock.HorizontalAlignment = HorizontalAlignment.Left; PrevMainDock.VerticalAlignment = VerticalAlignment.Bottom; break;
+            case "BottomRight": PrevMainDock.HorizontalAlignment = HorizontalAlignment.Right; PrevMainDock.VerticalAlignment = VerticalAlignment.Bottom; break;
+            default: PrevMainDock.HorizontalAlignment = HorizontalAlignment.Center; PrevMainDock.VerticalAlignment = VerticalAlignment.Bottom; break;
+        }
+
+        ApplyPreviewCorner(PrevPageBar, GetSelectedTag(CmbPageBarPos, "BottomLeft"));
+        ApplyPreviewCorner(PrevUtilHud, GetSelectedTag(CmbUtilHudPos, "BottomRight"));
+
+        string swPos = GetSelectedTag(CmbSwitchPos, "RightCenter");
+        PrevSwitchBtn.Visibility = ChkEdgeRight?.IsChecked == false ? Visibility.Collapsed : Visibility.Visible;
+        switch (swPos)
+        {
+            case "LeftCenter": PrevSwitchBtn.HorizontalAlignment = HorizontalAlignment.Left; PrevSwitchBtn.VerticalAlignment = VerticalAlignment.Center; PrevSwitchBtn.Margin = new Thickness(0); break;
+            case "RightTop": PrevSwitchBtn.HorizontalAlignment = HorizontalAlignment.Right; PrevSwitchBtn.VerticalAlignment = VerticalAlignment.Top; PrevSwitchBtn.Margin = new Thickness(0, 26, 0, 0); break;
+            case "RightBottom": PrevSwitchBtn.HorizontalAlignment = HorizontalAlignment.Right; PrevSwitchBtn.VerticalAlignment = VerticalAlignment.Bottom; PrevSwitchBtn.Margin = new Thickness(0, 0, 0, 26); break;
+            default: PrevSwitchBtn.HorizontalAlignment = HorizontalAlignment.Right; PrevSwitchBtn.VerticalAlignment = VerticalAlignment.Center; PrevSwitchBtn.Margin = new Thickness(0); break;
+        }
+
+        string hudPos = GetSelectedTag(CmbTopHudPos, "TopStandard");
+        switch (hudPos)
+        {
+            case "TopSwapped":
+                ApplyPreviewCorner(PrevClockHud, "TopRight");
+                ApplyPreviewCorner(PrevCourseHud, "TopLeft");
+                PrevClockHud.Margin = new Thickness(0);
+                PrevCourseHud.Margin = new Thickness(0);
+                break;
+            case "BottomCorners":
+                ApplyPreviewCorner(PrevClockHud, "BottomLeft");
+                ApplyPreviewCorner(PrevCourseHud, "BottomRight");
+                PrevClockHud.Margin = new Thickness(0, 0, 0, 24);
+                PrevCourseHud.Margin = new Thickness(0, 0, 0, 24);
+                break;
+            default:
+                ApplyPreviewCorner(PrevClockHud, "TopLeft");
+                ApplyPreviewCorner(PrevCourseHud, "TopRight");
+                PrevClockHud.Margin = new Thickness(0);
+                PrevCourseHud.Margin = new Thickness(0);
+                break;
+        }
+    }
+
+    private static void ApplyPreviewCorner(FrameworkElement el, string pos)
+    {
+        switch (pos)
+        {
+            case "TopLeft": el.HorizontalAlignment = HorizontalAlignment.Left; el.VerticalAlignment = VerticalAlignment.Top; break;
+            case "TopRight": el.HorizontalAlignment = HorizontalAlignment.Right; el.VerticalAlignment = VerticalAlignment.Top; break;
+            case "BottomRight": el.HorizontalAlignment = HorizontalAlignment.Right; el.VerticalAlignment = VerticalAlignment.Bottom; break;
+            default: el.HorizontalAlignment = HorizontalAlignment.Left; el.VerticalAlignment = VerticalAlignment.Bottom; break;
+        }
+    }
+
+    private void UpdateStartupSizePreviews()
+    {
+        if (TxtStartupPenSize == null || PrevStartupPenDot == null) return;
+        double pen = SldStartupPenSize.Value;
+        double hi = SldStartupHiSize.Value;
+        double er = SldStartupEraserSize.Value;
+
+        TxtStartupPenSize.Text = $"{pen:0} px";
+        TxtStartupHiSize.Text = $"{hi:0} px";
+        TxtStartupEraserSize.Text = $"{er:0} px";
+
+        double penD = Math.Clamp(3.0 + (pen - 1.0) / 27.0 * 20.0, 3, 23);
+        PrevStartupPenDot.Width = PrevStartupPenDot.Height = penD;
+
+        double hiD = Math.Clamp(6.0 + (hi - 10.0) / 40.0 * 17.0, 6, 23);
+        PrevStartupHiDot.Width = PrevStartupHiDot.Height = hiD;
+
+        double erD = Math.Clamp(6.0 + (er - 10.0) / 80.0 * 18.0, 6, 24);
+        PrevStartupEraserDot.Width = PrevStartupEraserDot.Height = erD;
     }
 
     private void WriteBackAndNotify()
     {
         if (_suppress || _settings == null) return;
 
+        // Tab 0: Toolbar Layout & Scale
+        _settings.MainDockPosition = GetSelectedTag(CmbMainDockPos, "BottomCenter");
+        _settings.MainDockScale = SldMainDockScale.Value;
+        _settings.PageBarPosition = GetSelectedTag(CmbPageBarPos, "BottomLeft");
+        _settings.PageBarScale = SldPageBarScale.Value;
+        _settings.UtilityHudPosition = GetSelectedTag(CmbUtilHudPos, "BottomRight");
+        _settings.UtilityHudScale = SldUtilHudScale.Value;
+        _settings.SwitchBtnPosition = GetSelectedTag(CmbSwitchPos, "RightCenter");
+        _settings.SwitchBtnScale = SldSwitchScale.Value;
+        _settings.TopHudPosition = GetSelectedTag(CmbTopHudPos, "TopStandard");
+        _settings.TopHudScale = SldTopHudScale.Value;
+
+        // Tab 1: Startup Defaults & Touch
+        if (Enum.TryParse<BrushStyle>(GetSelectedTag(CmbStartupBrush, "Monoline"), out var bs))
+            _settings.StartupBrushStyle = bs;
+        _settings.StartupPenThickness = SldStartupPenSize.Value;
+        _settings.StartupHighlighterThickness = SldStartupHiSize.Value;
+        _settings.StartupEraserRadius = SldStartupEraserSize.Value;
+        if (Enum.TryParse<BackgroundPattern>(GetSelectedTag(CmbStartupPattern, "None"), out var pat))
+            _settings.DefaultPattern = pat;
+        if (int.TryParse(GetSelectedTag(CmbStabilizer, "2"), out int stab))
+            _settings.MicroStabilizerLevel = Math.Clamp(stab, 0, 3);
+        _settings.EnableTwoFingerPanZoom = ChkTwoFingerPan.IsChecked == true;
+        _settings.EnablePinchPanPriority = ChkPinchPanPriority.IsChecked == true;
+        _settings.PalmEraserThresholdPx = PalmThreshSlider.Value;
+
+        // Tab 2: Camera Startup Params & Gestures
+        string[] resParts = GetSelectedTag(CmbCamRes, "1920x1080").Split('x');
+        if (resParts.Length == 2 && int.TryParse(resParts[0], out int cw) && int.TryParse(resParts[1], out int ch))
+        {
+            _settings.PreferredCameraWidth = cw;
+            _settings.PreferredCameraHeight = ch;
+        }
+        _settings.DefaultCameraRotation = SldCamStartupRot.Value;
+        _settings.CameraMirrorH = ChkCamMirror.IsChecked == true;
+        _settings.CameraStartupAutoExposure = ChkCamAutoExp.IsChecked == true;
+        _settings.CameraStartupAutoFocus = ChkCamAutoFocus.IsChecked == true;
+        _settings.CameraStartupApplyImageTuning = ChkCamApplyTuning.IsChecked == true;
+        _settings.CameraStartupBrightness = (int)Math.Round(SldCamBright.Value);
+        _settings.CameraStartupContrast = (int)Math.Round(SldCamContrast.Value);
+        CamTuningSlidersPanel.IsEnabled = _settings.CameraStartupApplyImageTuning;
+        CamTuningSlidersPanel.Opacity = _settings.CameraStartupApplyImageTuning ? 1.0 : 0.45;
+
+        _settings.EnableEdgeSwipeRight = ChkEdgeRight.IsChecked == true;
+        _settings.EnableEdgeSwipeBottom = ChkEdgeBottom.IsChecked == true;
+        _settings.EnableHardwareArmLift = ChkHwArmLift.IsChecked == true;
+        _settings.CloseCameraOnFold = ChkHwCloseFold.IsChecked == true;
+        _settings.KeepCameraWarm = ChkCamWarm.IsChecked == true;
+        _settings.CameraDockedMode = ChkCamDocked.IsChecked == true;
+
+        // Tab 3: ClassIsland
         _settings.EnableClassIslandSync = ChkCiSync.IsChecked == true;
         _settings.ShowTopClock = ChkTopClock.IsChecked == true;
         _settings.ShowClockSeconds = ChkClockSec.IsChecked == true;
@@ -91,42 +393,124 @@ public partial class SettingsOverlay : UserControl
         _settings.ShowCourseTeacher = ChkCourseTeacher.IsChecked == true;
         _settings.TopHudOpacity = HudOpacitySlider.Value;
 
-        _settings.EnableTwoFingerPanZoom = ChkTwoFingerPan.IsChecked == true;
-        _settings.PalmEraserThresholdPx = PalmThreshSlider.Value;
-
-        _settings.EnableEdgeSwipeRight = ChkEdgeRight.IsChecked == true;
-        _settings.EnableEdgeSwipeBottom = ChkEdgeBottom.IsChecked == true;
-        _settings.EnableHardwareArmLift = ChkHwArmLift.IsChecked == true;
-        _settings.CloseCameraOnFold = ChkHwCloseFold.IsChecked == true;
-        _settings.KeepCameraWarm = ChkCamWarm.IsChecked == true;
-        _settings.CameraDockedMode = ChkCamDocked.IsChecked == true;
-
+        // Tab 4: System
         _settings.StartInFullscreen = ChkStartFs.IsChecked == true;
         _settings.AutoReassertFullscreen = ChkAntiHijack.IsChecked == true;
 
-        _settings.Save();
+        UpdateLayoutPreviewAndLabels();
+        _settings.SaveDebounced();
         SettingsApplied?.Invoke();
     }
 
     private void SettingChanged(object sender, RoutedEventArgs e) => WriteBackAndNotify();
+    private void LayoutSettingChanged(object sender, SelectionChangedEventArgs e) => WriteBackAndNotify();
+    private void StartupComboChanged(object sender, SelectionChangedEventArgs e) => WriteBackAndNotify();
+    private void CamStartupComboChanged(object sender, SelectionChangedEventArgs e) => WriteBackAndNotify();
+
+    private void LayoutSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppress) return;
+        UpdateLayoutPreviewAndLabels();
+        WriteBackAndNotify();
+    }
+
+    private void StartupSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppress) return;
+        UpdateStartupSizePreviews();
+        WriteBackAndNotify();
+    }
+
+    private void CamStartupSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppress) return;
+        if (TxtCamStartupRot != null && SldCamStartupRot != null)
+            TxtCamStartupRot.Text = $"{SldCamStartupRot.Value:0}°";
+        if (TxtCamBright != null && SldCamBright != null)
+            TxtCamBright.Text = $"{SldCamBright.Value:0}%";
+        if (TxtCamContrast != null && SldCamContrast != null)
+            TxtCamContrast.Text = $"{SldCamContrast.Value:0}%";
+        WriteBackAndNotify();
+    }
+
+    private void CamRotPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && double.TryParse(b.Tag?.ToString(), out double deg))
+        {
+            SldCamStartupRot.Value = deg;
+        }
+    }
 
     private void SliderSettingChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
+        if (_suppress) return;
         if (HudOpacityLabel != null && HudOpacitySlider != null)
-            HudOpacityLabel.Text = $"顶栏透明度: {HudOpacitySlider.Value * 100:0}%";
+            HudOpacityLabel.Text = $"信息栏透明度: {HudOpacitySlider.Value * 100:0}%";
         if (PalmThreshLabel != null && PalmThreshSlider != null)
             PalmThreshLabel.Text = $"手掌橡皮擦触发面积阈值: {PalmThreshSlider.Value:0} px";
         WriteBackAndNotify();
     }
 
+    private void ResetLayout_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settings == null) return;
+        var def = new AppSettings();
+        _settings.MainDockPosition = def.MainDockPosition;
+        _settings.MainDockScale = def.MainDockScale;
+        _settings.PageBarPosition = def.PageBarPosition;
+        _settings.PageBarScale = def.PageBarScale;
+        _settings.UtilityHudPosition = def.UtilityHudPosition;
+        _settings.UtilityHudScale = def.UtilityHudScale;
+        _settings.SwitchBtnPosition = def.SwitchBtnPosition;
+        _settings.SwitchBtnScale = def.SwitchBtnScale;
+        _settings.TopHudPosition = def.TopHudPosition;
+        _settings.TopHudScale = def.TopHudScale;
+        LoadIntoUi(_settings);
+        _settings.Save();
+        SettingsApplied?.Invoke();
+        ToastMessage?.Invoke("已恢复默认工具栏布局与大小");
+    }
+
+    private void ApplyStartupNow_Click(object sender, RoutedEventArgs e)
+    {
+        WriteBackAndNotify();
+        _settings?.Save();
+        ApplyStartupDefaultsNowRequested?.Invoke();
+    }
+
+    private void ApplyCamNow_Click(object sender, RoutedEventArgs e)
+    {
+        WriteBackAndNotify();
+        _settings?.Save();
+        ApplyCameraDefaultsNowRequested?.Invoke();
+    }
+
+    private void ApplyCiPort_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settings == null) return;
+        if (int.TryParse(CiPortBox.Text.Trim(), out int port) && port >= 1024 && port <= 65535)
+        {
+            _settings.ClassIslandBridgePort = port;
+            _settings.Save();
+            SettingsApplied?.Invoke();
+            ReconnectClassIslandRequested?.Invoke();
+            ToastMessage?.Invoke($"已切换 ClassIsland 桥接端口为 {port} 并尝试重连");
+        }
+        else
+        {
+            ToastMessage?.Invoke("请输入有效端口号 (1024 - 65535)");
+        }
+    }
+
     private void SelectTab(int index)
     {
-        PageCi.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
-        PageBoard.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
+        PageLayout.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
+        PageStartup.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
         PageCam.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
-        PageSys.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
+        PageCi.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
+        PageSys.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
 
-        Button[] btns = [NavCiBtn, NavBoardBtn, NavCamBtn, NavSysBtn];
+        Button[] btns = [NavLayoutBtn, NavStartupBtn, NavCamBtn, NavCiBtn, NavSysBtn];
         for (int i = 0; i < btns.Length; i++)
         {
             bool active = i == index;
@@ -147,7 +531,7 @@ public partial class SettingsOverlay : UserControl
     private void ReconnectCi_Click(object sender, RoutedEventArgs e)
     {
         ReconnectClassIslandRequested?.Invoke();
-        ToastMessage?.Invoke("正在尝试重新连接 ClassIsland IPC...");
+        ToastMessage?.Invoke("正在尝试重新连接 ClassIsland...");
     }
 
     private void PickExportDir_Click(object sender, RoutedEventArgs e)
@@ -194,13 +578,56 @@ public partial class SettingsOverlay : UserControl
     {
         if (_settings == null) return;
         var def = new AppSettings();
+        _settings.DefaultBoardColor = def.DefaultBoardColor;
+        _settings.DefaultPattern = def.DefaultPattern;
         _settings.DefaultPenColor = def.DefaultPenColor;
         _settings.DefaultBrushStyle = def.DefaultBrushStyle;
         _settings.DefaultPenThickness = def.DefaultPenThickness;
         _settings.DefaultHighlighterThickness = def.DefaultHighlighterThickness;
         _settings.DefaultEraserRadius = def.DefaultEraserRadius;
         _settings.RecentPenColors = new List<string>(def.RecentPenColors);
+
+        _settings.StartupPenColor = def.StartupPenColor;
+        _settings.StartupBrushStyle = def.StartupBrushStyle;
+        _settings.StartupPenThickness = def.StartupPenThickness;
+        _settings.StartupHighlighterThickness = def.StartupHighlighterThickness;
+        _settings.StartupEraserRadius = def.StartupEraserRadius;
+        _settings.StartupRecentColors = new List<string>(def.StartupRecentColors);
+
+        _settings.PalmEraserThresholdPx = def.PalmEraserThresholdPx;
+        _settings.EnableTwoFingerPanZoom = def.EnableTwoFingerPanZoom;
+        _settings.EnablePinchPanPriority = def.EnablePinchPanPriority;
+        _settings.MicroStabilizerLevel = def.MicroStabilizerLevel;
+
+        _settings.PreferredCameraWidth = def.PreferredCameraWidth;
+        _settings.PreferredCameraHeight = def.PreferredCameraHeight;
+        _settings.DefaultCameraRotation = def.DefaultCameraRotation;
+        _settings.CameraMirrorH = def.CameraMirrorH;
+        _settings.CameraStartupAutoExposure = def.CameraStartupAutoExposure;
+        _settings.CameraStartupAutoFocus = def.CameraStartupAutoFocus;
+        _settings.CameraStartupApplyImageTuning = def.CameraStartupApplyImageTuning;
+        _settings.CameraStartupBrightness = def.CameraStartupBrightness;
+        _settings.CameraStartupContrast = def.CameraStartupContrast;
+        _settings.EnableEdgeSwipeRight = def.EnableEdgeSwipeRight;
+        _settings.EnableEdgeSwipeBottom = def.EnableEdgeSwipeBottom;
+        _settings.EnableHardwareArmLift = def.EnableHardwareArmLift;
+        _settings.CloseCameraOnFold = def.CloseCameraOnFold;
+        _settings.KeepCameraWarm = def.KeepCameraWarm;
+        _settings.CameraDockedMode = def.CameraDockedMode;
+
+        _settings.MainDockPosition = def.MainDockPosition;
+        _settings.MainDockScale = def.MainDockScale;
+        _settings.PageBarPosition = def.PageBarPosition;
+        _settings.PageBarScale = def.PageBarScale;
+        _settings.UtilityHudPosition = def.UtilityHudPosition;
+        _settings.UtilityHudScale = def.UtilityHudScale;
+        _settings.SwitchBtnPosition = def.SwitchBtnPosition;
+        _settings.SwitchBtnScale = def.SwitchBtnScale;
+        _settings.TopHudPosition = def.TopHudPosition;
+        _settings.TopHudScale = def.TopHudScale;
+
         _settings.EnableClassIslandSync = def.EnableClassIslandSync;
+        _settings.ClassIslandBridgePort = def.ClassIslandBridgePort;
         _settings.ShowTopClock = def.ShowTopClock;
         _settings.ShowClockSeconds = def.ShowClockSeconds;
         _settings.ShowClockDate = def.ShowClockDate;
@@ -209,21 +636,43 @@ public partial class SettingsOverlay : UserControl
         _settings.ShowNextCourse = def.ShowNextCourse;
         _settings.ShowCourseTeacher = def.ShowCourseTeacher;
         _settings.TopHudOpacity = def.TopHudOpacity;
-        _settings.EnableTwoFingerPanZoom = def.EnableTwoFingerPanZoom;
-        _settings.PalmEraserThresholdPx = def.PalmEraserThresholdPx;
-        _settings.EnableEdgeSwipeRight = def.EnableEdgeSwipeRight;
-        _settings.EnableEdgeSwipeBottom = def.EnableEdgeSwipeBottom;
-        _settings.EnableHardwareArmLift = def.EnableHardwareArmLift;
-        _settings.CloseCameraOnFold = def.CloseCameraOnFold;
-        _settings.KeepCameraWarm = def.KeepCameraWarm;
-        _settings.CameraDockedMode = def.CameraDockedMode;
+
         _settings.StartInFullscreen = def.StartInFullscreen;
         _settings.AutoReassertFullscreen = def.AutoReassertFullscreen;
         _settings.ExportDirectory = "";
+
         LoadIntoUi(_settings);
         _settings.Save();
         SettingsApplied?.Invoke();
         ToastMessage?.Invoke("已恢复全部默认设置");
+    }
+
+    private static void SelectComboByTag(ComboBox cb, string? tag, int fallbackIndex)
+    {
+        for (int i = 0; i < cb.Items.Count; i++)
+        {
+            if (cb.Items[i] is ComboBoxItem item &&
+                string.Equals(item.Tag?.ToString(), tag, StringComparison.OrdinalIgnoreCase))
+            {
+                cb.SelectedIndex = i;
+                return;
+            }
+        }
+        if (cb.Items.Count > 0)
+            cb.SelectedIndex = Math.Clamp(fallbackIndex, 0, cb.Items.Count - 1);
+    }
+
+    private static string GetSelectedTag(ComboBox? cb, string fallback)
+    {
+        if (cb?.SelectedItem is ComboBoxItem item && item.Tag is string s && !string.IsNullOrWhiteSpace(s))
+            return s;
+        return fallback;
+    }
+
+    private static Color ParseColor(string hex, Color fallback)
+    {
+        try { return (Color)ColorConverter.ConvertFromString(hex); }
+        catch { return fallback; }
     }
 
     private static void OpenFolder(string path)

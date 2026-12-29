@@ -43,6 +43,9 @@
                 BorderThickness="1.2"
                 CornerRadius="11"
                 Padding="4,3">
+            <Border.LayoutTransform>
+                <ScaleTransform x:Name="PageBarScale" ScaleX="1" ScaleY="1"/>
+            </Border.LayoutTransform>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Button Style="{StaticResource PillButtonStyle}" MinWidth="28" Height="32" Click="PrevPage_Click">
                     <ctrl:LucideIcon Kind="ChevronLeft" Width="14" Height="14"/>
@@ -69,6 +72,9 @@
                 BorderThickness="1.2"
                 CornerRadius="12"
                 Padding="6,4">
+            <Border.LayoutTransform>
+                <ScaleTransform x:Name="MainDockScale" ScaleX="1" ScaleY="1"/>
+            </Border.LayoutTransform>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
 
                 <!-- 3 Quick / Recent Pen Color Dots (Default: White, Red, Blue) directly to the left of Pen -->
@@ -152,15 +158,49 @@
         <!-- Anchored Popover Canvas (Background=null so writing/erasing on canvas immediately dismisses menu AND draws in one stroke!) -->
         <Canvas x:Name="PopoverBackdrop" Visibility="Collapsed" Background="{x:Null}">
 
-            <!-- Pen Brush Style, Color & Thickness Popover -->
+            <!-- Pen Brush Style, Color & Visual Thickness Popover -->
             <StackPanel x:Name="PenPopover" Visibility="Collapsed" Width="280">
                 <ctrl:ColorPickerPopup x:Name="PenColorPicker"/>
                 <ctrl:BrushPickerStrip x:Name="PenBrushPicker" Margin="0,6,0,0"/>
-                <Border Background="#FCFFFFFF" BorderBrush="#2E0F172A" BorderThickness="1.2" CornerRadius="12" Padding="11,8" Margin="0,6,0,0">
-                    <DockPanel>
-                        <TextBlock x:Name="ThicknessLabel" Text="笔触粗细: 6" Foreground="#334155" FontSize="11" FontWeight="SemiBold" Width="76" VerticalAlignment="Center"/>
-                        <Slider x:Name="ThicknessSlider" Minimum="1" Maximum="36" Value="6" ValueChanged="ThicknessSlider_ValueChanged" VerticalAlignment="Center"/>
-                    </DockPanel>
+                <Border x:Name="PenThicknessCard" Background="#FCFFFFFF" BorderBrush="#2E0F172A" BorderThickness="1.2" CornerRadius="12" Padding="11,9" Margin="0,6,0,0">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,7">
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="PenThicknessTitle" Text="画笔粗细" Foreground="#0F172A" FontSize="11.5" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="ThicknessLabel" Text="6 px" Foreground="#2563EB" FontSize="11" FontWeight="SemiBold" Margin="0,1,0,0"/>
+                            </StackPanel>
+                            <Border x:Name="PenThicknessPreviewWell" Width="36" Height="36" CornerRadius="9" Background="#1E293B" BorderBrush="#330F172A" BorderThickness="1" HorizontalAlignment="Right">
+                                <Ellipse x:Name="PenThicknessPreviewDot" Width="8" Height="8" Fill="White" Stroke="#44000000" StrokeThickness="0.6" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                        <UniformGrid Columns="4" Margin="0,0,0,7">
+                            <Button x:Name="PenSizeBtn0" Style="{StaticResource PillButtonStyle}" Background="#F8FAFC" Height="32" Margin="0,0,2,0" Padding="2" Click="PenSizePreset_Click" Tag="0">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Ellipse Width="5" Height="5" Fill="#475569" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                    <TextBlock x:Name="PenSizeTxt0" Text="3" FontSize="10" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="PenSizeBtn1" Style="{StaticResource PillButtonStyle}" Background="#F8FAFC" Height="32" Margin="2,0" Padding="2" Click="PenSizePreset_Click" Tag="1">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Ellipse Width="8" Height="8" Fill="#475569" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                    <TextBlock x:Name="PenSizeTxt1" Text="6" FontSize="10" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="PenSizeBtn2" Style="{StaticResource PillButtonStyle}" Background="#F8FAFC" Height="32" Margin="2,0" Padding="2" Click="PenSizePreset_Click" Tag="2">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Ellipse Width="11" Height="11" Fill="#475569" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                    <TextBlock x:Name="PenSizeTxt2" Text="11" FontSize="10" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="PenSizeBtn3" Style="{StaticResource PillButtonStyle}" Background="#F8FAFC" Height="32" Margin="2,0,0,0" Padding="2" Click="PenSizePreset_Click" Tag="3">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Ellipse Width="15" Height="15" Fill="#475569" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                    <TextBlock x:Name="PenSizeTxt3" Text="18" FontSize="10" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                        </UniformGrid>
+                        <Slider x:Name="ThicknessSlider" Minimum="1" Maximum="28" Value="6" ValueChanged="ThicknessSlider_ValueChanged" VerticalAlignment="Center"/>
+                    </StackPanel>
                 </Border>
             </StackPanel>
 
@@ -168,7 +208,7 @@
             <ctrl:ColorPickerPopup x:Name="BgColorPicker" Visibility="Collapsed" Width="280"/>
 
             <!-- Eraser Size + Slide-to-Clear Popover -->
-            <ctrl:EraserPopover x:Name="BoardEraserPopover" Visibility="Collapsed" Width="236"/>
+            <ctrl:EraserPopover x:Name="BoardEraserPopover" Visibility="Collapsed" Width="252"/>
 
             <!-- Shapes Popover (Clean Header + 4 Crisp Icon Tiles) -->
             <Border x:Name="ShapePopover" Visibility="Collapsed" Width="232"
@@ -382,6 +422,9 @@
                 CornerRadius="10"
                 Padding="11,5"
                 IsHitTestVisible="False">
+            <Border.LayoutTransform>
+                <ScaleTransform x:Name="TopClockScale" ScaleX="1" ScaleY="1"/>
+            </Border.LayoutTransform>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <TextBlock x:Name="ClockTimeText" Text="00:00" Foreground="White" FontSize="18" FontWeight="Bold" FontFamily="Consolas, Segoe UI" VerticalAlignment="Center"/>
                 <TextBlock x:Name="ClockDateText" Text="" Foreground="#CBD5E1" FontSize="11" Margin="8,2,0,0" VerticalAlignment="Center"/>
@@ -400,6 +443,9 @@
                 CornerRadius="10"
                 Padding="11,5"
                 IsHitTestVisible="False">
+            <Border.LayoutTransform>
+                <ScaleTransform x:Name="TopCourseScale" ScaleX="1" ScaleY="1"/>
+            </Border.LayoutTransform>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Ellipse x:Name="CourseStateDot" Width="8" Height="8" Fill="#22C55E" Margin="0,0,7,0" VerticalAlignment="Center"/>
                 <TextBlock x:Name="CourseMainText" Text="" Foreground="White" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
@@ -417,6 +463,9 @@
                 BorderThickness="1.2"
                 CornerRadius="11"
                 Padding="4,3">
+            <Border.LayoutTransform>
+                <ScaleTransform x:Name="BottomRightHudScale" ScaleX="1" ScaleY="1"/>
+            </Border.LayoutTransform>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Ellipse x:Name="HwDot" Width="6" Height="6" Fill="#CBD5E1" Margin="5,0,2,0" ToolTip="展台硬件抬臂联动状态"/>
                 <Button x:Name="ZoomResetBtn" Style="{StaticResource PillButtonStyle}" Height="32" ToolTip="点击回到画布原点 (100%)" Click="ResetView_Click">
@@ -445,13 +494,16 @@
                 Cursor="Hand"
                 ToolTip="点击切换展台 / 白板（仅按钮点击响应，不误触滑动）"
                 Click="RightEdgeSwitch_Click">
+            <Button.LayoutTransform>
+                <ScaleTransform x:Name="RightEdgeSwitchScale" ScaleX="1" ScaleY="1"/>
+            </Button.LayoutTransform>
             <Button.Template>
                 <ControlTemplate TargetType="Button">
                     <Border x:Name="Bd"
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="12,0,0,12">
+                            CornerRadius="10">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>

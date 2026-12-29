@@ -99,12 +99,13 @@ public partial class MainWindow : Window
         BoardCanvas.EraserRadius = _settings.DefaultEraserRadius;
         BoardCanvas.PalmEraserThresholdPx = _settings.PalmEraserThresholdPx;
         BoardCanvas.EnableTwoFingerPanZoom = _settings.EnableTwoFingerPanZoom;
+        BoardCanvas.EnablePinchPanPriority = _settings.EnablePinchPanPriority;
+        BoardCanvas.MicroStabilizerLevel = Math.Clamp(_settings.MicroStabilizerLevel, 0, 3);
         _isFullscreen = _settings.StartInFullscreen;
 
         PenColorDot.Fill = new SolidColorBrush(BoardCanvas.PenColor);
         RebuildQuickColorBar();
-        ThicknessSlider.Value = BoardCanvas.PenThickness;
-        ThicknessLabel.Text = $"笔触粗细: {BoardCanvas.PenThickness:0}";
+        UpdatePenThicknessVisuals();
         HwArmLiftCheck.IsChecked = _settings.EnableHardwareArmLift;
         HwCloseOnFoldCheck.IsChecked = _settings.CloseCameraOnFold;
 
@@ -123,6 +124,7 @@ public partial class MainWindow : Window
         {
             ApplyPenColor(c, recordRecent: true);
             PenBrushPicker.Configure(BoardCanvas.PenBrush, c);
+            UpdatePenThicknessVisuals();
         };
         PenBrushPicker.BrushSelected += style =>
         {
@@ -170,14 +172,34 @@ public partial class MainWindow : Window
         };
         CameraStage.ToggleDockModeRequested += ToggleCameraDockMode;
         CameraStage.OpenCompareRequested += () => OpenCompareView();
+        CameraStage.OpenSettingsRequested += () =>
+        {
+            CameraStage.ClosePopoversPublic();
+            SettingsModal.Open(_settings, _ciBridge.Latest);
+        };
         CameraStage.ToastMessage += ShowToast;
         CameraStage.InkPreferencesChanged += SyncInkFromSettings;
         ClassroomWidgets.ToastMessage += ShowToast;
         SettingsModal.ToastMessage += ShowToast;
         SettingsModal.SettingsApplied += ApplyAllSettingsLive;
+        SettingsModal.ApplyStartupDefaultsNowRequested += () =>
+        {
+            ApplyFreshStartupInkDefaults(_settings);
+            SyncInkFromSettings();
+            CameraStage.SyncInkFromSettings();
+            BoardCanvas.SetBackgroundColor(ParseColor(_settings.DefaultBoardColor, Color.FromRgb(27, 67, 50)));
+            BoardCanvas.SetBackgroundPattern(_settings.DefaultPattern);
+            ShowToast("已将启动默认画笔与白板配置立即应用到当前画板");
+        };
+        SettingsModal.ApplyCameraDefaultsNowRequested += () =>
+        {
+            CameraStage.ApplyStartupCameraSettingsNow();
+            ShowToast("已将展台启动参数立即应用");
+        };
         SettingsModal.ReconnectClassIslandRequested += () => _ciBridge.ForceReconnect();
 
         // Start ClassIsland real-time IPC bridge + Top-Left live clock
+        _ciBridge.PreferredPort = _settings.ClassIslandBridgePort;
         _ciBridge.Enabled = _settings.EnableClassIslandSync;
         _ciBridge.SnapshotUpdated += snap => Dispatcher.BeginInvoke(() => UpdateClassIslandHud(snap));
         _ciBridge.Start();
@@ -617,28 +639,31 @@ public partial class MainWindow : Window
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             if (fromRight)
             {
-                double startX = Math.Max(420, ActualWidth * 0.42);
-                var anim = new DoubleAnimation(startX, 0, TimeSpan.FromMilliseconds(240))
+                double startX = Math.Max(420, ActualWidth * 0.46);
+                var anim = new DoubleAnimation(startX, 0, TimeSpan.FromMilliseconds(230))
                 {
                     EasingFunction = ease,
                     FillBehavior = FillBehavior.Stop
                 };
+                Timeline.SetDesiredFrameRate(anim, 60);
                 anim.Completed += (_, _) => { CameraSlideTransform.X = 0; };
                 CameraSlideTransform.BeginAnimation(TranslateTransform.XProperty, anim);
             }
             else
             {
-                double startY = Math.Max(320, ActualHeight * 0.42);
-                var anim = new DoubleAnimation(startY, 0, TimeSpan.FromMilliseconds(240))
+                double startY = Math.Max(320, ActualHeight * 0.46);
+                var anim = new DoubleAnimation(startY, 0, TimeSpan.FromMilliseconds(230))
                 {
                     EasingFunction = ease,
                     FillBehavior = FillBehavior.Stop
                 };
+                Timeline.SetDesiredFrameRate(anim, 60);
                 anim.Completed += (_, _) => { CameraSlideTransform.Y = 0; };
                 CameraSlideTransform.BeginAnimation(TranslateTransform.YProperty, anim);
             }
 
-            var fadeIn = new DoubleAnimation(0.25, 1.0, TimeSpan.FromMilliseconds(200)) { FillBehavior = FillBehavior.Stop };
+            var fadeIn = new DoubleAnimation(0.15, 1.0, TimeSpan.FromMilliseconds(190)) { FillBehavior = FillBehavior.Stop };
+            Timeline.SetDesiredFrameRate(fadeIn, 60);
             fadeIn.Completed += (_, _) => { CameraFullscreenHost.Opacity = 1.0; };
             CameraFullscreenHost.BeginAnimation(OpacityProperty, fadeIn);
         }
@@ -656,6 +681,10 @@ public partial class MainWindow : Window
         RightEdgeArrow.Kind = "Camera";
         if (RightEdgeText != null) RightEdgeText.Text = "展\n台";
 
+        // Immediately stop UI-thread WriteableBitmap frame uploads BEFORE animating so
+        // 1080p/4K camera frame copies NEVER cause a mid-animation hitch!
+        CameraStage.PausePresentationForTransition();
+
         if (_cameraDocked || CameraFullscreenHost.Visibility != Visibility.Visible)
         {
             DockedCameraBorder.Visibility = Visibility.Collapsed;
@@ -666,34 +695,36 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Smooth slide-out animation back to whiteboard!
+        // Reveal whiteboard chrome underneath and glide CameraFullscreenHost smoothly out at 60fps
         SetWhiteboardChromeVisible(true);
         CameraSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
         CameraSlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
         CameraFullscreenHost.BeginAnimation(OpacityProperty, null);
 
-        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
         DoubleAnimation slideOut;
         DependencyProperty prop;
         if (toRight)
         {
             prop = TranslateTransform.XProperty;
-            slideOut = new DoubleAnimation(0, Math.Max(420, ActualWidth * 0.42), TimeSpan.FromMilliseconds(200))
+            double endX = Math.Max(480, ActualWidth * 0.56);
+            slideOut = new DoubleAnimation(0, endX, TimeSpan.FromMilliseconds(220))
             {
-                EasingFunction = ease,
+                EasingFunction = easeOut,
                 FillBehavior = FillBehavior.Stop
             };
         }
         else
         {
-            // Match upward swipe direction: glide upward (0 -> -Y) with the same smooth EaseOut curve!
             prop = TranslateTransform.YProperty;
-            slideOut = new DoubleAnimation(0, -Math.Max(320, ActualHeight * 0.42), TimeSpan.FromMilliseconds(240))
+            double endY = -Math.Max(360, ActualHeight * 0.56);
+            slideOut = new DoubleAnimation(0, endY, TimeSpan.FromMilliseconds(220))
             {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                EasingFunction = easeOut,
                 FillBehavior = FillBehavior.Stop
             };
         }
+        Timeline.SetDesiredFrameRate(slideOut, 60);
 
         slideOut.Completed += (_, _) =>
         {
@@ -707,7 +738,12 @@ public partial class MainWindow : Window
             }
         };
 
-        var fadeOut = new DoubleAnimation(1.0, 0.0, TimeSpan.FromMilliseconds(180)) { FillBehavior = FillBehavior.Stop };
+        var fadeOut = new DoubleAnimation(1.0, 0.0, TimeSpan.FromMilliseconds(200))
+        {
+            EasingFunction = easeOut,
+            FillBehavior = FillBehavior.Stop
+        };
+        Timeline.SetDesiredFrameRate(fadeOut, 60);
         CameraSlideTransform.BeginAnimation(prop, slideOut);
         CameraFullscreenHost.BeginAnimation(OpacityProperty, fadeOut);
     }
@@ -757,18 +793,24 @@ public partial class MainWindow : Window
 
         if (recordRecent)
         {
-            if (_editingQuickSlotIndex >= 0 && _editingQuickSlotIndex < _recentPenColors.Count)
+            // Zero-duplicate rule: if the chosen color already exists in the 3 quick slots,
+            // switch directly to that existing slot without duplicating it!
+            int existingIdx = _recentPenColors.FindIndex(x => x.R == c.R && x.G == c.G && x.B == c.B);
+            if (existingIdx >= 0)
+            {
+                if (_editingQuickSlotIndex >= 0)
+                {
+                    _editingQuickSlotIndex = existingIdx;
+                }
+            }
+            else if (_editingQuickSlotIndex >= 0 && _editingQuickSlotIndex < _recentPenColors.Count)
             {
                 _recentPenColors[_editingQuickSlotIndex] = c;
             }
             else
             {
-                bool exists = _recentPenColors.Any(x => x.R == c.R && x.G == c.G && x.B == c.B);
-                if (!exists)
-                {
-                    _recentPenColors.Insert(0, c);
-                    while (_recentPenColors.Count > 3) _recentPenColors.RemoveAt(_recentPenColors.Count - 1);
-                }
+                _recentPenColors.Insert(0, c);
+                while (_recentPenColors.Count > 3) _recentPenColors.RemoveAt(_recentPenColors.Count - 1);
             }
             _settings.RecentPenColors = _recentPenColors.Select(x => $"#{x.R:X2}{x.G:X2}{x.B:X2}").ToList();
         }
@@ -800,19 +842,7 @@ public partial class MainWindow : Window
             }
 
             PenColorDot.Fill = new SolidColorBrush(BoardCanvas.PenColor);
-            if (ThicknessSlider != null && ThicknessLabel != null)
-            {
-                if (BoardCanvas.CurrentTool == BoardTool.Highlighter)
-                {
-                    ThicknessSlider.Value = BoardCanvas.HighlighterThickness;
-                    ThicknessLabel.Text = $"荧光笔宽度: {BoardCanvas.HighlighterThickness:0}";
-                }
-                else
-                {
-                    ThicknessSlider.Value = BoardCanvas.PenThickness;
-                    ThicknessLabel.Text = $"画笔粗细: {BoardCanvas.PenThickness:0}";
-                }
-            }
+            UpdatePenThicknessVisuals();
             RebuildQuickColorBar();
         }
         finally
@@ -867,14 +897,10 @@ public partial class MainWindow : Window
                     }
                     else
                     {
-                        bool isHi = BoardCanvas.CurrentTool == BoardTool.Highlighter;
-                        PenColorPicker.Configure($"自定义快捷颜色 #{slotIdx + 1}", col, PenColorPresets, showPatterns: false);
-                        PenBrushPicker.Visibility = isHi ? Visibility.Collapsed : Visibility.Visible;
-                        if (!isHi) PenBrushPicker.Configure(BoardCanvas.PenBrush, col);
-                        ThicknessSlider.Minimum = isHi ? 10 : 1;
-                        ThicknessSlider.Maximum = isHi ? 50 : 28;
-                        ThicknessSlider.Value = isHi ? BoardCanvas.HighlighterThickness : BoardCanvas.PenThickness;
-                        ThicknessLabel.Text = isHi ? $"荧光笔宽度: {BoardCanvas.HighlighterThickness:0}" : $"画笔粗细: {BoardCanvas.PenThickness:0}";
+                        // Color-only popover when tapping an already-selected quick color dot!
+                        PenColorPicker.Configure($"切换快捷颜色 #{slotIdx + 1}", col, PenColorPresets, showPatterns: false);
+                        PenBrushPicker.Visibility = Visibility.Collapsed;
+                        PenThicknessCard.Visibility = Visibility.Collapsed;
                         OpenPopover(PenPopover, outer);
                         _editingQuickSlotIndex = slotIdx;
                     }
@@ -903,19 +929,70 @@ public partial class MainWindow : Window
         RebuildQuickColorBar();
     }
 
+    private static readonly double[] PenSizePresets = [3, 6, 11, 18];
+    private static readonly double[] HiSizePresets = [14, 24, 36, 48];
+
+    private void UpdatePenThicknessVisuals()
+    {
+        if (ThicknessSlider == null || ThicknessLabel == null || PenThicknessPreviewDot == null) return;
+        bool isHi = BoardCanvas.CurrentTool == BoardTool.Highlighter;
+        double val = isHi ? BoardCanvas.HighlighterThickness : BoardCanvas.PenThickness;
+        double[] presets = isHi ? HiSizePresets : PenSizePresets;
+
+        _suppressInkSync = true;
+        ThicknessSlider.Minimum = isHi ? 10 : 1;
+        ThicknessSlider.Maximum = isHi ? 50 : 28;
+        ThicknessSlider.Value = Math.Clamp(val, ThicknessSlider.Minimum, ThicknessSlider.Maximum);
+        _suppressInkSync = false;
+
+        if (PenThicknessTitle != null) PenThicknessTitle.Text = isHi ? "荧光笔宽度" : "画笔粗细";
+        ThicknessLabel.Text = $"{val:0} px";
+
+        double previewD = isHi
+            ? Math.Clamp(8.0 + (val - 10.0) / 40.0 * 22.0, 8, 30)
+            : Math.Clamp(3.0 + (val - 1.0) / 27.0 * 25.0, 3, 28);
+        PenThicknessPreviewDot.Width = previewD;
+        PenThicknessPreviewDot.Height = previewD;
+        Color c = BoardCanvas.PenColor;
+        PenThicknessPreviewDot.Fill = new SolidColorBrush(isHi ? Color.FromArgb(170, c.R, c.G, c.B) : c);
+        bool isDark = (c.R * 0.299 + c.G * 0.587 + c.B * 0.114) < 80;
+        if (PenThicknessPreviewWell != null)
+            PenThicknessPreviewWell.Background = new SolidColorBrush(isDark ? Color.FromRgb(241, 245, 249) : Color.FromRgb(30, 41, 59));
+
+        Button[] btns = [PenSizeBtn0, PenSizeBtn1, PenSizeBtn2, PenSizeBtn3];
+        TextBlock[] txts = [PenSizeTxt0, PenSizeTxt1, PenSizeTxt2, PenSizeTxt3];
+        for (int i = 0; i < 4; i++)
+        {
+            if (txts[i] != null) txts[i].Text = $"{presets[i]:0}";
+            if (btns[i] != null)
+            {
+                bool active = Math.Abs(val - presets[i]) < (isHi ? 3.5 : 1.5);
+                btns[i].Background = active ? new SolidColorBrush(Color.FromRgb(235, 243, 255)) : new SolidColorBrush(Color.FromRgb(248, 250, 252));
+                btns[i].Foreground = active ? new SolidColorBrush(Color.FromRgb(37, 99, 235)) : new SolidColorBrush(Color.FromRgb(51, 65, 85));
+            }
+        }
+    }
+
+    private void PenSizePreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && int.TryParse(b.Tag?.ToString(), out int idx) && idx >= 0 && idx < 4)
+        {
+            double[] presets = BoardCanvas.CurrentTool == BoardTool.Highlighter ? HiSizePresets : PenSizePresets;
+            ThicknessSlider.Value = presets[idx];
+        }
+    }
+
     private void ToolPen_Click(object sender, RoutedEventArgs e)
     {
         bool alreadyActive = BoardCanvas.CurrentTool == BoardTool.Pen;
         SelectTool(BoardTool.Pen);
         if (alreadyActive && PenPopover.Visibility != Visibility.Visible)
         {
-            PenColorPicker.Configure("画笔颜色（常用：白 / 红 / 蓝）", BoardCanvas.PenColor, PenColorPresets, showPatterns: false);
+            PenColorPicker.Configure("画笔颜色", BoardCanvas.PenColor, PenColorPresets, showPatterns: false);
             PenBrushPicker.Visibility = Visibility.Visible;
             PenBrushPicker.Configure(BoardCanvas.PenBrush, BoardCanvas.PenColor);
-            ThicknessSlider.Minimum = 1;
-            ThicknessSlider.Maximum = 28;
-            ThicknessSlider.Value = BoardCanvas.PenThickness;
-            ThicknessLabel.Text = $"画笔粗细: {BoardCanvas.PenThickness:0}";
+            PenThicknessCard.Visibility = Visibility.Visible;
+            UpdatePenThicknessVisuals();
             OpenPopover(PenPopover, ToolPenBtn);
         }
         else
@@ -932,10 +1009,8 @@ public partial class MainWindow : Window
         {
             PenColorPicker.Configure("荧光笔颜色", BoardCanvas.PenColor, PenColorPresets, showPatterns: false);
             PenBrushPicker.Visibility = Visibility.Collapsed;
-            ThicknessSlider.Minimum = 10;
-            ThicknessSlider.Maximum = 50;
-            ThicknessSlider.Value = BoardCanvas.HighlighterThickness;
-            ThicknessLabel.Text = $"荧光笔宽度: {BoardCanvas.HighlighterThickness:0}";
+            PenThicknessCard.Visibility = Visibility.Visible;
+            UpdatePenThicknessVisuals();
             OpenPopover(PenPopover, ToolHighlightBtn);
         }
         else
@@ -988,14 +1063,13 @@ public partial class MainWindow : Window
         {
             BoardCanvas.HighlighterThickness = e.NewValue;
             _settings.DefaultHighlighterThickness = e.NewValue;
-            if (ThicknessLabel != null) ThicknessLabel.Text = $"荧光笔宽度: {e.NewValue:0}";
         }
         else
         {
             BoardCanvas.PenThickness = e.NewValue;
             _settings.DefaultPenThickness = e.NewValue;
-            if (ThicknessLabel != null) ThicknessLabel.Text = $"画笔粗细: {e.NewValue:0}";
         }
+        UpdatePenThicknessVisuals();
         _settings.SaveDebounced();
         CameraStage?.SyncInkFromSettings();
     }
@@ -1014,15 +1088,24 @@ public partial class MainWindow : Window
         PopoverBackdrop.Visibility = Visibility.Visible;
         target.Visibility = Visibility.Visible;
 
-        // Measure target width and anchor directly above the clicked button
+        // Smart anchor: open above when toolbar is in bottom half, below when toolbar is placed at top!
         double popupW = target.Width > 0 ? target.Width : 280;
         Point anchorTopCenter = anchor.TranslatePoint(new Point(anchor.ActualWidth * 0.5, 0), RootGrid);
+        Point anchorBotCenter = anchor.TranslatePoint(new Point(anchor.ActualWidth * 0.5, anchor.ActualHeight), RootGrid);
         double maxLeft = Math.Max(16, RootGrid.ActualWidth - popupW - 16);
         double left = Math.Clamp(anchorTopCenter.X - popupW * 0.5, 16, maxLeft);
-        double bottom = Math.Max(60, RootGrid.ActualHeight - anchorTopCenter.Y + 10);
 
         Canvas.SetLeft(target, left);
-        Canvas.SetBottom(target, bottom);
+        if (anchorTopCenter.Y < RootGrid.ActualHeight * 0.45)
+        {
+            Canvas.SetBottom(target, double.NaN);
+            Canvas.SetTop(target, Math.Max(56, anchorBotCenter.Y + 10));
+        }
+        else
+        {
+            Canvas.SetTop(target, double.NaN);
+            Canvas.SetBottom(target, Math.Max(60, RootGrid.ActualHeight - anchorTopCenter.Y + 10));
+        }
 
         target.Opacity = 0;
         target.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(130)));
@@ -1283,9 +1366,12 @@ public partial class MainWindow : Window
     {
         BoardCanvas.PalmEraserThresholdPx = _settings.PalmEraserThresholdPx;
         BoardCanvas.EnableTwoFingerPanZoom = _settings.EnableTwoFingerPanZoom;
+        BoardCanvas.EnablePinchPanPriority = _settings.EnablePinchPanPriority;
+        BoardCanvas.MicroStabilizerLevel = Math.Clamp(_settings.MicroStabilizerLevel, 0, 3);
         SyncInkFromSettings();
         CameraStage.SyncInkFromSettings();
         _uvcMonitor.Enabled = _settings.EnableHardwareArmLift;
+        _ciBridge.PreferredPort = _settings.ClassIslandBridgePort;
         _ciBridge.Enabled = _settings.EnableClassIslandSync;
         _cameraDocked = _settings.CameraDockedMode;
 
@@ -1297,8 +1383,139 @@ public partial class MainWindow : Window
         TopClockHud.Visibility = _settings.ShowTopClock ? Visibility.Visible : Visibility.Collapsed;
         if (RightEdgeSwitchBtn != null)
             RightEdgeSwitchBtn.Visibility = _settings.EnableEdgeSwipeRight ? Visibility.Visible : Visibility.Collapsed;
+        ApplyToolbarLayouts();
         UpdateClockHud();
         UpdateClassIslandHud(_ciBridge.Latest);
+    }
+
+    private void ApplyToolbarLayouts()
+    {
+        // 1. MainDock (+ synced Camera bottom dock)
+        double mainS = Math.Clamp(_settings.MainDockScale, 0.75, 1.35);
+        MainDockScale.ScaleX = mainS;
+        MainDockScale.ScaleY = mainS;
+        switch (_settings.MainDockPosition)
+        {
+            case "TopCenter":
+                MainDock.HorizontalAlignment = HorizontalAlignment.Center;
+                MainDock.VerticalAlignment = VerticalAlignment.Top;
+                MainDock.Margin = new Thickness(0, 12, 0, 0);
+                break;
+            case "BottomLeft":
+                MainDock.HorizontalAlignment = HorizontalAlignment.Left;
+                MainDock.VerticalAlignment = VerticalAlignment.Bottom;
+                MainDock.Margin = new Thickness(14, 0, 0, 12);
+                break;
+            case "BottomRight":
+                MainDock.HorizontalAlignment = HorizontalAlignment.Right;
+                MainDock.VerticalAlignment = VerticalAlignment.Bottom;
+                MainDock.Margin = new Thickness(0, 0, 14, 12);
+                break;
+            default:
+                MainDock.HorizontalAlignment = HorizontalAlignment.Center;
+                MainDock.VerticalAlignment = VerticalAlignment.Bottom;
+                MainDock.Margin = new Thickness(0, 0, 0, 12);
+                break;
+        }
+        CameraStage.ApplyToolbarLayout(_settings.MainDockPosition, mainS);
+
+        // 2. PageBar
+        double pageS = Math.Clamp(_settings.PageBarScale, 0.75, 1.35);
+        PageBarScale.ScaleX = pageS;
+        PageBarScale.ScaleY = pageS;
+        ApplyCornerPosition(PageBar, _settings.PageBarPosition, "BottomLeft");
+
+        // 3. UtilityHud (Zoom / Minimize / Exit)
+        double utilS = Math.Clamp(_settings.UtilityHudScale, 0.75, 1.35);
+        BottomRightHudScale.ScaleX = utilS;
+        BottomRightHudScale.ScaleY = utilS;
+        ApplyCornerPosition(BottomRightHud, _settings.UtilityHudPosition, "BottomRight");
+
+        // 4. Right/Left Edge Camera Switch Button
+        double swS = Math.Clamp(_settings.SwitchBtnScale, 0.80, 1.35);
+        RightEdgeSwitchScale.ScaleX = swS;
+        RightEdgeSwitchScale.ScaleY = swS;
+        switch (_settings.SwitchBtnPosition)
+        {
+            case "LeftCenter":
+                RightEdgeSwitchBtn.HorizontalAlignment = HorizontalAlignment.Left;
+                RightEdgeSwitchBtn.VerticalAlignment = VerticalAlignment.Center;
+                RightEdgeSwitchBtn.Margin = new Thickness(4, 0, 0, 0);
+                RightEdgeSwitchBtn.BorderThickness = new Thickness(0, 1.2, 1.2, 1.2);
+                break;
+            case "RightTop":
+                RightEdgeSwitchBtn.HorizontalAlignment = HorizontalAlignment.Right;
+                RightEdgeSwitchBtn.VerticalAlignment = VerticalAlignment.Top;
+                RightEdgeSwitchBtn.Margin = new Thickness(0, 86, 4, 0);
+                RightEdgeSwitchBtn.BorderThickness = new Thickness(1.2, 1.2, 0, 1.2);
+                break;
+            case "RightBottom":
+                RightEdgeSwitchBtn.HorizontalAlignment = HorizontalAlignment.Right;
+                RightEdgeSwitchBtn.VerticalAlignment = VerticalAlignment.Bottom;
+                RightEdgeSwitchBtn.Margin = new Thickness(0, 0, 4, 86);
+                RightEdgeSwitchBtn.BorderThickness = new Thickness(1.2, 1.2, 0, 1.2);
+                break;
+            default: // RightCenter
+                RightEdgeSwitchBtn.HorizontalAlignment = HorizontalAlignment.Right;
+                RightEdgeSwitchBtn.VerticalAlignment = VerticalAlignment.Center;
+                RightEdgeSwitchBtn.Margin = new Thickness(0, 0, 4, 0);
+                RightEdgeSwitchBtn.BorderThickness = new Thickness(1.2, 1.2, 0, 1.2);
+                break;
+        }
+
+        // 5. Top Clock & ClassIsland Course HUDs
+        double hudS = Math.Clamp(_settings.TopHudScale, 0.75, 1.35);
+        TopClockScale.ScaleX = hudS;
+        TopClockScale.ScaleY = hudS;
+        TopCourseScale.ScaleX = hudS;
+        TopCourseScale.ScaleY = hudS;
+        switch (_settings.TopHudPosition)
+        {
+            case "TopSwapped":
+                ApplyCornerPosition(TopClockHud, "TopRight", "TopRight");
+                ApplyCornerPosition(TopCourseHud, "TopLeft", "TopLeft");
+                break;
+            case "BottomCorners":
+                TopClockHud.HorizontalAlignment = HorizontalAlignment.Left;
+                TopClockHud.VerticalAlignment = VerticalAlignment.Bottom;
+                TopClockHud.Margin = new Thickness(14, 0, 0, 62);
+                TopCourseHud.HorizontalAlignment = HorizontalAlignment.Right;
+                TopCourseHud.VerticalAlignment = VerticalAlignment.Bottom;
+                TopCourseHud.Margin = new Thickness(0, 0, 14, 62);
+                break;
+            default: // TopStandard
+                ApplyCornerPosition(TopClockHud, "TopLeft", "TopLeft");
+                ApplyCornerPosition(TopCourseHud, "TopRight", "TopRight");
+                break;
+        }
+    }
+
+    private static void ApplyCornerPosition(FrameworkElement el, string? pos, string fallback)
+    {
+        string p = string.IsNullOrWhiteSpace(pos) ? fallback : pos;
+        switch (p)
+        {
+            case "TopLeft":
+                el.HorizontalAlignment = HorizontalAlignment.Left;
+                el.VerticalAlignment = VerticalAlignment.Top;
+                el.Margin = new Thickness(14, 12, 0, 0);
+                break;
+            case "TopRight":
+                el.HorizontalAlignment = HorizontalAlignment.Right;
+                el.VerticalAlignment = VerticalAlignment.Top;
+                el.Margin = new Thickness(0, 12, 14, 0);
+                break;
+            case "BottomRight":
+                el.HorizontalAlignment = HorizontalAlignment.Right;
+                el.VerticalAlignment = VerticalAlignment.Bottom;
+                el.Margin = new Thickness(0, 0, 14, 12);
+                break;
+            default: // BottomLeft
+                el.HorizontalAlignment = HorizontalAlignment.Left;
+                el.VerticalAlignment = VerticalAlignment.Bottom;
+                el.Margin = new Thickness(14, 0, 0, 12);
+                break;
+        }
     }
 
     private void UpdateClockHud()
@@ -1535,12 +1752,14 @@ public partial class MainWindow : Window
 
     private static void ApplyFreshStartupInkDefaults(AppSettings s)
     {
-        s.DefaultPenColor = "#FFFFFF";
-        s.DefaultPenThickness = 6.0;
-        s.DefaultBrushStyle = BrushStyle.Monoline;
-        s.DefaultHighlighterThickness = 24.0;
-        s.DefaultEraserRadius = 16.0;
-        s.RecentPenColors = ["#FFFFFF", "#EF4444", "#2563EB"];
+        s.DefaultPenColor = string.IsNullOrWhiteSpace(s.StartupPenColor) ? "#FFFFFF" : s.StartupPenColor;
+        s.DefaultPenThickness = Math.Clamp(s.StartupPenThickness, 1.0, 28.0);
+        s.DefaultBrushStyle = Enum.IsDefined(typeof(BrushStyle), s.StartupBrushStyle) ? s.StartupBrushStyle : BrushStyle.Monoline;
+        s.DefaultHighlighterThickness = Math.Clamp(s.StartupHighlighterThickness, 10.0, 50.0);
+        s.DefaultEraserRadius = Math.Clamp(s.StartupEraserRadius, 10.0, 90.0);
+        s.RecentPenColors = (s.StartupRecentColors is { Count: > 0 })
+            ? s.StartupRecentColors.Take(3).ToList()
+            : ["#FFFFFF", "#EF4444", "#2563EB"];
     }
 
     private void LoadOhibFile(string filePath)

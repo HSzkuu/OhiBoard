@@ -35,13 +35,14 @@ public partial class EraserPopover : UserControl
     {
         if (SizeValText == null || SizePreviewDot == null) return;
         SizeValText.Text = $"{radius:0} px";
-        double previewD = Math.Clamp(radius * 0.36, 7, 26);
+        double previewD = Math.Clamp(6.0 + (radius - 10.0) / 80.0 * 36.0, 8, 42);
         SizePreviewDot.Width = previewD;
         SizePreviewDot.Height = previewD;
 
         HighlightPreset(PresetSmallBtn, Math.Abs(radius - 16) < 4);
-        HighlightPreset(PresetMedBtn, Math.Abs(radius - 32) < 6);
-        HighlightPreset(PresetLargeBtn, Math.Abs(radius - 60) < 10);
+        HighlightPreset(PresetMedBtn, Math.Abs(radius - 28) < 6);
+        HighlightPreset(PresetLargeBtn, Math.Abs(radius - 48) < 8);
+        HighlightPreset(PresetXlBtn, Math.Abs(radius - 72) < 12);
     }
 
     private static void HighlightPreset(Button? btn, bool active)
@@ -63,8 +64,9 @@ public partial class EraserPopover : UserControl
     }
 
     private void PresetSmall_Click(object sender, RoutedEventArgs e) => SizeSlider.Value = 16;
-    private void PresetMed_Click(object sender, RoutedEventArgs e) => SizeSlider.Value = 32;
-    private void PresetLarge_Click(object sender, RoutedEventArgs e) => SizeSlider.Value = 60;
+    private void PresetMed_Click(object sender, RoutedEventArgs e) => SizeSlider.Value = 28;
+    private void PresetLarge_Click(object sender, RoutedEventArgs e) => SizeSlider.Value = 48;
+    private void PresetXl_Click(object sender, RoutedEventArgs e) => SizeSlider.Value = 72;
 
     #region Slide-to-Clear Gesture (Touch + Mouse)
 

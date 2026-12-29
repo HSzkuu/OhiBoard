@@ -4,8 +4,8 @@
              xmlns:local="clr-namespace:OhiBoard.Controls"
              Visibility="Collapsed">
     <Grid x:Name="Backdrop" Background="#660F172A" MouseDown="Backdrop_MouseDown">
-        <Border Width="640"
-                Height="468"
+        <Border Width="756"
+                Height="556"
                 Background="#FCFFFFFF"
                 BorderBrush="#300F172A"
                 BorderThickness="1.2"
@@ -23,8 +23,8 @@
                 <Grid Grid.Row="0" Background="#F8FAFC">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
                         <local:LucideIcon Kind="SlidersHorizontal" Width="16" Height="16" Foreground="#2563EB" Margin="0,0,8,0"/>
-                        <TextBlock Text="OhiBoard 系统设置" Foreground="#0F172A" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                        <TextBlock Text="v1.6.3" Foreground="#64748B" FontSize="11" Margin="8,2,0,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="OhiBoard 系统设置与界面定制" Foreground="#0F172A" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock Text="v1.7.0" Foreground="#64748B" FontSize="11" Margin="8,2,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
                     <Button Style="{StaticResource DangerPillButtonStyle}" MinWidth="30" Height="30" HorizontalAlignment="Right" Margin="0,0,10,0" Click="Close_Click">
                         <local:LucideIcon Kind="X" Width="14" Height="14"/>
@@ -32,21 +32,22 @@
                     <Rectangle Height="1" Fill="#E2E8F0" VerticalAlignment="Bottom"/>
                 </Grid>
 
-                <!-- Main Body: Left Nav Rail + Right Content -->
+                <!-- Main Body: Left 5-Tab Nav Rail + Right Content -->
                 <Grid Grid.Row="1">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="154"/>
+                        <ColumnDefinition Width="162"/>
                         <ColumnDefinition Width="1"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
 
                     <!-- Left Category Rail -->
-                    <StackPanel Grid.Column="0" Background="#F8FAFC" Margin="0" VerticalAlignment="Stretch">
+                    <StackPanel Grid.Column="0" Background="#F8FAFC" VerticalAlignment="Stretch">
                         <StackPanel Margin="8,10,8,8">
-                            <Button x:Name="NavCiBtn" Content="ClassIsland 互联" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="34" Margin="0,2" Click="NavTab_Click" Tag="0"/>
-                            <Button x:Name="NavBoardBtn" Content="白板与触屏" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="34" Margin="0,2" Click="NavTab_Click" Tag="1"/>
-                            <Button x:Name="NavCamBtn" Content="展台与手势" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="34" Margin="0,2" Click="NavTab_Click" Tag="2"/>
-                            <Button x:Name="NavSysBtn" Content="全屏与维护" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="34" Margin="0,2" Click="NavTab_Click" Tag="3"/>
+                            <Button x:Name="NavLayoutBtn" Content="界面与工具栏" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="36" Margin="0,2" Click="NavTab_Click" Tag="0"/>
+                            <Button x:Name="NavStartupBtn" Content="启动默认与画笔" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="36" Margin="0,2" Click="NavTab_Click" Tag="1"/>
+                            <Button x:Name="NavCamBtn" Content="展台与摄像头" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="36" Margin="0,2" Click="NavTab_Click" Tag="2"/>
+                            <Button x:Name="NavCiBtn" Content="ClassIsland 互联" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="36" Margin="0,2" Click="NavTab_Click" Tag="3"/>
+                            <Button x:Name="NavSysBtn" Content="全屏与维护" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="36" Margin="0,2" Click="NavTab_Click" Tag="4"/>
                         </StackPanel>
                     </StackPanel>
 
@@ -55,9 +56,419 @@
                     <!-- Right Scrollable Settings Pages -->
                     <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" Padding="18,14">
                         <Grid>
-                            <!-- TAB 0: ClassIsland IPC & Top HUD -->
-                            <StackPanel x:Name="PageCi" Visibility="Visible">
-                                <TextBlock Text="ClassIsland 实时互联 (IPC)" Foreground="#0F172A" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                            <!-- ==================== TAB 0: Visual Toolbar Layout & Size Studio ==================== -->
+                            <StackPanel x:Name="PageLayout" Visibility="Visible">
+                                <Grid Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <TextBlock Text="可视化工具栏布局与大小调节" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold"/>
+                                        <TextBlock Text="调整下方位置与缩放比例时，预览图与实际白板/展台界面会同步实时生效" Foreground="#64748B" FontSize="10.5" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <Button Content="恢复默认布局" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#334155"
+                                            Height="26" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center" Click="ResetLayout_Click"/>
+                                </Grid>
+
+                                <!-- Live 16:9 Mini-Screen Preview -->
+                                <Border Background="#1B4332" BorderBrush="#330F172A" BorderThickness="1.5" CornerRadius="10"
+                                        Height="182" Margin="0,0,0,12" ClipToBounds="True">
+                                    <Grid x:Name="LayoutPreviewScreen" Margin="8">
+                                        <!-- Subtle center watermark -->
+                                        <TextBlock Text="实时屏幕布局预览 (16:9)" Foreground="#33FFFFFF" FontSize="11" FontWeight="SemiBold"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+
+                                        <!-- Preview: Top Clock HUD -->
+                                        <Border x:Name="PrevClockHud" Background="#CC0F172A" BorderBrush="#55FFFFFF" BorderThickness="1" CornerRadius="5"
+                                                Padding="6,2" HorizontalAlignment="Left" VerticalAlignment="Top">
+                                            <Border.LayoutTransform>
+                                                <ScaleTransform x:Name="PrevClockScale" ScaleX="1" ScaleY="1"/>
+                                            </Border.LayoutTransform>
+                                            <TextBlock Text="09:30" Foreground="White" FontSize="9.5" FontWeight="Bold" FontFamily="Consolas"/>
+                                        </Border>
+
+                                        <!-- Preview: Top Course HUD -->
+                                        <Border x:Name="PrevCourseHud" Background="#CC0F172A" BorderBrush="#55FFFFFF" BorderThickness="1" CornerRadius="5"
+                                                Padding="6,2" HorizontalAlignment="Right" VerticalAlignment="Top">
+                                            <Border.LayoutTransform>
+                                                <ScaleTransform x:Name="PrevCourseScale" ScaleX="1" ScaleY="1"/>
+                                            </Border.LayoutTransform>
+                                            <TextBlock Text="● 数学 · 18分" Foreground="#E2E8F0" FontSize="9"/>
+                                        </Border>
+
+                                        <!-- Preview: PageBar -->
+                                        <Border x:Name="PrevPageBar" Background="#F5FFFFFF" BorderBrush="#2563EB" BorderThickness="1" CornerRadius="5"
+                                                Padding="6,3" HorizontalAlignment="Left" VerticalAlignment="Bottom">
+                                            <Border.LayoutTransform>
+                                                <ScaleTransform x:Name="PrevPageScale" ScaleX="1" ScaleY="1"/>
+                                            </Border.LayoutTransform>
+                                            <TextBlock Text="‹ 1/1 › +" Foreground="#0F172A" FontSize="8.5" FontWeight="SemiBold"/>
+                                        </Border>
+
+                                        <!-- Preview: MainDock -->
+                                        <Border x:Name="PrevMainDock" Background="#F5FFFFFF" BorderBrush="#2563EB" BorderThickness="1.2" CornerRadius="6"
+                                                Padding="10,4" HorizontalAlignment="Center" VerticalAlignment="Bottom">
+                                            <Border.LayoutTransform>
+                                                <ScaleTransform x:Name="PrevMainScale" ScaleX="1" ScaleY="1"/>
+                                            </Border.LayoutTransform>
+                                            <TextBlock Text="●●● 画笔  橡皮  漫游  图形  更多" Foreground="#0F172A" FontSize="8.5" FontWeight="SemiBold"/>
+                                        </Border>
+
+                                        <!-- Preview: Utility HUD -->
+                                        <Border x:Name="PrevUtilHud" Background="#F5FFFFFF" BorderBrush="#64748B" BorderThickness="1" CornerRadius="5"
+                                                Padding="6,3" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                                            <Border.LayoutTransform>
+                                                <ScaleTransform x:Name="PrevUtilScale" ScaleX="1" ScaleY="1"/>
+                                            </Border.LayoutTransform>
+                                            <TextBlock Text="100%  —  ✕" Foreground="#0F172A" FontSize="8.5" FontWeight="SemiBold"/>
+                                        </Border>
+
+                                        <!-- Preview: Edge Switch Button -->
+                                        <Border x:Name="PrevSwitchBtn" Background="#F0FFFFFF" BorderBrush="#D97706" BorderThickness="1.2" CornerRadius="5"
+                                                Padding="3,7" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <Border.LayoutTransform>
+                                                <ScaleTransform x:Name="PrevSwitchScale" ScaleX="1" ScaleY="1"/>
+                                            </Border.LayoutTransform>
+                                            <TextBlock Text="展&#x0a;台" Foreground="#B45309" FontSize="8" FontWeight="Bold" LineHeight="9" TextAlignment="Center"/>
+                                        </Border>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Row 1: MainDock & Camera Bottom Dock -->
+                                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="10,8" Margin="0,0,0,7">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="126"/>
+                                            <ColumnDefinition Width="122"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="46"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="主工具栏 / 展台栏" Foreground="#0F172A" FontSize="11.5" FontWeight="SemiBold"/>
+                                            <TextBlock Text="画笔 / 橡皮 / 展台操作" Foreground="#94A3B8" FontSize="9.5"/>
+                                        </StackPanel>
+                                        <ComboBox x:Name="CmbMainDockPos" Grid.Column="1" Height="26" FontSize="11" Margin="4,0,10,0" SelectionChanged="LayoutSettingChanged">
+                                            <ComboBoxItem Content="底部居中" Tag="BottomCenter"/>
+                                            <ComboBoxItem Content="顶部居中" Tag="TopCenter"/>
+                                            <ComboBoxItem Content="底部靠左" Tag="BottomLeft"/>
+                                            <ComboBoxItem Content="底部靠右" Tag="BottomRight"/>
+                                        </ComboBox>
+                                        <Slider x:Name="SldMainDockScale" Grid.Column="2" Minimum="0.75" Maximum="1.35" Value="1.0" VerticalAlignment="Center" ValueChanged="LayoutSliderChanged"/>
+                                        <TextBlock x:Name="TxtMainDockScale" Grid.Column="3" Text="100%" Foreground="#2563EB" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Row 2: PageBar -->
+                                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="10,8" Margin="0,0,0,7">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="126"/>
+                                            <ColumnDefinition Width="122"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="46"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="多页切换栏" Foreground="#0F172A" FontSize="11.5" FontWeight="SemiBold"/>
+                                            <TextBlock Text="上一页 / 缩略图 / 新建" Foreground="#94A3B8" FontSize="9.5"/>
+                                        </StackPanel>
+                                        <ComboBox x:Name="CmbPageBarPos" Grid.Column="1" Height="26" FontSize="11" Margin="4,0,10,0" SelectionChanged="LayoutSettingChanged">
+                                            <ComboBoxItem Content="左下角" Tag="BottomLeft"/>
+                                            <ComboBoxItem Content="左上角" Tag="TopLeft"/>
+                                            <ComboBoxItem Content="右上角" Tag="TopRight"/>
+                                            <ComboBoxItem Content="右下角" Tag="BottomRight"/>
+                                        </ComboBox>
+                                        <Slider x:Name="SldPageBarScale" Grid.Column="2" Minimum="0.75" Maximum="1.35" Value="1.0" VerticalAlignment="Center" ValueChanged="LayoutSliderChanged"/>
+                                        <TextBlock x:Name="TxtPageBarScale" Grid.Column="3" Text="100%" Foreground="#2563EB" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Row 3: Utility HUD (Zoom / Minimize / Close) -->
+                                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="10,8" Margin="0,0,0,7">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="126"/>
+                                            <ColumnDefinition Width="122"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="46"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="窗口与缩放控制栏" Foreground="#0F172A" FontSize="11.5" FontWeight="SemiBold"/>
+                                            <TextBlock Text="100% / 最小化 / 关闭" Foreground="#94A3B8" FontSize="9.5"/>
+                                        </StackPanel>
+                                        <ComboBox x:Name="CmbUtilHudPos" Grid.Column="1" Height="26" FontSize="11" Margin="4,0,10,0" SelectionChanged="LayoutSettingChanged">
+                                            <ComboBoxItem Content="右下角" Tag="BottomRight"/>
+                                            <ComboBoxItem Content="右上角" Tag="TopRight"/>
+                                            <ComboBoxItem Content="左下角" Tag="BottomLeft"/>
+                                            <ComboBoxItem Content="左上角" Tag="TopLeft"/>
+                                        </ComboBox>
+                                        <Slider x:Name="SldUtilHudScale" Grid.Column="2" Minimum="0.75" Maximum="1.35" Value="1.0" VerticalAlignment="Center" ValueChanged="LayoutSliderChanged"/>
+                                        <TextBlock x:Name="TxtUtilHudScale" Grid.Column="3" Text="100%" Foreground="#2563EB" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Row 4: Edge Camera Switch Button -->
+                                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="10,8" Margin="0,0,0,7">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="126"/>
+                                            <ColumnDefinition Width="122"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="46"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="侧边展台切换钮" Foreground="#0F172A" FontSize="11.5" FontWeight="SemiBold"/>
+                                            <TextBlock Text="一键切换白板 / 展台" Foreground="#94A3B8" FontSize="9.5"/>
+                                        </StackPanel>
+                                        <ComboBox x:Name="CmbSwitchPos" Grid.Column="1" Height="26" FontSize="11" Margin="4,0,10,0" SelectionChanged="LayoutSettingChanged">
+                                            <ComboBoxItem Content="右侧居中" Tag="RightCenter"/>
+                                            <ComboBoxItem Content="左侧居中" Tag="LeftCenter"/>
+                                            <ComboBoxItem Content="右侧偏上" Tag="RightTop"/>
+                                            <ComboBoxItem Content="右侧偏下" Tag="RightBottom"/>
+                                        </ComboBox>
+                                        <Slider x:Name="SldSwitchScale" Grid.Column="2" Minimum="0.80" Maximum="1.35" Value="1.0" VerticalAlignment="Center" ValueChanged="LayoutSliderChanged"/>
+                                        <TextBlock x:Name="TxtSwitchScale" Grid.Column="3" Text="100%" Foreground="#2563EB" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Row 5: Clock & ClassIsland Top HUD -->
+                                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="10,8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="126"/>
+                                            <ColumnDefinition Width="122"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="46"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="时间与课表信息栏" Foreground="#0F172A" FontSize="11.5" FontWeight="SemiBold"/>
+                                            <TextBlock Text="时钟 / ClassIsland" Foreground="#94A3B8" FontSize="9.5"/>
+                                        </StackPanel>
+                                        <ComboBox x:Name="CmbTopHudPos" Grid.Column="1" Height="26" FontSize="11" Margin="4,0,10,0" SelectionChanged="LayoutSettingChanged">
+                                            <ComboBoxItem Content="顶角标准(左时右课)" Tag="TopStandard"/>
+                                            <ComboBoxItem Content="顶角互换(左课右时)" Tag="TopSwapped"/>
+                                            <ComboBoxItem Content="底部双角(工具上方)" Tag="BottomCorners"/>
+                                        </ComboBox>
+                                        <Slider x:Name="SldTopHudScale" Grid.Column="2" Minimum="0.75" Maximum="1.35" Value="1.0" VerticalAlignment="Center" ValueChanged="LayoutSliderChanged"/>
+                                        <TextBlock x:Name="TxtTopHudScale" Grid.Column="3" Text="100%" Foreground="#2563EB" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- ==================== TAB 1: Startup Defaults & Ink Tuning ==================== -->
+                            <StackPanel x:Name="PageStartup" Visibility="Collapsed">
+                                <Grid Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <TextBlock Text="启动默认画笔与白板配置" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold"/>
+                                        <TextBlock Text="新启动 OhiBoard 时使用以下默认项；打开 .ohib 文件时优先还原该文件配置" Foreground="#64748B" FontSize="10.5" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <Button Content="立即应用到当前" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold"
+                                            Height="26" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center" Click="ApplyStartupNow_Click"/>
+                                </Grid>
+
+                                <!-- Startup Pen Color + Brush Style -->
+                                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
+                                    <StackPanel>
+                                        <Grid Margin="0,0,0,8">
+                                            <TextBlock Text="启动默认笔色" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                <TextBlock x:Name="StartupPenHexText" Text="#FFFFFF" Foreground="#64748B" FontSize="10.5" FontFamily="Consolas" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                <Border x:Name="StartupPenColorPreview" Width="22" Height="16" CornerRadius="4" Background="White" BorderBrush="#440F172A" BorderThickness="1"/>
+                                            </StackPanel>
+                                        </Grid>
+                                        <WrapPanel x:Name="StartupPenSwatchPanel" Margin="0,0,0,10"/>
+
+                                        <DockPanel Margin="0,0,0,10">
+                                            <TextBlock Text="启动默认笔刷" Width="96" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CmbStartupBrush" Height="28" FontSize="11.5" SelectionChanged="StartupComboChanged">
+                                                <ComboBoxItem Content="单线笔 (Monoline - 推荐)" Tag="Monoline"/>
+                                                <ComboBoxItem Content="钢笔 (Calligraphy)" Tag="Calligraphy"/>
+                                                <ComboBoxItem Content="毛笔 (BrushPen)" Tag="BrushPen"/>
+                                                <ComboBoxItem Content="粉笔 (Chalk)" Tag="Chalk"/>
+                                                <ComboBoxItem Content="铅笔 (Pencil)" Tag="Pencil"/>
+                                                <ComboBoxItem Content="虚线笔 (Dashed)" Tag="Dashed"/>
+                                            </ComboBox>
+                                        </DockPanel>
+
+                                        <!-- Visual Startup Pen Thickness -->
+                                        <Grid Margin="0,2,0,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="96"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="46"/>
+                                                <ColumnDefinition Width="34"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="启动画笔粗细" Foreground="#334155" FontSize="11.5" VerticalAlignment="Center"/>
+                                            <Slider x:Name="SldStartupPenSize" Grid.Column="1" Minimum="1" Maximum="28" Value="6" VerticalAlignment="Center" ValueChanged="StartupSliderChanged"/>
+                                            <TextBlock x:Name="TxtStartupPenSize" Grid.Column="2" Text="6 px" Foreground="#2563EB" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                            <Border Grid.Column="3" Width="28" Height="28" CornerRadius="7" Background="#1E293B">
+                                                <Ellipse x:Name="PrevStartupPenDot" Width="8" Height="8" Fill="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                        </Grid>
+
+                                        <!-- Visual Startup Highlighter Width -->
+                                        <Grid Margin="0,2,0,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="96"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="46"/>
+                                                <ColumnDefinition Width="34"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="启动荧光笔宽" Foreground="#334155" FontSize="11.5" VerticalAlignment="Center"/>
+                                            <Slider x:Name="SldStartupHiSize" Grid.Column="1" Minimum="10" Maximum="50" Value="24" VerticalAlignment="Center" ValueChanged="StartupSliderChanged"/>
+                                            <TextBlock x:Name="TxtStartupHiSize" Grid.Column="2" Text="24 px" Foreground="#2563EB" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                            <Border Grid.Column="3" Width="28" Height="28" CornerRadius="7" Background="#1E293B">
+                                                <Ellipse x:Name="PrevStartupHiDot" Width="14" Height="14" Fill="#AAFFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                        </Grid>
+
+                                        <!-- Visual Startup Eraser Radius -->
+                                        <Grid Margin="0,2,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="96"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="46"/>
+                                                <ColumnDefinition Width="34"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="启动橡皮大小" Foreground="#334155" FontSize="11.5" VerticalAlignment="Center"/>
+                                            <Slider x:Name="SldStartupEraserSize" Grid.Column="1" Minimum="10" Maximum="90" Value="16" VerticalAlignment="Center" ValueChanged="StartupSliderChanged"/>
+                                            <TextBlock x:Name="TxtStartupEraserSize" Grid.Column="2" Text="16 px" Foreground="#2563EB" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                            <Border Grid.Column="3" Width="28" Height="28" CornerRadius="7" Background="#F1F5F9" BorderBrush="#CBD5E1" BorderThickness="1">
+                                                <Ellipse x:Name="PrevStartupEraserDot" Width="10" Height="10" Fill="#262563EB" Stroke="#2563EB" StrokeThickness="1.4" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Default Board Color & Pattern -->
+                                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
+                                    <StackPanel>
+                                        <Grid Margin="0,0,0,6">
+                                            <TextBlock Text="默认白板背景色与底纹" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <Border x:Name="StartupBgColorPreview" Width="28" Height="16" CornerRadius="4" Background="#1B4332" BorderBrush="#440F172A" BorderThickness="1" HorizontalAlignment="Right"/>
+                                        </Grid>
+                                        <WrapPanel x:Name="StartupBgSwatchPanel" Margin="0,0,0,8"/>
+                                        <DockPanel>
+                                            <TextBlock Text="默认白板底纹" Width="96" Foreground="#334155" FontSize="11.5" VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CmbStartupPattern" Height="26" FontSize="11.5" SelectionChanged="StartupComboChanged">
+                                                <ComboBoxItem Content="无底纹" Tag="None"/>
+                                                <ComboBoxItem Content="方格" Tag="Grid"/>
+                                                <ComboBoxItem Content="点阵" Tag="Dots"/>
+                                                <ComboBoxItem Content="米字格" Tag="MiGrid"/>
+                                                <ComboBoxItem Content="四线格" Tag="FourLine"/>
+                                                <ComboBoxItem Content="坐标系" Tag="Coordinate"/>
+                                            </ComboBox>
+                                        </DockPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Writing & Touch Fine Tuning -->
+                                <TextBlock Text="书写手感与触屏手势微调" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,8"/>
+                                <DockPanel Margin="0,0,0,8">
+                                    <TextBlock Text="笔迹微小消抖强度" Width="116" Foreground="#334155" FontSize="11.5" VerticalAlignment="Center"/>
+                                    <ComboBox x:Name="CmbStabilizer" Height="28" FontSize="11.5" SelectionChanged="StartupComboChanged">
+                                        <ComboBoxItem Content="关闭（纯原始硬件点位）" Tag="0"/>
+                                        <ComboBoxItem Content="轻微（极低延迟）" Tag="1"/>
+                                        <ComboBoxItem Content="标准（推荐：消抖且保留锋利折角）" Tag="2"/>
+                                        <ComboBoxItem Content="强力（更平滑圆润）" Tag="3"/>
+                                    </ComboBox>
+                                </DockPanel>
+
+                                <CheckBox x:Name="ChkTwoFingerPan" Content="启用双指漫游与缩放（关闭后可更自由多指同写）" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkPinchPanPriority" Content="双指操作优先平移防误缩放（推荐：显著减少移动时误放大/缩小）" FontSize="12" Foreground="#1E293B" Margin="0,3,0,8" Checked="SettingChanged" Unchecked="SettingChanged"/>
+
+                                <TextBlock x:Name="PalmThreshLabel" Text="手掌橡皮擦触发面积阈值: 32 px" Foreground="#334155" FontSize="11.5" Margin="0,2,0,3"/>
+                                <Slider x:Name="PalmThreshSlider" Minimum="18" Maximum="68" Value="32" ValueChanged="SliderSettingChanged" Margin="0,0,0,2"/>
+                                <TextBlock Text="数值越小越容易触发手掌擦；若大屏手指较粗易误触发，可适当调大。" Foreground="#94A3B8" FontSize="10"/>
+                            </StackPanel>
+
+                            <!-- ==================== TAB 2: Camera Startup Params & Hardware Gestures ==================== -->
+                            <StackPanel x:Name="PageCam" Visibility="Collapsed">
+                                <Grid Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <TextBlock Text="展台摄像头启动参数" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold"/>
+                                        <TextBlock Text="配置每次连接展台时默认请求的分辨率、旋转角度、镜像及画质参数" Foreground="#64748B" FontSize="10.5" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <Button Content="立即应用到展台" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold"
+                                            Height="26" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center" Click="ApplyCamNow_Click"/>
+                                </Grid>
+
+                                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,8">
+                                            <TextBlock Text="启动首选分辨率" Width="106" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CmbCamRes" Height="28" FontSize="11.5" SelectionChanged="CamStartupComboChanged">
+                                                <ComboBoxItem Content="1280 × 720 (720P 极速流畅)" Tag="1280x720"/>
+                                                <ComboBoxItem Content="1920 × 1080 (1080P 推荐均衡)" Tag="1920x1080"/>
+                                                <ComboBoxItem Content="2560 × 1440 (2K 清晰文档)" Tag="2560x1440"/>
+                                                <ComboBoxItem Content="3840 × 2160 (4K 超清细节)" Tag="3840x2160"/>
+                                            </ComboBox>
+                                        </DockPanel>
+
+                                        <Grid Margin="0,2,0,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="106"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="46"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="启动默认旋转" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <Slider x:Name="SldCamStartupRot" Grid.Column="1" Minimum="0" Maximum="360" Value="0" VerticalAlignment="Center" ValueChanged="CamStartupSliderChanged"/>
+                                            <TextBlock x:Name="TxtCamStartupRot" Grid.Column="2" Text="0°" Foreground="#2563EB" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                        </Grid>
+
+                                        <StackPanel Orientation="Horizontal" Margin="106,0,0,8">
+                                            <Button Content="0°" Style="{StaticResource PillButtonStyle}" Background="White" Height="24" FontSize="10.5" Margin="0,0,4,0" Click="CamRotPreset_Click" Tag="0"/>
+                                            <Button Content="90°" Style="{StaticResource PillButtonStyle}" Background="White" Height="24" FontSize="10.5" Margin="0,0,4,0" Click="CamRotPreset_Click" Tag="90"/>
+                                            <Button Content="180°" Style="{StaticResource PillButtonStyle}" Background="White" Height="24" FontSize="10.5" Margin="0,0,4,0" Click="CamRotPreset_Click" Tag="180"/>
+                                            <Button Content="270°" Style="{StaticResource PillButtonStyle}" Background="White" Height="24" FontSize="10.5" Click="CamRotPreset_Click" Tag="270"/>
+                                        </StackPanel>
+
+                                        <WrapPanel Margin="0,0,0,6">
+                                            <CheckBox x:Name="ChkCamMirror" Content="启动时默认水平镜像" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                            <CheckBox x:Name="ChkCamAutoExp" Content="自动曝光" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                            <CheckBox x:Name="ChkCamAutoFocus" Content="自动对焦" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                        </WrapPanel>
+
+                                        <Rectangle Height="1" Fill="#E2E8F0" Margin="0,4,0,8"/>
+
+                                        <CheckBox x:Name="ChkCamApplyTuning" Content="启动摄像头时自动应用自定义亮度 / 对比度" FontSize="11.5" Foreground="#334155" FontWeight="SemiBold" Margin="0,0,0,6" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                        <Grid x:Name="CamTuningSlidersPanel">
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+                                            <Grid Grid.Row="0" Margin="0,2,0,4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="96"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="42"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="默认亮度比例" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                                <Slider x:Name="SldCamBright" Grid.Column="1" Minimum="0" Maximum="100" Value="50" VerticalAlignment="Center" ValueChanged="CamStartupSliderChanged"/>
+                                                <TextBlock x:Name="TxtCamBright" Grid.Column="2" Text="50%" Foreground="#475569" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                            </Grid>
+                                            <Grid Grid.Row="1" Margin="0,2,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="96"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="42"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="默认对比度" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                                <Slider x:Name="SldCamContrast" Grid.Column="1" Minimum="0" Maximum="100" Value="50" VerticalAlignment="Center" ValueChanged="CamStartupSliderChanged"/>
+                                                <TextBlock x:Name="TxtCamContrast" Grid.Column="2" Text="50%" Foreground="#475569" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                            </Grid>
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+
+                                <TextBlock Text="手势与展台联动" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,8"/>
+                                <CheckBox x:Name="ChkEdgeRight" Content="显示屏幕侧边展台切换按钮（仅点击响应，不触发误滑）" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkEdgeBottom" Content="屏幕底部边缘上滑切换展台 / 返回白板" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkHwArmLift" Content="高拍展台硬件抬臂自动唤出展台" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkHwCloseFold" Content="高拍展台硬件合臂自动返回白板" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkCamWarm" Content="切回白板时保持摄像头预热（秒切展台，隐藏时零渲染消耗）" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkCamDocked" Content="展台默认以右侧分屏模式展开（与白板同屏）" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                            </StackPanel>
+
+                            <!-- ==================== TAB 3: ClassIsland IPC & Top HUD ==================== -->
+                            <StackPanel x:Name="PageCi" Visibility="Collapsed">
+                                <TextBlock Text="ClassIsland 实时互联 (WS / HTTP / IPC)" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
 
                                 <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="12,9" Margin="0,0,0,12">
                                     <Grid>
@@ -70,39 +481,45 @@
                                     </Grid>
                                 </Border>
 
-                                <CheckBox x:Name="ChkCiSync" Content="启用 ClassIsland IPC 课表实时同步" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkCiSync" Content="启用 ClassIsland 课表实时同步" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <DockPanel Margin="0,6,0,4">
+                                    <TextBlock Text="本地桥接端口" Width="106" Foreground="#475569" FontSize="11.5" VerticalAlignment="Center"/>
+                                    <Button DockPanel.Dock="Right" Content="应用端口" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Margin="6,0,0,0" Click="ApplyCiPort_Click"/>
+                                    <TextBox x:Name="CiPortBox" Height="26" Background="#F8FAFC" Foreground="#0F172A" BorderBrush="#CBD5E1" BorderThickness="1" Padding="6,2" FontSize="11.5" VerticalContentAlignment="Center" Text="41952"/>
+                                </DockPanel>
+
                                 <Rectangle Height="1" Fill="#E2E8F0" Margin="0,10"/>
 
-                                <TextBlock Text="白板与展台顶角信息栏（不遮挡落笔，可穿透书写）" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                                <CheckBox x:Name="ChkTopClock" Content="左上角显示当前时间" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <TextBlock Text="白板与展台信息栏（可穿透落笔，不遮挡书写）" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                <CheckBox x:Name="ChkTopClock" Content="显示当前时间栏" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                 <CheckBox x:Name="ChkClockSec" Content="时间显示秒数 (HH:mm:ss)" FontSize="12" Foreground="#475569" Margin="20,3,0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                 <CheckBox x:Name="ChkClockDate" Content="时间旁显示日期与星期" FontSize="12" Foreground="#475569" Margin="20,3,0,6" Checked="SettingChanged" Unchecked="SettingChanged"/>
 
-                                <CheckBox x:Name="ChkTopCourse" Content="右上角显示当前课程信息" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkTopCourse" Content="显示当前课程信息栏" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                 <CheckBox x:Name="ChkCourseCountdown" Content="显示下课 / 上课倒计时" FontSize="12" Foreground="#475569" Margin="20,3,0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                 <CheckBox x:Name="ChkNextCourse" Content="显示下节课程预告" FontSize="12" Foreground="#475569" Margin="20,3,0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                 <CheckBox x:Name="ChkCourseTeacher" Content="显示任课教师姓名" FontSize="12" Foreground="#475569" Margin="20,3,0,8" Checked="SettingChanged" Unchecked="SettingChanged"/>
 
                                 <DockPanel Margin="0,6,0,0">
-                                    <TextBlock x:Name="HudOpacityLabel" Text="顶栏透明度: 88%" Foreground="#475569" FontSize="11.5" Width="116" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="HudOpacityLabel" Text="信息栏透明度: 88%" Foreground="#475569" FontSize="11.5" Width="126" VerticalAlignment="Center"/>
                                     <Slider x:Name="HudOpacitySlider" Minimum="0.35" Maximum="1.0" Value="0.88" ValueChanged="SliderSettingChanged" VerticalAlignment="Center"/>
                                 </DockPanel>
                             </StackPanel>
 
-                            <!-- TAB 1: Whiteboard & Touch -->
-                            <StackPanel x:Name="PageBoard" Visibility="Collapsed">
-                                <TextBlock Text="白板与触屏书写" Foreground="#0F172A" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                            <!-- ==================== TAB 4: Fullscreen Anti-Hijack & Maintenance ==================== -->
+                            <StackPanel x:Name="PageSys" Visibility="Collapsed">
+                                <TextBlock Text="窗口全屏与防遮挡增强" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,10"/>
 
-                                <CheckBox x:Name="ChkTwoFingerPan" Content="启用双指捏合漫游与缩放（关闭后可更自由多指同写）" FontSize="12" Foreground="#1E293B" Margin="0,4,0,10" Checked="SettingChanged" Unchecked="SettingChanged"/>
-
-                                <TextBlock x:Name="PalmThreshLabel" Text="手掌橡皮擦触发面积阈值: 32 px" Foreground="#334155" FontSize="12" Margin="0,4,0,4"/>
-                                <Slider x:Name="PalmThreshSlider" Minimum="18" Maximum="68" Value="32" ValueChanged="SliderSettingChanged" Margin="0,0,0,4"/>
-                                <TextBlock Text="数值越小越容易触发手掌擦；若大屏手指较粗易误触发，可适当调大。" Foreground="#94A3B8" FontSize="10.5" Margin="0,0,0,12"/>
+                                <CheckBox x:Name="ChkStartFs" Content="启动时自动进入真全屏（完整覆盖任务栏）" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkAntiHijack" Content="防弹窗全屏重申（火绒/系统弹窗结束后自动重申全屏，防止 ClassIsland 滞留前台）"
+                                          FontSize="12" Foreground="#1E293B" Margin="0,6" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <TextBlock Text="建议保持开启：当安全软件弹出摄像头访问提示后，点回白板或展台就绪后会自动触发 Windows 全屏通知，让 ClassIsland 立即自动隐藏。"
+                                           Foreground="#64748B" FontSize="10.5" TextWrapping="Wrap" Margin="20,0,0,12"/>
 
                                 <Rectangle Height="1" Fill="#E2E8F0" Margin="0,4,0,12"/>
 
-                                <TextBlock Text="默认图片与板书导出目录" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
-                                <Grid Margin="0,0,0,8">
+                                <TextBlock Text="默认图片与板书 (.ohib) 导出目录" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                <Grid Margin="0,0,0,12">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
@@ -113,48 +530,17 @@
                                     <Button Grid.Column="1" Content="更改..." Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="28" Margin="6,0,0,0" Click="PickExportDir_Click"/>
                                     <Button Grid.Column="2" Content="打开" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" Height="28" Margin="4,0,0,0" Click="OpenExportDir_Click"/>
                                 </Grid>
-                            </StackPanel>
-
-                            <!-- TAB 2: Camera & Hardware Gestures -->
-                            <StackPanel x:Name="PageCam" Visibility="Collapsed">
-                                <TextBlock Text="手势与展台联动" Foreground="#0F172A" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10"/>
-
-                                <CheckBox x:Name="ChkEdgeRight" Content="显示屏幕右侧展台切换按钮（仅点击响应，不触发误滑）" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                <CheckBox x:Name="ChkEdgeBottom" Content="屏幕底部边缘上滑切换展台 / 返回白板" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
-
-                                <Rectangle Height="1" Fill="#E2E8F0" Margin="0,10"/>
-
-                                <CheckBox x:Name="ChkHwArmLift" Content="高拍展台硬件抬臂自动唤出展台" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                <CheckBox x:Name="ChkHwCloseFold" Content="高拍展台硬件合臂自动返回白板" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
-
-                                <Rectangle Height="1" Fill="#E2E8F0" Margin="0,10"/>
-
-                                <CheckBox x:Name="ChkCamWarm" Content="切回白板时保持摄像头预热（秒切展台，隐藏时零渲染消耗）" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                <CheckBox x:Name="ChkCamDocked" Content="展台默认以右侧分屏模式展开（与白板同屏）" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                            </StackPanel>
-
-                            <!-- TAB 3: Fullscreen Anti-Hijack & Maintenance -->
-                            <StackPanel x:Name="PageSys" Visibility="Collapsed">
-                                <TextBlock Text="窗口全屏与防遮挡增强" Foreground="#0F172A" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,10"/>
-
-                                <CheckBox x:Name="ChkStartFs" Content="启动时自动进入真全屏（完整覆盖任务栏）" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                <CheckBox x:Name="ChkAntiHijack" Content="防弹窗全屏重申（火绒/系统弹窗结束后自动重申全屏，防止 ClassIsland 滞留前台）"
-                                          FontSize="12" Foreground="#1E293B" Margin="0,6" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                <TextBlock Text="建议保持开启：当安全软件弹出摄像头访问提示后，点回白板或展台就绪后会自动触发 Windows 全屏通知，让 ClassIsland 立即自动隐藏。"
-                                           Foreground="#64748B" FontSize="10.5" TextWrapping="Wrap" Margin="20,0,0,12"/>
-
-                                <Rectangle Height="1" Fill="#E2E8F0" Margin="0,4,0,12"/>
 
                                 <TextBlock Text="数据目录与系统维护" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                                <WrapPanel Margin="0,0,0,10">
+                                <WrapPanel Margin="0,0,0,12">
                                     <Button Content="打开配置目录" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="30" Margin="0,2,6,4" Click="OpenConfigDir_Click"/>
                                     <Button Content="打开日志目录" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="30" Margin="0,2,6,4" Click="OpenLogsDir_Click"/>
                                     <Button Content="编辑点名名单" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="30" Margin="0,2,6,4" Click="EditRoster_Click"/>
-                                    <Button Content="恢复默认设置" Style="{StaticResource DangerPillButtonStyle}" Background="#FEF2F2" Foreground="#DC2626" Height="30" Margin="0,2,0,4" Click="ResetDefaults_Click"/>
+                                    <Button Content="恢复全部默认设置" Style="{StaticResource DangerPillButtonStyle}" Background="#FEF2F2" Foreground="#DC2626" Height="30" Margin="0,2,0,4" Click="ResetDefaults_Click"/>
                                 </WrapPanel>
 
                                 <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="10,8">
-                                    <TextBlock Text="OhiBoard v1.6.3 · .NET 10 ReadyToRun 分层架构版&#x0a;支持 .ohib 原生工程文件 · WebSocket/HTTP ClassIsland 互联"
+                                    <TextBlock Text="OhiBoard v1.7.0 · .NET 10 ReadyToRun 分层架构版&#x0a;可视化工具栏定制 · 三级调色盘 · 可配启动默认 · .ohib 板书格式 · ClassIsland WS/HTTP 互联"
                                                Foreground="#64748B" FontSize="11" LineHeight="18"/>
                                 </Border>
                             </StackPanel>

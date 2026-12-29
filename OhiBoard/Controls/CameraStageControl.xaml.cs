@@ -84,6 +84,7 @@ public partial class CameraStageControl : UserControl, IDisposable
     public event Action<BitmapSource>? PasteToBoardRequested;
     public event Action? ToggleDockModeRequested;
     public event Action? OpenCompareRequested;
+    public event Action? OpenSettingsRequested;
     public event Action<string>? ToastMessage;
     public event Action<bool, bool>? StreamingStateChanged; // (isStreaming, isTransitioning)
     public event Action? InkPreferencesChanged;
@@ -118,6 +119,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         {
             ApplyCamPenColor(c, recordRecent: true);
             CamBrushPicker.Configure(CamInkCanvas.PenBrush, c);
+            UpdateCamThicknessVisuals();
         };
         CamBrushPicker.BrushSelected += style =>
         {
@@ -174,6 +176,7 @@ public partial class CameraStageControl : UserControl, IDisposable
             CamInkCanvas.HighlighterThickness = Math.Clamp(Settings.DefaultHighlighterThickness, 10.0, 50.0);
             CamInkCanvas.EraserRadius = Math.Clamp(Settings.DefaultEraserRadius, 10.0, 90.0);
             CamInkCanvas.PalmEraserThresholdPx = Settings.PalmEraserThresholdPx;
+            CamInkCanvas.MicroStabilizerLevel = Math.Clamp(Settings.MicroStabilizerLevel, 0, 3);
 
             if (Settings.RecentPenColors is { Count: > 0 })
             {
@@ -186,19 +189,7 @@ public partial class CameraStageControl : UserControl, IDisposable
             }
 
             CamPenColorDot.Fill = new SolidColorBrush(CamInkCanvas.PenColor);
-            if (CamThicknessSlider != null && CamThicknessLabel != null)
-            {
-                if (CamInkCanvas.CurrentTool == BoardTool.Highlighter)
-                {
-                    CamThicknessSlider.Value = CamInkCanvas.HighlighterThickness;
-                    CamThicknessLabel.Text = $"荧光笔宽度: {CamInkCanvas.HighlighterThickness:0}";
-                }
-                else
-                {
-                    CamThicknessSlider.Value = CamInkCanvas.PenThickness;
-                    CamThicknessLabel.Text = $"画笔粗细: {CamInkCanvas.PenThickness:0}";
-                }
-            }
+            UpdateCamThicknessVisuals();
             RebuildCamQuickColors();
         }
         finally
@@ -211,6 +202,71 @@ public partial class CameraStageControl : UserControl, IDisposable
     {
         try { return (Color)ColorConverter.ConvertFromString(hex); }
         catch { return fallback; }
+    }
+
+    /// <summary>
+    /// Immediately halts UI-thread WriteableBitmap uploads BEFORE the slide-out animation begins,
+    /// ensuring silky 60fps transitions with zero mid-animation frame-copy stalls!
+    /// </summary>
+    public void PausePresentationForTransition()
+    {
+        _stageVisible = false;
+        _frameDirty = false;
+        CloseCamPopovers();
+    }
+
+    public void ClosePopoversPublic() => CloseCamPopovers();
+
+    public void ApplyToolbarLayout(string position, double scale)
+    {
+        if (CamBottomDock == null || CamDockScale == null) return;
+        double s = Math.Clamp(scale, 0.75, 1.35);
+        CamDockScale.ScaleX = s;
+        CamDockScale.ScaleY = s;
+
+        switch (position)
+        {
+            case "TopCenter":
+                CamBottomDock.HorizontalAlignment = HorizontalAlignment.Center;
+                CamBottomDock.VerticalAlignment = VerticalAlignment.Top;
+                CamBottomDock.Margin = new Thickness(10, 12, 10, 0);
+                break;
+            case "BottomLeft":
+                CamBottomDock.HorizontalAlignment = HorizontalAlignment.Left;
+                CamBottomDock.VerticalAlignment = VerticalAlignment.Bottom;
+                CamBottomDock.Margin = new Thickness(14, 0, 10, 12);
+                break;
+            case "BottomRight":
+                CamBottomDock.HorizontalAlignment = HorizontalAlignment.Right;
+                CamBottomDock.VerticalAlignment = VerticalAlignment.Bottom;
+                CamBottomDock.Margin = new Thickness(10, 0, 14, 12);
+                break;
+            default: // BottomCenter
+                CamBottomDock.HorizontalAlignment = HorizontalAlignment.Center;
+                CamBottomDock.VerticalAlignment = VerticalAlignment.Bottom;
+                CamBottomDock.Margin = new Thickness(10, 0, 10, 12);
+                break;
+        }
+    }
+
+    public void ApplyStartupCameraSettingsNow()
+    {
+        _rotation = NormalizeAngle(Settings.DefaultCameraRotation);
+        _mirrorH = Settings.CameraMirrorH;
+        ApplyTransform();
+
+        if (_camera.IsRunning)
+        {
+            if (_camera.Width != Settings.PreferredCameraWidth || _camera.Height != Settings.PreferredCameraHeight)
+            {
+                if (CameraCombo.SelectedItem is CameraDeviceDescriptor dev)
+                {
+                    StartSelectedCamera(dev, Settings.PreferredCameraWidth, Settings.PreferredCameraHeight);
+                    return;
+                }
+            }
+            LoadHardwareProps(applyStartupDefaults: true);
+        }
     }
 
     public void ActivateCamera()
@@ -297,18 +353,24 @@ public partial class CameraStageControl : UserControl, IDisposable
         Settings.DefaultPenColor = $"#{c.R:X2}{c.G:X2}{c.B:X2}";
         if (recordRecent)
         {
-            if (_editingCamQuickSlotIndex >= 0 && _editingCamQuickSlotIndex < _recentCamColors.Count)
+            // Zero-duplicate rule: if the chosen color already exists in the 3 quick slots,
+            // switch directly to that existing slot without creating a duplicate!
+            int existingIdx = _recentCamColors.FindIndex(x => x.R == c.R && x.G == c.G && x.B == c.B);
+            if (existingIdx >= 0)
+            {
+                if (_editingCamQuickSlotIndex >= 0)
+                {
+                    _editingCamQuickSlotIndex = existingIdx;
+                }
+            }
+            else if (_editingCamQuickSlotIndex >= 0 && _editingCamQuickSlotIndex < _recentCamColors.Count)
             {
                 _recentCamColors[_editingCamQuickSlotIndex] = c;
             }
             else
             {
-                bool exists = _recentCamColors.Any(x => x.R == c.R && x.G == c.G && x.B == c.B);
-                if (!exists)
-                {
-                    _recentCamColors.Insert(0, c);
-                    while (_recentCamColors.Count > 3) _recentCamColors.RemoveAt(_recentCamColors.Count - 1);
-                }
+                _recentCamColors.Insert(0, c);
+                while (_recentCamColors.Count > 3) _recentCamColors.RemoveAt(_recentCamColors.Count - 1);
             }
             Settings.RecentPenColors = _recentCamColors.Select(x => $"#{x.R:X2}{x.G:X2}{x.B:X2}").ToList();
         }
@@ -361,14 +423,10 @@ public partial class CameraStageControl : UserControl, IDisposable
                     }
                     else
                     {
-                        bool isHi = CamInkCanvas.CurrentTool == BoardTool.Highlighter;
-                        CamPenColorPicker.Configure($"自定义快捷颜色 #{slotIdx + 1}", col, CamColorPresets, showPatterns: false);
-                        CamBrushPicker.Visibility = isHi ? Visibility.Collapsed : Visibility.Visible;
-                        if (!isHi) CamBrushPicker.Configure(CamInkCanvas.PenBrush, col);
-                        CamThicknessSlider.Minimum = isHi ? 10 : 1;
-                        CamThicknessSlider.Maximum = isHi ? 50 : 28;
-                        CamThicknessSlider.Value = isHi ? CamInkCanvas.HighlighterThickness : CamInkCanvas.PenThickness;
-                        CamThicknessLabel.Text = isHi ? $"荧光笔宽度: {CamInkCanvas.HighlighterThickness:0}" : $"画笔粗细: {CamInkCanvas.PenThickness:0}";
+                        // Color-only popover when tapping an already-selected quick color dot!
+                        CamPenColorPicker.Configure($"切换快捷颜色 #{slotIdx + 1}", col, CamColorPresets, showPatterns: false);
+                        CamBrushPicker.Visibility = Visibility.Collapsed;
+                        CamThicknessCard.Visibility = Visibility.Collapsed;
                         OpenCamPopover(CamPenPopover, outer);
                         _editingCamQuickSlotIndex = slotIdx;
                     }
@@ -386,19 +444,70 @@ public partial class CameraStageControl : UserControl, IDisposable
         }
     }
 
+    private static readonly double[] CamPenSizePresets = [3, 6, 11, 18];
+    private static readonly double[] CamHiSizePresets = [14, 24, 36, 48];
+
+    private void UpdateCamThicknessVisuals()
+    {
+        if (CamThicknessSlider == null || CamThicknessLabel == null || CamThicknessPreviewDot == null) return;
+        bool isHi = CamInkCanvas.CurrentTool == BoardTool.Highlighter;
+        double val = isHi ? CamInkCanvas.HighlighterThickness : CamInkCanvas.PenThickness;
+        double[] presets = isHi ? CamHiSizePresets : CamPenSizePresets;
+
+        _suppressInkSync = true;
+        CamThicknessSlider.Minimum = isHi ? 10 : 1;
+        CamThicknessSlider.Maximum = isHi ? 50 : 28;
+        CamThicknessSlider.Value = Math.Clamp(val, CamThicknessSlider.Minimum, CamThicknessSlider.Maximum);
+        _suppressInkSync = false;
+
+        if (CamThicknessTitle != null) CamThicknessTitle.Text = isHi ? "荧光笔宽度" : "画笔粗细";
+        CamThicknessLabel.Text = $"{val:0} px";
+
+        double previewD = isHi
+            ? Math.Clamp(8.0 + (val - 10.0) / 40.0 * 22.0, 8, 30)
+            : Math.Clamp(3.0 + (val - 1.0) / 27.0 * 25.0, 3, 28);
+        CamThicknessPreviewDot.Width = previewD;
+        CamThicknessPreviewDot.Height = previewD;
+        Color c = CamInkCanvas.PenColor;
+        CamThicknessPreviewDot.Fill = new SolidColorBrush(isHi ? Color.FromArgb(170, c.R, c.G, c.B) : c);
+        bool isDark = (c.R * 0.299 + c.G * 0.587 + c.B * 0.114) < 80;
+        if (CamThicknessPreviewWell != null)
+            CamThicknessPreviewWell.Background = new SolidColorBrush(isDark ? Color.FromRgb(241, 245, 249) : Color.FromRgb(30, 41, 59));
+
+        Button[] btns = [CamSizeBtn0, CamSizeBtn1, CamSizeBtn2, CamSizeBtn3];
+        TextBlock[] txts = [CamSizeTxt0, CamSizeTxt1, CamSizeTxt2, CamSizeTxt3];
+        for (int i = 0; i < 4; i++)
+        {
+            if (txts[i] != null) txts[i].Text = $"{presets[i]:0}";
+            if (btns[i] != null)
+            {
+                bool active = Math.Abs(val - presets[i]) < (isHi ? 3.5 : 1.5);
+                btns[i].Background = active ? new SolidColorBrush(Color.FromRgb(235, 243, 255)) : new SolidColorBrush(Color.FromRgb(248, 250, 252));
+                btns[i].Foreground = active ? new SolidColorBrush(Color.FromRgb(37, 99, 235)) : new SolidColorBrush(Color.FromRgb(51, 65, 85));
+            }
+        }
+    }
+
+    private void CamSizePreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && int.TryParse(b.Tag?.ToString(), out int idx) && idx >= 0 && idx < 4)
+        {
+            double[] presets = CamInkCanvas.CurrentTool == BoardTool.Highlighter ? CamHiSizePresets : CamPenSizePresets;
+            CamThicknessSlider.Value = presets[idx];
+        }
+    }
+
     private void CamPen_Click(object sender, RoutedEventArgs e)
     {
         bool already = _isAnnotating && CamInkCanvas.CurrentTool == BoardTool.Pen;
         SelectCamTool(BoardTool.Pen, annotate: true);
         if (already && CamPenPopover.Visibility != Visibility.Visible)
         {
-            CamPenColorPicker.Configure("展台画笔颜色（常用：红 / 蓝 / 白）", CamInkCanvas.PenColor, CamColorPresets, showPatterns: false);
+            CamPenColorPicker.Configure("画笔颜色", CamInkCanvas.PenColor, CamColorPresets, showPatterns: false);
             CamBrushPicker.Visibility = Visibility.Visible;
             CamBrushPicker.Configure(CamInkCanvas.PenBrush, CamInkCanvas.PenColor);
-            CamThicknessSlider.Minimum = 1;
-            CamThicknessSlider.Maximum = 28;
-            CamThicknessSlider.Value = CamInkCanvas.PenThickness;
-            CamThicknessLabel.Text = $"画笔粗细: {CamInkCanvas.PenThickness:0}";
+            CamThicknessCard.Visibility = Visibility.Visible;
+            UpdateCamThicknessVisuals();
             OpenCamPopover(CamPenPopover, CamPenBtn);
         }
         else
@@ -413,12 +522,10 @@ public partial class CameraStageControl : UserControl, IDisposable
         SelectCamTool(BoardTool.Highlighter, annotate: true);
         if (already && CamPenPopover.Visibility != Visibility.Visible)
         {
-            CamPenColorPicker.Configure("展台荧光笔颜色", CamInkCanvas.PenColor, CamColorPresets, showPatterns: false);
+            CamPenColorPicker.Configure("荧光笔颜色", CamInkCanvas.PenColor, CamColorPresets, showPatterns: false);
             CamBrushPicker.Visibility = Visibility.Collapsed;
-            CamThicknessSlider.Minimum = 10;
-            CamThicknessSlider.Maximum = 50;
-            CamThicknessSlider.Value = CamInkCanvas.HighlighterThickness;
-            CamThicknessLabel.Text = $"荧光笔宽度: {CamInkCanvas.HighlighterThickness:0}";
+            CamThicknessCard.Visibility = Visibility.Visible;
+            UpdateCamThicknessVisuals();
             OpenCamPopover(CamPenPopover, CamHighlightBtn);
         }
         else
@@ -458,14 +565,13 @@ public partial class CameraStageControl : UserControl, IDisposable
         {
             CamInkCanvas.HighlighterThickness = e.NewValue;
             Settings.DefaultHighlighterThickness = e.NewValue;
-            CamThicknessLabel.Text = $"荧光笔宽度: {e.NewValue:0}";
         }
         else
         {
             CamInkCanvas.PenThickness = e.NewValue;
             Settings.DefaultPenThickness = e.NewValue;
-            CamThicknessLabel.Text = $"画笔粗细: {e.NewValue:0}";
         }
+        UpdateCamThicknessVisuals();
         Settings.SaveDebounced();
         InkPreferencesChanged?.Invoke();
     }
@@ -481,12 +587,21 @@ public partial class CameraStageControl : UserControl, IDisposable
 
         double popupW = target.Width > 0 ? target.Width : 280;
         Point anchorTopCenter = anchor.TranslatePoint(new Point(anchor.ActualWidth * 0.5, 0), CamRootGrid);
+        Point anchorBotCenter = anchor.TranslatePoint(new Point(anchor.ActualWidth * 0.5, anchor.ActualHeight), CamRootGrid);
         double maxLeft = Math.Max(16, CamRootGrid.ActualWidth - popupW - 16);
         double left = Math.Clamp(anchorTopCenter.X - popupW * 0.5, 16, maxLeft);
-        double bottom = Math.Max(60, CamRootGrid.ActualHeight - anchorTopCenter.Y + 10);
 
         Canvas.SetLeft(target, left);
-        Canvas.SetBottom(target, bottom);
+        if (anchorTopCenter.Y < CamRootGrid.ActualHeight * 0.45)
+        {
+            Canvas.SetBottom(target, double.NaN);
+            Canvas.SetTop(target, Math.Max(56, anchorBotCenter.Y + 10));
+        }
+        else
+        {
+            Canvas.SetTop(target, double.NaN);
+            Canvas.SetBottom(target, Math.Max(60, CamRootGrid.ActualHeight - anchorTopCenter.Y + 10));
+        }
         target.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(130)));
     }
 
@@ -595,7 +710,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         if (resIdx >= 0) ResCombo.SelectedIndex = resIdx;
         _suppressSelection = false;
 
-        LoadHardwareProps();
+        LoadHardwareProps(applyStartupDefaults: true);
     }
 
     private void Camera_FrameReady(byte[] bgra, int w, int h, int stride)
@@ -873,7 +988,8 @@ public partial class CameraStageControl : UserControl, IDisposable
             _panX += panDx;
             _panY += panDy;
 
-            // Pan-first pinch zoom hysteresis (never accidentally zooms during 2-finger pan!)
+            // Pan-first pinch zoom hysteresis (configurable via Settings.EnablePinchPanPriority!)
+            if (!Settings.EnablePinchPanPriority) _pinchZoomUnlocked = true;
             double distDeltaInit = Math.Abs(newDist - _pinchInitDist);
             double ratioInit = Math.Abs(newDist / Math.Max(10.0, _pinchInitDist) - 1.0);
             if (!_pinchZoomUnlocked &&
@@ -888,7 +1004,10 @@ public partial class CameraStageControl : UserControl, IDisposable
             {
                 double stepDist = Math.Abs(newDist - _pinchDist);
                 double scaleFactor = newDist / _pinchDist;
-                if (stepDist >= 2.0 && stepDist >= panStep * 0.35 && Math.Abs(scaleFactor - 1.0) > 0.008)
+                bool zoomPass = !Settings.EnablePinchPanPriority
+                    ? (Math.Abs(scaleFactor - 1.0) > 0.005)
+                    : (stepDist >= 2.0 && stepDist >= panStep * 0.35 && Math.Abs(scaleFactor - 1.0) > 0.008);
+                if (zoomPass)
                 {
                     _zoom = Math.Clamp(_zoom * scaleFactor, 0.5, 8.0);
                     _pinchDist = newDist;
@@ -925,13 +1044,42 @@ public partial class CameraStageControl : UserControl, IDisposable
 
     #region Hardware Prop Sliders
 
-    private void LoadHardwareProps()
+    private void LoadHardwareProps(bool applyStartupDefaults = false)
     {
         _suppressPropEvents = true;
         _brightnessRange = _camera.GetVideoProcAmp(0);
         _contrastRange = _camera.GetVideoProcAmp(1);
         _exposureRange = _camera.GetCameraControl(4);
         _focusRange = _camera.GetCameraControl(6);
+
+        if (applyStartupDefaults && Settings != null)
+        {
+            if (_exposureRange.Supported)
+            {
+                _camera.SetCameraControl(4, _exposureRange.Current, auto: Settings.CameraStartupAutoExposure);
+                _exposureRange = _camera.GetCameraControl(4);
+            }
+            if (_focusRange.Supported)
+            {
+                _camera.SetCameraControl(6, _focusRange.Current, auto: Settings.CameraStartupAutoFocus);
+                _focusRange = _camera.GetCameraControl(6);
+            }
+            if (Settings.CameraStartupApplyImageTuning)
+            {
+                if (_brightnessRange.Supported && _brightnessRange.Max > _brightnessRange.Min)
+                {
+                    int bv = _brightnessRange.Min + (int)Math.Round((_brightnessRange.Max - _brightnessRange.Min) * Math.Clamp(Settings.CameraStartupBrightness, 0, 100) / 100.0);
+                    _camera.SetVideoProcAmp(0, bv);
+                    _brightnessRange = _camera.GetVideoProcAmp(0);
+                }
+                if (_contrastRange.Supported && _contrastRange.Max > _contrastRange.Min)
+                {
+                    int cv = _contrastRange.Min + (int)Math.Round((_contrastRange.Max - _contrastRange.Min) * Math.Clamp(Settings.CameraStartupContrast, 0, 100) / 100.0);
+                    _camera.SetVideoProcAmp(1, cv);
+                    _contrastRange = _camera.GetVideoProcAmp(1);
+                }
+            }
+        }
 
         SetupSlider(BrightnessSlider, _brightnessRange);
         SetupSlider(ContrastSlider, _contrastRange);
@@ -1158,6 +1306,12 @@ public partial class CameraStageControl : UserControl, IDisposable
 
     private void ToggleDockMode_Click(object sender, RoutedEventArgs e) => ToggleDockModeRequested?.Invoke();
     private void OpenCompare_Click(object sender, RoutedEventArgs e) => OpenCompareRequested?.Invoke();
+
+    private void OpenSystemSettings_Click(object sender, RoutedEventArgs e)
+    {
+        CloseCamPopovers();
+        OpenSettingsRequested?.Invoke();
+    }
 
     public static void SavePng(BitmapSource bmp, string path)
     {

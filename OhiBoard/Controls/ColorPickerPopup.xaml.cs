@@ -13,6 +13,8 @@ public partial class ColorPickerPopup : UserControl
     private double _val = 0.26;  // 0..1
     private bool _draggingSv;
     private bool _draggingHue;
+    private Color _currentColor = Colors.White;
+    private Button? _paletteToggleBtn;
 
     public event Action<Color>? ColorSelected;
     public event Action<BackgroundPattern>? PatternSelected;
@@ -29,6 +31,8 @@ public partial class ColorPickerPopup : UserControl
     {
         TitleText.Text = title;
         PatternSection.Visibility = showPatterns ? Visibility.Visible : Visibility.Collapsed;
+        // Always collapse Level-3 full HSV palette on open so Level-2 menu stays slim and crisp!
+        CustomPaletteSection.Visibility = Visibility.Collapsed;
 
         PresetPanel.Children.Clear();
         foreach (string hex in presets)
@@ -36,26 +40,103 @@ public partial class ColorPickerPopup : UserControl
             Color c = (Color)ColorConverter.ConvertFromString(hex);
             var btn = new Button
             {
-                Width = 25,
-                Height = 25,
+                Width = 26,
+                Height = 26,
                 Margin = new Thickness(3, 2, 3, 2),
                 Background = new SolidColorBrush(c),
                 BorderBrush = new SolidColorBrush(Color.FromArgb(65, 15, 23, 42)),
                 BorderThickness = new Thickness(1.4),
                 Cursor = Cursors.Hand,
-                Tag = c
+                Tag = c,
+                ToolTip = hex
             };
             btn.Template = CreateSwatchTemplate();
             btn.Click += (_, _) => SetFromColor(c, notify: true);
             PresetPanel.Children.Add(btn);
         }
 
+        // Level-3 Palette Expander Button ("调色盘" rainbow pill right beside presets!)
+        var toggleBtn = new Button
+        {
+            Height = 26,
+            Margin = new Thickness(4, 2, 0, 2),
+            Padding = new Thickness(8, 0, 8, 0),
+            Cursor = Cursors.Hand,
+            ToolTip = "展开三级调色盘（自由取色 / HEX）",
+            Style = (Style)Application.Current.FindResource("PillButtonStyle"),
+            Background = new SolidColorBrush(Color.FromRgb(241, 245, 249)),
+            Foreground = new SolidColorBrush(Color.FromRgb(51, 65, 85))
+        };
+        var toggleContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var rainbowDot = new Border
+        {
+            Width = 12,
+            Height = 12,
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(0, 0, 5, 0),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(60, 15, 23, 42)),
+            BorderThickness = new Thickness(0.8),
+            Background = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(Color.FromRgb(239, 68, 68), 0.0),
+                    new(Color.FromRgb(250, 204, 21), 0.33),
+                    new(Color.FromRgb(34, 197, 94), 0.66),
+                    new(Color.FromRgb(37, 99, 235), 1.0)
+                },
+                new Point(0, 0),
+                new Point(1, 1))
+        };
+        toggleContent.Children.Add(rainbowDot);
+        toggleContent.Children.Add(new TextBlock
+        {
+            Text = "调色盘",
+            FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        toggleBtn.Content = toggleContent;
+        toggleBtn.Click += (_, _) => ToggleCustomPalette();
+        _paletteToggleBtn = toggleBtn;
+        PresetPanel.Children.Add(toggleBtn);
+
         SetFromColor(currentColor, notify: false);
         HighlightPattern(currentPattern);
+        UpdatePaletteToggleStyle();
+    }
+
+    private void ToggleCustomPalette()
+    {
+        bool open = CustomPaletteSection.Visibility != Visibility.Visible;
+        CustomPaletteSection.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        UpdatePaletteToggleStyle();
+        if (open)
+        {
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, UpdatePaletteVisuals);
+        }
+    }
+
+    private void CollapsePalette_Click(object sender, RoutedEventArgs e)
+    {
+        CustomPaletteSection.Visibility = Visibility.Collapsed;
+        UpdatePaletteToggleStyle();
+    }
+
+    private void UpdatePaletteToggleStyle()
+    {
+        if (_paletteToggleBtn == null) return;
+        bool open = CustomPaletteSection.Visibility == Visibility.Visible;
+        _paletteToggleBtn.Background = open
+            ? new SolidColorBrush(Color.FromRgb(235, 243, 255))
+            : new SolidColorBrush(Color.FromRgb(241, 245, 249));
+        _paletteToggleBtn.Foreground = open
+            ? new SolidColorBrush(Color.FromRgb(37, 99, 235))
+            : new SolidColorBrush(Color.FromRgb(51, 65, 85));
     }
 
     private void SetFromColor(Color c, bool notify)
     {
+        _currentColor = c;
         RgbToHsv(c, out double h, out double s, out double v);
         // Preserve current hue when picking pure white/black/gray so palette stays intuitive
         if (s > 0.001) _hue = h;
@@ -63,15 +144,33 @@ public partial class ColorPickerPopup : UserControl
         _val = v;
         UpdatePaletteVisuals();
         ApplyCurrentColorToHeader(c);
+        HighlightMatchingPreset(c);
         if (notify) ColorSelected?.Invoke(c);
     }
 
     private void ApplyHsvChange()
     {
         Color c = HsvToRgb(_hue, _sat, _val);
+        _currentColor = c;
         UpdatePaletteVisuals();
         ApplyCurrentColorToHeader(c);
+        HighlightMatchingPreset(c);
         ColorSelected?.Invoke(c);
+    }
+
+    private void HighlightMatchingPreset(Color c)
+    {
+        foreach (UIElement el in PresetPanel.Children)
+        {
+            if (el is Button b && b.Tag is Color pc)
+            {
+                bool match = pc.R == c.R && pc.G == c.G && pc.B == c.B;
+                b.BorderBrush = match
+                    ? new SolidColorBrush(Color.FromRgb(37, 99, 235))
+                    : new SolidColorBrush(Color.FromArgb(65, 15, 23, 42));
+                b.BorderThickness = new Thickness(match ? 2.4 : 1.4);
+            }
+        }
     }
 
     private void ApplyCurrentColorToHeader(Color c)
@@ -84,12 +183,13 @@ public partial class ColorPickerPopup : UserControl
 
     private void UpdatePaletteVisuals()
     {
+        if (CustomPaletteSection.Visibility != Visibility.Visible) return;
         Color pureHue = HsvToRgb(_hue, 1.0, 1.0);
         SvHueBase.Fill = new SolidColorBrush(pureHue);
         HueThumb.Background = new SolidColorBrush(pureHue);
 
         double svW = SvPalette.ActualWidth > 1 ? SvPalette.ActualWidth : 254;
-        double svH = SvPalette.ActualHeight > 1 ? SvPalette.ActualHeight : 136;
+        double svH = SvPalette.ActualHeight > 1 ? SvPalette.ActualHeight : 126;
         Canvas.SetLeft(SvThumb, Math.Clamp(_sat * svW, 0, svW) - SvThumb.Width * 0.5);
         Canvas.SetTop(SvThumb, Math.Clamp((1.0 - _val) * svH, 0, svH) - SvThumb.Height * 0.5);
 
@@ -332,7 +432,7 @@ public partial class ColorPickerPopup : UserControl
     {
         var tpl = new ControlTemplate(typeof(Button));
         var bd = new FrameworkElementFactory(typeof(Border));
-        bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(12.5));
+        bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(13));
         bd.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
         bd.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
         bd.SetBinding(Border.BorderThicknessProperty, new System.Windows.Data.Binding("BorderThickness") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });

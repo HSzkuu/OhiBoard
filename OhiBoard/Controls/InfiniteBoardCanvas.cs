@@ -98,6 +98,8 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     public double EraserRadius { get; set; } = 16.0;
     public double PalmEraserThresholdPx { get; set; } = 32.0;
     public bool EnableTwoFingerPanZoom { get; set; } = true;
+    public bool EnablePinchPanPriority { get; set; } = true;
+    public int MicroStabilizerLevel { get; set; } = 2; // 0=Off, 1=Light, 2=Standard, 3=Strong
 
     private sealed class EraseSession
     {
@@ -128,8 +130,15 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             _initialized = true;
         }
 
-        public Point Filter(Point rawScreen, double dtSec)
+        public Point Filter(Point rawScreen, double dtSec, int level = 2)
         {
+            if (level <= 0)
+            {
+                _filtered = rawScreen;
+                _prevRaw = rawScreen;
+                _initialized = true;
+                return rawScreen;
+            }
             if (!_initialized)
             {
                 Reset(rawScreen);
@@ -145,7 +154,9 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             if (dist < 1e-4) return _filtered;
 
             double speedPxPerSec = dist / clampedDt;
-            double cutoff = 7.5 + 0.035 * speedPxPerSec;
+            double minCut = level == 1 ? 13.5 : (level == 3 ? 4.2 : 7.5);
+            double beta = level == 1 ? 0.055 : (level == 3 ? 0.022 : 0.035);
+            double cutoff = minCut + beta * speedPxPerSec;
             double tau = 1.0 / (2.0 * Math.PI * cutoff);
             double alpha = clampedDt / (clampedDt + tau);
 
@@ -1146,8 +1157,12 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             _page.OffsetX += panDx;
             _page.OffsetY += panDy;
 
-            // Pan-first pinch hysteresis: moving 2 fingers together prioritizes smooth panning and
+            // Pan-first pinch hysteresis (optional): moving 2 fingers together prioritizes smooth panning and
             // never accidentally zooms unless the pinch spread clearly exceeds the deadzone & pan ratio!
+            if (!EnablePinchPanPriority)
+            {
+                _pinchZoomUnlocked = true;
+            }
             double distDeltaFromInit = Math.Abs(newDist - _pinchInitDistance);
             double ratioFromInit = Math.Abs(newDist / Math.Max(10.0, _pinchInitDistance) - 1.0);
             if (!_pinchZoomUnlocked &&
@@ -1163,7 +1178,10 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             {
                 double stepDistDelta = Math.Abs(newDist - _lastPinchDistance);
                 double scaleFactor = newDist / _lastPinchDistance;
-                if (stepDistDelta >= 2.0 && stepDistDelta >= panStep * 0.35 && Math.Abs(scaleFactor - 1.0) > 0.008)
+                bool zoomPass = !EnablePinchPanPriority
+                    ? (Math.Abs(scaleFactor - 1.0) > 0.005)
+                    : (stepDistDelta >= 2.0 && stepDistDelta >= panStep * 0.35 && Math.Abs(scaleFactor - 1.0) > 0.008);
+                if (zoomPass)
                 {
                     Point worldAnchor = ScreenToWorld(newCenter);
                     double nextZoom = Math.Clamp(_page.Zoom * scaleFactor, 0.15, 10.0);
@@ -1578,7 +1596,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         long nowTicks = Stopwatch.GetTimestamp();
         double dtMs = Math.Max(2.0, (nowTicks - lastTicks) * InvTimestampFreqMs);
 
-        Point filteredScreen = stabilizer.Filter(rawScreenPt, dtMs * 0.001);
+        Point filteredScreen = stabilizer.Filter(rawScreenPt, dtMs * 0.001, MicroStabilizerLevel);
         double dx = filteredScreen.X - lastAcceptedScreen.X;
         double dy = filteredScreen.Y - lastAcceptedScreen.Y;
         double distSq = dx * dx + dy * dy;

@@ -5,6 +5,7 @@ namespace OhiBoard.Models;
 
 public sealed class AppSettings
 {
+    // Active session ink state (synced live between Whiteboard & Camera)
     public string DefaultBoardColor { get; set; } = "#1B4332"; // Classic eye-care blackboard green
     public BackgroundPattern DefaultPattern { get; set; } = BackgroundPattern.None;
     public string DefaultPenColor { get; set; } = "#FFFFFF";
@@ -13,15 +14,33 @@ public sealed class AppSettings
     public double DefaultHighlighterThickness { get; set; } = 24.0;
     public double DefaultEraserRadius { get; set; } = 16.0;
     public List<string> RecentPenColors { get; set; } = ["#FFFFFF", "#EF4444", "#2563EB"];
+
+    // User-configurable Startup Defaults (applied on fresh launch; .ohib files override per-document)
+    public string StartupPenColor { get; set; } = "#FFFFFF";
+    public BrushStyle StartupBrushStyle { get; set; } = BrushStyle.Monoline;
+    public double StartupPenThickness { get; set; } = 6.0;
+    public double StartupHighlighterThickness { get; set; } = 24.0;
+    public double StartupEraserRadius { get; set; } = 16.0;
+    public List<string> StartupRecentColors { get; set; } = ["#FFFFFF", "#EF4444", "#2563EB"];
+
+    // Writing & Touch Input Tuning
     public double PalmEraserThresholdPx { get; set; } = 32.0;
     public bool EnableTwoFingerPanZoom { get; set; } = true;
+    public bool EnablePinchPanPriority { get; set; } = true;
+    /// <summary>0=关闭, 1=轻微, 2=标准(默认), 3=强力</summary>
+    public int MicroStabilizerLevel { get; set; } = 2;
 
-    // Camera & Hardware
+    // Camera & Hardware Startup Defaults
     public string PreferredCameraName { get; set; } = "";
     public int PreferredCameraWidth { get; set; } = 1920;
     public int PreferredCameraHeight { get; set; } = 1080;
     public double DefaultCameraRotation { get; set; } = 0.0;
     public bool CameraMirrorH { get; set; } = false;
+    public bool CameraStartupAutoExposure { get; set; } = true;
+    public bool CameraStartupAutoFocus { get; set; } = true;
+    public bool CameraStartupApplyImageTuning { get; set; } = false;
+    public int CameraStartupBrightness { get; set; } = 50; // 0..100 normalized percent
+    public int CameraStartupContrast { get; set; } = 50;   // 0..100 normalized percent
     public bool EnableHardwareArmLift { get; set; } = true;
     public bool CloseCameraOnFold { get; set; } = true;
     public bool KeepCameraWarm { get; set; } = false;
@@ -29,8 +48,21 @@ public sealed class AppSettings
     public bool EnableEdgeSwipeRight { get; set; } = true;
     public bool EnableEdgeSwipeBottom { get; set; } = true;
 
+    // Visual Toolbar Layout & Scaling Customization
+    public string MainDockPosition { get; set; } = "BottomCenter";   // BottomCenter | TopCenter | BottomLeft | BottomRight
+    public double MainDockScale { get; set; } = 1.0;                 // 0.75..1.35
+    public string PageBarPosition { get; set; } = "BottomLeft";      // BottomLeft | TopLeft | TopRight | BottomRight
+    public double PageBarScale { get; set; } = 1.0;                  // 0.75..1.35
+    public string UtilityHudPosition { get; set; } = "BottomRight";  // BottomRight | TopRight | BottomLeft | TopLeft
+    public double UtilityHudScale { get; set; } = 1.0;               // 0.75..1.35
+    public string SwitchBtnPosition { get; set; } = "RightCenter";   // RightCenter | LeftCenter | RightTop | RightBottom
+    public double SwitchBtnScale { get; set; } = 1.0;                // 0.80..1.35
+    public string TopHudPosition { get; set; } = "TopStandard";      // TopStandard | TopSwapped | BottomCorners
+    public double TopHudScale { get; set; } = 1.0;                   // 0.75..1.35
+
     // ClassIsland IPC & Top HUD Overlay
     public bool EnableClassIslandSync { get; set; } = true;
+    public int ClassIslandBridgePort { get; set; } = 41952;
     public bool ShowTopClock { get; set; } = true;
     public bool ShowClockSeconds { get; set; } = false;
     public bool ShowClockDate { get; set; } = true;

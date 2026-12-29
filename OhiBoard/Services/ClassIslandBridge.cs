@@ -35,6 +35,7 @@ public sealed record ClassIslandSnapshot(
 public sealed class ClassIslandBridge : IDisposable
 {
     private const int DefaultBridgePort = 41952;
+    public int PreferredPort { get; set; } = DefaultBridgePort;
 
     private static readonly HttpClient SharedHttp = new()
     {
@@ -81,8 +82,12 @@ public sealed class ClassIslandBridge : IDisposable
 
     public void Dispose() => Stop();
 
-    private static int DiscoverBridgePort()
+    private int DiscoverBridgePort()
     {
+        if (PreferredPort >= 1024 && PreferredPort <= 65535 && PreferredPort != DefaultBridgePort)
+        {
+            return PreferredPort;
+        }
         try
         {
             string portFile = Path.Combine(Models.AppSettings.ConfigDir, "bridge_port.txt");
@@ -92,7 +97,7 @@ public sealed class ClassIslandBridge : IDisposable
             }
         }
         catch { }
-        return DefaultBridgePort;
+        return PreferredPort >= 1024 && PreferredPort <= 65535 ? PreferredPort : DefaultBridgePort;
     }
 
     private static bool IsRunningElevated()

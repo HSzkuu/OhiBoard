@@ -89,20 +89,54 @@
         <!-- Anchored Popover Canvas (Background=null so annotating/erasing immediately dismisses menu AND draws in one stroke!) -->
         <Canvas x:Name="CamPopoverBackdrop" Visibility="Collapsed" Background="{x:Null}">
 
-            <!-- Pen / Highlighter Brush Style, Color & Thickness Popover -->
+            <!-- Pen / Highlighter Brush Style, Color & Visual Thickness Popover -->
             <StackPanel x:Name="CamPenPopover" Visibility="Collapsed" Width="280">
                 <local:ColorPickerPopup x:Name="CamPenColorPicker"/>
                 <local:BrushPickerStrip x:Name="CamBrushPicker" Margin="0,6,0,0"/>
-                <Border Background="#FCFFFFFF" BorderBrush="#2E0F172A" BorderThickness="1.2" CornerRadius="12" Padding="11,8" Margin="0,6,0,0">
-                    <DockPanel>
-                        <TextBlock x:Name="CamThicknessLabel" Text="画笔粗细: 6" Foreground="#334155" FontSize="11" FontWeight="SemiBold" Width="76" VerticalAlignment="Center"/>
-                        <Slider x:Name="CamThicknessSlider" Minimum="1" Maximum="36" Value="6" ValueChanged="CamThicknessSlider_ValueChanged" VerticalAlignment="Center"/>
-                    </DockPanel>
+                <Border x:Name="CamThicknessCard" Background="#FCFFFFFF" BorderBrush="#2E0F172A" BorderThickness="1.2" CornerRadius="12" Padding="11,9" Margin="0,6,0,0">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,7">
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="CamThicknessTitle" Text="画笔粗细" Foreground="#0F172A" FontSize="11.5" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="CamThicknessLabel" Text="6 px" Foreground="#2563EB" FontSize="11" FontWeight="SemiBold" Margin="0,1,0,0"/>
+                            </StackPanel>
+                            <Border x:Name="CamThicknessPreviewWell" Width="36" Height="36" CornerRadius="9" Background="#1E293B" BorderBrush="#330F172A" BorderThickness="1" HorizontalAlignment="Right">
+                                <Ellipse x:Name="CamThicknessPreviewDot" Width="8" Height="8" Fill="White" Stroke="#44000000" StrokeThickness="0.6" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                        <UniformGrid Columns="4" Margin="0,0,0,7">
+                            <Button x:Name="CamSizeBtn0" Style="{StaticResource PillButtonStyle}" Background="#F8FAFC" Height="32" Margin="0,0,2,0" Padding="2" Click="CamSizePreset_Click" Tag="0">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Ellipse Width="5" Height="5" Fill="#475569" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                    <TextBlock x:Name="CamSizeTxt0" Text="3" FontSize="10" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="CamSizeBtn1" Style="{StaticResource PillButtonStyle}" Background="#F8FAFC" Height="32" Margin="2,0" Padding="2" Click="CamSizePreset_Click" Tag="1">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Ellipse Width="8" Height="8" Fill="#475569" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                    <TextBlock x:Name="CamSizeTxt1" Text="6" FontSize="10" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="CamSizeBtn2" Style="{StaticResource PillButtonStyle}" Background="#F8FAFC" Height="32" Margin="2,0" Padding="2" Click="CamSizePreset_Click" Tag="2">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Ellipse Width="11" Height="11" Fill="#475569" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                    <TextBlock x:Name="CamSizeTxt2" Text="11" FontSize="10" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="CamSizeBtn3" Style="{StaticResource PillButtonStyle}" Background="#F8FAFC" Height="32" Margin="2,0,0,0" Padding="2" Click="CamSizePreset_Click" Tag="3">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Ellipse Width="15" Height="15" Fill="#475569" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                    <TextBlock x:Name="CamSizeTxt3" Text="18" FontSize="10" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                        </UniformGrid>
+                        <Slider x:Name="CamThicknessSlider" Minimum="1" Maximum="28" Value="6" ValueChanged="CamThicknessSlider_ValueChanged" VerticalAlignment="Center"/>
+                    </StackPanel>
                 </Border>
             </StackPanel>
 
             <!-- Camera Eraser Size + Slide-to-Clear Popover -->
-            <local:EraserPopover x:Name="CamEraserPopover" Visibility="Collapsed" Width="236"/>
+            <local:EraserPopover x:Name="CamEraserPopover" Visibility="Collapsed" Width="252"/>
 
             <!-- Free 360° Camera Rotation Popover (Video + Ink rotate locked together!) -->
             <Border x:Name="CamRotatePopover"
@@ -141,8 +175,17 @@
                     Padding="12">
                 <StackPanel>
                     <Grid Margin="0,0,0,8">
-                        <TextBlock Text="展台设备与画面设置" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="FpsLabel" Text="" Foreground="#64748B" FontSize="10" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="展台设备与画面设置" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="FpsLabel" Text="" Foreground="#64748B" FontSize="10" Margin="0,1,0,0"/>
+                        </StackPanel>
+                        <Button Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB"
+                                Height="26" Padding="8,2" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center" Click="OpenSystemSettings_Click">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <local:LucideIcon Kind="Settings" Width="13" Height="13" Margin="0,0,4,0"/>
+                                <TextBlock Text="系统设置" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
                     </Grid>
 
                     <DockPanel Margin="0,0,0,6">
@@ -197,7 +240,8 @@
         </Canvas>
 
         <!-- Clean Seewo-Style Flat White Bottom Dock (Zero DropShadowEffect for 4K@60Hz iGPU speed) -->
-        <Border HorizontalAlignment="Center"
+        <Border x:Name="CamBottomDock"
+                HorizontalAlignment="Center"
                 VerticalAlignment="Bottom"
                 Margin="10,0,10,12"
                 Background="{StaticResource FlatSurfaceBrush}"
@@ -205,6 +249,9 @@
                 BorderThickness="1.2"
                 CornerRadius="12"
                 Padding="6,4">
+            <Border.LayoutTransform>
+                <ScaleTransform x:Name="CamDockScale" ScaleX="1" ScaleY="1"/>
+            </Border.LayoutTransform>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
 
                 <!-- 3 Quick / Recent Pen Color Dots (Default: Red, Blue, White) left of Pen -->
