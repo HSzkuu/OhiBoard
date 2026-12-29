@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://github.com/HSzkuu/OhiBoard/releases/latest">
-      <img src="https://img.shields.io/badge/release-v1.8.0-2563EB?style=flat-square&logo=github" alt="Release v1.8.0" />
+      <img src="https://img.shields.io/badge/release-v1.9.0-2563EB?style=flat-square&logo=github" alt="Release v1.9.0" />
     </a>
     <img src="https://img.shields.io/badge/.NET-10.0%20ReadyToRun-512BD4?style=flat-square&logo=dotnet" alt=".NET 10" />
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows" alt="Windows x64" />
@@ -31,19 +31,23 @@
 
 ---
 
-> **设计初衷**：让教室里常见的 9 代低压 i5 / Intel 核显一体机，在 **4K@60Hz** 分辨率下也能获得接近原生纸笔的跟手书写体验、零卡顿的高拍展台批注，以及干净克制的现代扁平化 UI（参考 **shadcn/ui + Radix UI + Fluent 2** 开源设计语言）。
+> **★ 项目第一优先级：书写流畅度（Writing Smoothness First）**
+> 本项目的一切架构决策、功能迭代、展台渲染、插件扩展与 Debug 日志均以 **「丝滑、低延迟、绝不卡顿的触屏与压感笔书写体验」** 为最高优先级。无论在低功耗核显一体机还是 AMD / NVIDIA / Intel 独显设备上，任何后台任务、日志落盘、展台帧更新与动画都不得阻塞书写主线程。
+
+> **设计初衷**：让教室里的各类 Windows 一体机（Intel 核显/锐炫独显、AMD 核显/独显、NVIDIA 独显及老旧低压 CPU），在 **4K@60Hz** 分辨率下也能获得接近原生纸笔的跟手书写体验、零卡顿的高拍展台批注，以及干净克制的现代扁平化 UI（参考 **shadcn/ui + Radix UI + Fluent 2** 开源设计语言）。
 
 ## ✨ 核心特性
 
 | 模块 | 亮点特性 |
 | :--- | :--- |
-| **🎨 极速无限白板** | O(1) 保留图层 GPU 书写引擎 · 1€ 速度自适应微消抖（保锋利折角）· 6 种 Procreate 风格笔触（单线 / 钢笔 / 毛笔 / 粉笔 / 铅笔 / 虚线）· 双指优先平移防误缩放 · 手掌局部橡皮擦与滑动清屏 |
-| **📷 原生 4:3 高拍展台** | 零第三方依赖 Windows Media Foundation 采集 · 默认优先原生 **4:3** A4 展台分辨率（`1600×1200` 等）· 三缓冲无锁渲染 · **360° 自由旋转且笔迹随动** · 拍照相册 / 定格 / 硬件画质调节 / 分屏对比 |
-| **💾 原生 `.ohib` 板书与文件库** | 无损多页 ZIP 容器（矢量笔迹 + 压感 + 贴图 + 16:9 封面 + 画笔配置）· 默认静默一键保存至 `文档\OhiBoard` · 定时自动保存与退出兜底备份 · 软件内可视化 **板书文件库**（`Ctrl+L`） |
-| **🎛️ 可视化界面与启动定制** | 6 标签现代设置中心 · **16:9 实时屏幕布局预览**，自由调节 5 组工具栏/信息栏位置与 `75%–135%` 缩放 · 启动默认画笔/橡皮/摄像头参数可配 · 极简二级选色 + 三级 2D HSV 调色盘 |
-| **🧩 原生插件系统** | 独立 `AssemblyLoadContext` 隔离加载 · 支持向「课堂百宝箱」注册工具瓷砖与全局悬浮组件 · 设置内可视化启停与热重载 · 附官方示例插件 `OhiBoard.SamplePlugin` |
-| **🖥️ OhiDesktop 桌面栏** | 教室悬浮快捷桌面小组件 · 自定义应用/文件夹快捷区（支持拖拽添加与智能扫描）· 居中 **OhiBoard 白板开关 & 展台直达** · 一键打开「此电脑」· 实时 **U 盘插入检测 / 根目录课件直开 / 原生安全弹出** |
-| **🔗 ClassIsland 2.x 互联** | 兼容官方原版 ClassIsland 2.0/2.1 · 三层高可靠通信（WebSocket 推送 → HTTP → 官方 IPC）· 顶角穿透式时钟/课表/下课倒计时 · 原生隐藏规则与顶栏快捷入口 |
+| **🎨 极速无限白板（核心优先）** | 4ms 实时笔迹冲刷 + 整页 GPU `BitmapCache` 硬件合成（写满整屏依然满帧）· 1€ 速度自适应微消抖 · 6 种 Procreate 风格连续笔触（单线 / 钢笔 / 毛笔 / 粉笔 / 铅笔 / 虚线）· 双指优先平移防误缩放 · 手掌局部橡皮擦与滑动清屏 · 贴图支持自由 360° 旋转与置顶/置底图层切换 |
+| **📷 原生 4:3 高拍展台** | 零第三方依赖 Windows Media Foundation 采集 · 全幅最高分辨率原生拍照与抽屉相册（自动保存至本地自定义目录）· 静止画面智能分块低功耗降帧（动笔/翻页 <33ms 秒级唤醒）· 对焦后整页文档凸包 + 最小外接矩形自动识纸满屏 · **360° 自由旋转且笔迹随动** |
+| **🚀 实测性能引擎与全量 Debug** | 首次运行新设备自动弹出 **4 项 OhiBoard 真实算法实测**（写满笔迹渲染 / 展台帧与静止检测 / 识纸几何 / 多核打包），给出量化分数并自动调优 · **11 项精细性能开关** · **无锁后台线程全量 Debug 日志**（记录书写、压感、GPU 缓存、展台与页面全过程，开启不拖慢书写，关闭零开销）+ 穿透式实时性能 HUD |
+| **📁 统一 `data\` 目录（零 AppData 污染）** | 所有配置（`settings.json` / `ohidesktop.json`）、Debug 日志、用户导入插件与插件数据均集中保存在与 `core\` 同级的 **`data\`** 文件夹内（首次升级自动从旧 AppData 迁移），清晰可控、随目录迁移 |
+| **💾 原生 `.ohib` 板书与文件库** | 无损多页 ZIP 容器（矢量笔迹 + 压感 + 贴图图层与旋转 + 16:9 封面 + 画笔配置）· 默认静默一键保存至 `文档\OhiBoard` · 定时自动保存与退出兜底备份 · 软件内可视化 **板书文件库**（`Ctrl+L`） |
+| **🧩 Plugin SDK v2.0 插件平台** | 参考 ClassIsland 开放理念 · 独立 `AssemblyLoadContext` 隔离加载 · 支持底栏快捷按钮、顶部 HUD 组件、系统设置独立设置页、命令总线与 `.ohip` 一键安装热重载 |
+| **🖥️ OhiDesktop 桌面栏** | 教室悬浮快捷桌面小组件 · 支持四角/双侧固定停靠 · 自定义应用快捷区 · 居中 **OhiBoard 白板开关 & 展台直达** · 一键打开「此电脑」· 实时 **U 盘插入检测 / 根目录课件直开 / 原生安全弹出** |
+| **🔗 ClassIsland 2.x 互联** | 兼容官方原版 ClassIsland 2.0/2.1 · 三层高可靠通信（WebSocket → HTTP → 官方 IPC）· 实时同步 `IExactTimeService` 精确时间偏移 · 顶角穿透式时钟/课表/下课倒计时 · 原生隐藏规则 |
 
 ## 🏗️ 系统架构一览
 
@@ -74,8 +78,8 @@ flowchart LR
 | 发行版本 | 文件名 | 适用场景 |
 | :--- | :--- | :--- |
 | 💿 **标准安装版（推荐）** | `OhiBoard-Setup-x.x.x.exe` | 教室一体机长期部署：含向导安装、`.ohib` 文件关联、可选安装 **OhiDesktop 桌面小组件** 与 **展台抬臂自启服务**、升级换目录自动迁移清理、根目录零 DLL |
-| 🎒 **绿色便携版** | `OhiBoard-Portable-x.x.x-win-x64.zip` | 免安装 U 盘随身携带：解压即用，内置 `OhiBoard.exe` + `OhiDesktop.exe` + `config\` 独立配置目录（配置随身保存，不写入系统盘） |
-| ⚡ **单文件独立版** | `OhiBoard-SingleFile-x.x.x-win-x64.exe` | 极简临时讲课/多机拷贝：仅一个 `.exe` 文件，双击直接打开白板与展台 |
+| 🎒 **绿色便携版** | `OhiBoard-Portable-x.x.x-win-x64.zip` | 免安装 U 盘随身携带：解压即用，内置 `OhiBoard.exe` + `OhiDesktop.exe` + 与 `core\` 同级的 `data\` 统一数据目录（配置/日志/插件随身保存，不写入 AppData） |
+| ⚡ **单文件独立版** | `OhiBoard-SingleFile-x.x.x-win-x64.exe` | 极简临时讲课/多机拷贝：仅一个 `.exe` 文件，双击直接打开白板与展台（数据自动保存在同目录 `data\`） |
 | 🧩 **ClassIsland 插件** | `OhiBoard.ClassIslandPlugin-x.x.x.cipx` | 可选：在 ClassIsland「本地安装插件」导入，启用 WS/HTTP 实时课表、精确时间偏移同步与全屏自动隐藏规则 |
 
 > 安装/打开后即可直接全屏书写；点击右侧边栏按钮、底部边缘上滑或抬起高拍仪展臂即可丝滑切换展台。详细操作手势、快捷键与课堂技巧请参阅 [**用户使用指南**](docs/user-guide.md)。

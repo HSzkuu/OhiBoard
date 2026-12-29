@@ -473,9 +473,7 @@ public sealed class OhiBoardLocalBridgeServer : BackgroundService
     {
         try
         {
-            string dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "OhiBoard", "config");
+            string dir = OhiBoardBridgeHelper.ResolveSharedConfigDir();
             Directory.CreateDirectory(dir);
             File.WriteAllText(Path.Combine(dir, "bridge_port.txt"), port.ToString());
         }

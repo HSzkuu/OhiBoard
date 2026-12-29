@@ -31,13 +31,63 @@ public sealed class DesktopSettings
     public bool AutoPopupOnUsbInsert { get; set; } = true;
     public bool AutoStartWithWindows { get; set; } = false;
 
+    private static string? _resolvedDataRoot;
+
+    public static string InstallRootDir
+    {
+        get
+        {
+            string baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string leaf = Path.GetFileName(baseDir);
+            if (leaf.Equals("core", StringComparison.OrdinalIgnoreCase) ||
+                leaf.Equals("runtime", StringComparison.OrdinalIgnoreCase))
+            {
+                return Directory.GetParent(baseDir)?.FullName ?? baseDir;
+            }
+            return baseDir;
+        }
+    }
+
+    public static string UserDataRoot
+    {
+        get
+        {
+            if (_resolvedDataRoot != null) return _resolvedDataRoot;
+            string localData = Path.Combine(InstallRootDir, "data");
+            try
+            {
+                Directory.CreateDirectory(localData);
+                string probe = Path.Combine(localData, ".write_test_desktop");
+                File.WriteAllText(probe, "");
+                File.Delete(probe);
+                // One-time migrate legacy ohidesktop.json from AppData if missing in local data\config\
+                string newCfg = Path.Combine(localData, "config", "ohidesktop.json");
+                string oldCfg = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OhiBoard", "config", "ohidesktop.json");
+                if (!File.Exists(newCfg) && File.Exists(oldCfg))
+                {
+                    Directory.CreateDirectory(Path.Combine(localData, "config"));
+                    File.Copy(oldCfg, newCfg, overwrite: false);
+                }
+                _resolvedDataRoot = localData;
+                return _resolvedDataRoot;
+            }
+            catch
+            {
+                string fallback = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "OhiBoard");
+                Directory.CreateDirectory(fallback);
+                _resolvedDataRoot = fallback;
+                return _resolvedDataRoot;
+            }
+        }
+    }
+
     public static string ConfigDir
     {
         get
         {
-            string dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "OhiBoard", "config");
+            string dir = Path.Combine(UserDataRoot, "config");
             Directory.CreateDirectory(dir);
             return dir;
         }
@@ -47,9 +97,7 @@ public sealed class DesktopSettings
     {
         get
         {
-            string dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "OhiBoard", "logs");
+            string dir = Path.Combine(UserDataRoot, "logs");
             Directory.CreateDirectory(dir);
             return dir;
         }

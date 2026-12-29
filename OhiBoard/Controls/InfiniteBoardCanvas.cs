@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using OhiBoard.Hardware;
 using OhiBoard.Models;
+using OhiBoard.Services;
 
 namespace OhiBoard.Controls;
 
@@ -49,8 +50,15 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private Rect _committedUnionBounds = Rect.Empty;
     private bool _committedBoundsDirty = true;
     private long _lastLiveFlushTicks;
+    private long _lastInkMoveLogTicks;
     private static readonly long MinSyncLiveFlushTicks = (long)(Stopwatch.Frequency * 0.004); // 4ms (~250Hz cap) for instant pen-to-photon!
+    private static readonly long MinInkMoveLogTicks = (long)(Stopwatch.Frequency * 0.080); // 80ms throttle for move logs so writing never floods queue
     private HardwareTuningPlan _tuning = SystemPerformanceProfiler.Current.AutoTuning;
+
+    public double LastLiveFlushMs { get; private set; }
+    public double LastCommitMs { get; private set; }
+    public bool IsCommittedGpuCacheActive => _committedCacheActive;
+    public double CommittedCacheScale => _committedBitmapCache.RenderAtScale;
     private static double ActiveSplineStraightFastPathPx = SystemPerformanceProfiler.Current.AutoTuning.SplineStraightFastPathPx;
 
     public void ApplyHardwareTuning(HardwareTuningPlan plan)
@@ -426,16 +434,19 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 _committedBitmapCache.RenderAtScale = safeScale;
                 _committedStrokesLayer.CacheMode = _committedBitmapCache;
                 _committedCacheActive = true;
+                OhiBoardDebugLogger.LogInk($"GpuCache ENABLED strokes={_page.Strokes.Count} scale={safeScale:0.00} maxTex={_tuning.CommittedCacheMaxDimPx:0}");
             }
             else if (Math.Abs(safeScale - _committedBitmapCache.RenderAtScale) / Math.Max(0.1, _committedBitmapCache.RenderAtScale) > 0.25)
             {
                 _committedBitmapCache.RenderAtScale = safeScale;
+                OhiBoardDebugLogger.LogInk($"GpuCache RESCALE strokes={_page.Strokes.Count} scale={safeScale:0.00}");
             }
         }
         else if (_committedCacheActive)
         {
             _committedStrokesLayer.CacheMode = null;
             _committedCacheActive = false;
+            OhiBoardDebugLogger.LogInk($"GpuCache DISABLED strokes={_page.Strokes.Count}");
         }
     }
 
@@ -901,6 +912,10 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _dirtyLive = false;
         FlushLiveStrokes();
         _lastLiveFlushTicks = Stopwatch.GetTimestamp();
+        if (OhiBoardDebugLogger.Enabled && OhiBoardDebugLogger.LogInkEvents)
+        {
+            OhiBoardDebugLogger.LogInk($"StrokeDown tool={stroke.ShapeKind} brush={stroke.Brush} color=#{stroke.Color.R:X2}{stroke.Color.G:X2}{stroke.Color.B:X2} width={stroke.BaseThickness:0.0} zoom={_page.Zoom:0.00} existing={_page.Strokes.Count}");
+        }
     }
 
     private void CancelLiveStroke(StrokeItem stroke)
@@ -937,6 +952,8 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private void FlushLiveStrokes()
     {
         if (_liveStates.Count == 0) return;
+        long t0 = Stopwatch.GetTimestamp();
+        int maxPts = 0;
 
         foreach (var state in _liveStates.Values)
         {
@@ -945,6 +962,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             var s = state.Stroke;
             int total = s.Points.Count;
             if (total == 0) continue;
+            if (total > maxPts) maxPts = total;
 
             if (state.SingleVisualOnly)
             {
@@ -953,8 +971,8 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 continue;
             }
 
-            // Chunk completed 64-point sections into frozen DrawingVisuals so normal small strokes use ONLY 1 DrawingVisual,
-            // while giant marathon strokes remain strictly O(1) (active tail always <= 72 points)!
+            // Chunk completed sections into frozen DrawingVisuals so normal small strokes use ONLY 1 DrawingVisual,
+            // while giant marathon strokes remain strictly O(1)!
             while (total - state.CommittedChunkEndIndex > LiveChunkSize + 8)
             {
                 int chunkStart = state.CommittedChunkEndIndex;
@@ -974,6 +992,15 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 DrawFreehandRange(dc, s, state.CommittedChunkEndIndex, total - 1,
                     capStart: state.CommittedChunkEndIndex == 0, capEnd: true);
             }
+        }
+
+        long t1 = Stopwatch.GetTimestamp();
+        LastLiveFlushMs = (t1 - t0) * InvTimestampFreqMs;
+        if (OhiBoardDebugLogger.Enabled && OhiBoardDebugLogger.LogInkEvents &&
+            (t1 - _lastInkMoveLogTicks >= MinInkMoveLogTicks || LastLiveFlushMs >= 4.0))
+        {
+            _lastInkMoveLogTicks = t1;
+            OhiBoardDebugLogger.LogInk($"LiveFlush active={_liveStates.Count} pts={maxPts} flushMs={LastLiveFlushMs:0.00} sync={_tuning.EnableLowLatencySyncInk}");
         }
     }
 
@@ -1870,6 +1897,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             }
         }
 
+        long commitT0 = Stopwatch.GetTimestamp();
         stroke.RecomputeBounds();
         stroke.CachedGeometry = BuildStrokeGeometry(stroke);
         _page.Strokes.Add(stroke);
@@ -1881,6 +1909,12 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _committedStrokesLayer.Children.Add(committedDv);
         if (!stroke.Bounds.IsEmpty) _committedUnionBounds.Union(stroke.Bounds);
         UpdateCommittedLayerCacheMode();
+
+        LastCommitMs = (Stopwatch.GetTimestamp() - commitT0) * InvTimestampFreqMs;
+        if (OhiBoardDebugLogger.Enabled && OhiBoardDebugLogger.LogInkEvents)
+        {
+            OhiBoardDebugLogger.LogInk($"StrokeUp brush={stroke.Brush} pts={stroke.Points.Count} commitMs={LastCommitMs:0.00} totalStrokes={_page.Strokes.Count} gpuCache={_committedCacheActive}");
+        }
 
         DocumentChanged?.Invoke();
     }

@@ -13,17 +13,72 @@ public sealed class PluginConfig
 
 public static class OhiBoardBridgeHelper
 {
-    private static string ConfigPath
+    public static string ResolveSharedConfigDir()
     {
-        get
+        // Prefer OhiBoard's unified sibling data\config\ directory (no AppData clutter!)
+        string? installRoot = TryFindInstalledRoot();
+        if (!string.IsNullOrEmpty(installRoot))
         {
-            string dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "OhiBoard", "config");
+            string dataCfg = Path.Combine(installRoot, "data", "config");
+            if (TryEnsureWritableDir(dataCfg)) return dataCfg;
+        }
+
+        // Next prefer plugin's own directory\data\config\
+        try
+        {
+            string? pluginDir = Path.GetDirectoryName(typeof(OhiBoardBridgeHelper).Assembly.Location);
+            if (!string.IsNullOrEmpty(pluginDir))
+            {
+                string localCfg = Path.Combine(pluginDir, "data", "config");
+                if (TryEnsureWritableDir(localCfg)) return localCfg;
+            }
+        }
+        catch { }
+
+        // Fallback only when both are read-only
+        string fallback = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "OhiBoard", "config");
+        try { Directory.CreateDirectory(fallback); } catch { }
+        return fallback;
+    }
+
+    private static string? TryFindInstalledRoot()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OhiBoard");
+                if (key?.GetValue("InstallLocation") is string loc && !string.IsNullOrWhiteSpace(loc) && Directory.Exists(loc))
+                {
+                    return loc.TrimEnd('\\', '/');
+                }
+            }
+            catch { }
+        }
+        string pfRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "OhiBoard");
+        if (Directory.Exists(pfRoot)) return pfRoot;
+        return null;
+    }
+
+    private static bool TryEnsureWritableDir(string dir)
+    {
+        try
+        {
             Directory.CreateDirectory(dir);
-            return Path.Combine(dir, "classisland_plugin.json");
+            string probe = Path.Combine(dir, $".ci_probe_{Environment.ProcessId}.tmp");
+            File.WriteAllText(probe, "ok");
+            File.Delete(probe);
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
+
+    private static string ConfigPath => Path.Combine(ResolveSharedConfigDir(), "classisland_plugin.json");
 
     public static PluginConfig LoadConfig()
     {

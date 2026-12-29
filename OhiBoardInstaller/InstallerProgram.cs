@@ -582,12 +582,18 @@ namespace OhiBoardInstaller
             string mainExe = Path.Combine(targetDir, "OhiBoard.exe");
             string uninstallExe = Path.Combine(targetDir, "Uninstall.exe");
 
+            // Ensure sibling data\ directory tree exists and is writable by non-admin classroom users
+            // (so all configs, Debug logs, and plugins live right next to core\ instead of AppData!)
+            UpdateProgress(79, "正在初始化 data 数据目录权限...");
+            EnsureWritableDataDirectory(targetDir);
+
             // If installing to a DIFFERENT directory than an existing installation,
-            // migrate user data (portable config\ & plugins\) and cleanly delete old installation files!
+            // migrate user data (data\, legacy config\ & plugins\) and cleanly delete old installation files!
             if (IsSafeMigrationSource(previousDir, targetDir))
             {
-                UpdateProgress(80, "正在迁移旧目录配置与插件，并清理原安装文件...");
+                UpdateProgress(80, "正在迁移旧目录数据与插件，并清理原安装文件...");
                 MigrateAndRemoveOldInstall(previousDir, targetDir, installOhiDesktop);
+                EnsureWritableDataDirectory(targetDir);
                 migratedFrom = previousDir;
             }
 
@@ -784,15 +790,45 @@ namespace OhiBoardInstaller
             }
         }
 
+        private static void EnsureWritableDataDirectory(string targetDir)
+        {
+            try
+            {
+                string dataDir = Path.Combine(targetDir, "data");
+                string pluginsDir = Path.Combine(targetDir, "plugins");
+                Directory.CreateDirectory(Path.Combine(dataDir, "config"));
+                Directory.CreateDirectory(Path.Combine(dataDir, "logs"));
+                Directory.CreateDirectory(Path.Combine(dataDir, "plugins"));
+                Directory.CreateDirectory(Path.Combine(dataDir, "plugin-configs"));
+                Directory.CreateDirectory(pluginsDir);
+
+                // Grant BUILTIN\Users (*S-1-5-32-545) Modify permissions recursively so standard classroom accounts
+                // can write settings, Debug logs, and plugins directly into <InstallDir>\data\ even under Program Files!
+                Program.RunHidden("icacls.exe", string.Format("\"{0}\" /grant *S-1-5-32-545:(OI)(CI)M /T /Q", dataDir));
+                Program.RunHidden("icacls.exe", string.Format("\"{0}\" /grant *S-1-5-32-545:(OI)(CI)M /T /Q", pluginsDir));
+            }
+            catch { }
+        }
+
         private static void MigrateAndRemoveOldInstall(string oldDir, string newDir, bool installOhiDesktop)
         {
             try
             {
-                // 1. Migrate portable config\ folder if present
+                string newDataDir = Path.Combine(newDir, "data");
+                string newCfgDir = Path.Combine(newDataDir, "config");
+
+                // 0. Migrate unified data\ folder if present
+                string oldData = Path.Combine(oldDir, "data");
+                if (Directory.Exists(oldData))
+                {
+                    CopyDirectoryRecursive(oldData, newDataDir, overwrite: true);
+                }
+
+                // 1. Migrate legacy portable config\ folder into new data\config\
                 string oldCfg = Path.Combine(oldDir, "config");
                 if (Directory.Exists(oldCfg))
                 {
-                    CopyDirectoryRecursive(oldCfg, Path.Combine(newDir, "config"), overwrite: true);
+                    CopyDirectoryRecursive(oldCfg, newCfgDir, overwrite: true);
                 }
 
                 // 2. Migrate user-added third-party plugins\ (skip generated README.txt)
@@ -813,15 +849,14 @@ namespace OhiBoardInstaller
                     }
                 }
 
-                // 3. Migrate legacy root settings.json / roster.txt if any
+                // 3. Migrate legacy root settings.json / roster.txt if any -> data\config\
                 foreach (string legacyFile in new[] { "settings.json", "roster.txt" })
                 {
                     string src = Path.Combine(oldDir, legacyFile);
                     if (File.Exists(src))
                     {
-                        string dstCfg = Path.Combine(newDir, "config");
-                        Directory.CreateDirectory(dstCfg);
-                        try { File.Copy(src, Path.Combine(dstCfg, legacyFile), true); } catch { }
+                        Directory.CreateDirectory(newCfgDir);
+                        try { File.Copy(src, Path.Combine(newCfgDir, legacyFile), true); } catch { }
                     }
                 }
 
@@ -847,7 +882,7 @@ namespace OhiBoardInstaller
                 catch { }
 
                 // 5. Remove all OhiBoard installation subfolders & program files from oldDir
-                string[] knownDirs = { "core", "libs", "runtime", "service", "docs", "plugins", "app", "config", "cs", "de", "es", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "tr", "zh-Hans", "zh-Hant" };
+                string[] knownDirs = { "core", "data", "libs", "runtime", "service", "docs", "plugins", "app", "config", "cs", "de", "es", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "tr", "zh-Hans", "zh-Hant" };
                 foreach (string d in knownDirs)
                 {
                     string full = Path.Combine(oldDir, d);

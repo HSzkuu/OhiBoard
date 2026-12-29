@@ -120,13 +120,27 @@ if (Test-Path $svcExe) {
     if (Test-Path $probeBat) { Copy-Item $probeBat $svcDir -Force }
 }
 
-# 6. docs\ & plugins\ -> User guide & drop-in third-party plugin directory
+# 6. data\, docs\ & plugins\ -> Unified sibling user data directory (beside core\), user guide & plugins
+$dataDir = Join-Path $stage 'data'
 $docsDir = Join-Path $stage 'docs'
 $pluginsDir = Join-Path $stage 'plugins'
-New-Item -ItemType Directory -Force -Path $docsDir, $pluginsDir | Out-Null
+New-Item -ItemType Directory -Force -Path `
+    (Join-Path $dataDir 'config'), `
+    (Join-Path $dataDir 'logs'), `
+    (Join-Path $dataDir 'plugins'), `
+    (Join-Path $dataDir 'plugin-configs'), `
+    $docsDir, `
+    $pluginsDir | Out-Null
 Copy-Item (Join-Path $PSScriptRoot 'README_zh.txt') (Join-Path $docsDir '使用说明.txt') -Force
-Set-Content -Path (Join-Path $pluginsDir 'README.txt') -Encoding UTF8 -Value "OhiBoard 插件目录：将第三方插件文件夹（含 plugin.json + *.dll）或单个插件 .dll 放入此处（或 %LOCALAPPDATA%\OhiBoard\plugins\），在 OhiBoard「系统设置 → 插件扩展」中点击重新扫描即可启用。"
-New-Item -ItemType Directory -Force -Path (Join-Path $portableDir 'plugins') | Out-Null
+Set-Content -Path (Join-Path $dataDir 'README.txt') -Encoding UTF8 -Value "OhiBoard 统一数据目录（与 core\ 同级，不再分散写入 AppData）：`r`n- config\         软件与 OhiDesktop 配置文件、点名名单、ClassIsland 桥接端口`r`n- logs\           Debug 全量运行日志（开启设置中的 Debug 日志后写入）`r`n- plugins\        用户导入的第三方插件`r`n- plugin-configs\ 插件持久化配置目录"
+Set-Content -Path (Join-Path $pluginsDir 'README.txt') -Encoding UTF8 -Value "OhiBoard 插件目录：将第三方插件文件夹（含 plugin.json + *.dll）或单个插件 .dll 放入此处（或 data\plugins\），在 OhiBoard「系统设置 → 插件扩展」中点击「安装插件」或「重新扫描」即可启用。"
+New-Item -ItemType Directory -Force -Path `
+    (Join-Path $portableDir 'data\config'), `
+    (Join-Path $portableDir 'data\logs'), `
+    (Join-Path $portableDir 'data\plugins'), `
+    (Join-Path $portableDir 'data\plugin-configs'), `
+    (Join-Path $portableDir 'plugins') | Out-Null
+Copy-Item (Join-Path $dataDir 'README.txt') (Join-Path $portableDir 'data\README.txt') -Force
 Copy-Item (Join-Path $pluginsDir 'README.txt') (Join-Path $portableDir 'plugins\README.txt') -Force
 
 $zipPath = Join-Path $PSScriptRoot 'payload.zip'

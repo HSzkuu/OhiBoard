@@ -109,45 +109,123 @@ public sealed class AppSettings
     public int AutoSaveIntervalMinutes { get; set; } = 2;
     public int AutoSaveMaxKeep { get; set; } = 24;
 
+    // Debug & Diagnostic Logging (lock-free async off-UI thread; Writing Smoothness remains Priority #1!)
+    public bool EnableDebugLogging { get; set; } = false;
+    public bool DebugLogInkEvents { get; set; } = true;
+    public bool DebugLogCameraEvents { get; set; } = true;
+    public bool DebugShowPerfHud { get; set; } = false;
+
     // Plugin System
     public List<string> DisabledPluginIds { get; set; } = new();
 
+    private static string? _resolvedUserDataRoot;
+    private static readonly object DataRootLock = new();
+
+    /// <summary>
+    /// All runtime data (config, logs, user plugins, plugin-configs) lives in &lt;InstallRoot&gt;\data\
+    /// right alongside core\, libs\, plugins\, runtime\ — zero AppData clutter!
+    /// Falls back gracefully to %LOCALAPPDATA%\OhiBoard ONLY if the program folder is read-only.
+    /// </summary>
     public static string UserDataRoot
     {
         get
         {
-            string dir = Path.Combine(
+            if (_resolvedUserDataRoot != null) return _resolvedUserDataRoot;
+            lock (DataRootLock)
+            {
+                if (_resolvedUserDataRoot != null) return _resolvedUserDataRoot;
+
+                string localDataDir = Path.Combine(InstallRootDir, "data");
+                if (TryEnsureWritableDirectory(localDataDir))
+                {
+                    MigrateLegacyAppDataIfEmpty(localDataDir);
+                    _resolvedUserDataRoot = localDataDir;
+                    return _resolvedUserDataRoot;
+                }
+
+                string fallback = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "OhiBoard");
+                Directory.CreateDirectory(fallback);
+                _resolvedUserDataRoot = fallback;
+                return _resolvedUserDataRoot;
+            }
+        }
+    }
+
+    private static bool TryEnsureWritableDirectory(string dir)
+    {
+        try
+        {
+            Directory.CreateDirectory(dir);
+            string probe = Path.Combine(dir, ".write_test");
+            File.WriteAllText(probe, "");
+            File.Delete(probe);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void MigrateLegacyAppDataIfEmpty(string localDataDir)
+    {
+        try
+        {
+            string localSettings = Path.Combine(localDataDir, "config", "settings.json");
+            if (File.Exists(localSettings)) return;
+
+            // Check legacy portable root config\ first, then legacy %LOCALAPPDATA%\OhiBoard
+            string legacyPortableSettings = Path.Combine(InstallRootDir, "config", "settings.json");
+            if (File.Exists(legacyPortableSettings))
+            {
+                Directory.CreateDirectory(Path.Combine(localDataDir, "config"));
+                CopyDirIfMissing(Path.Combine(InstallRootDir, "config"), Path.Combine(localDataDir, "config"));
+                return;
+            }
+
+            string legacyAppData = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "OhiBoard");
-            Directory.CreateDirectory(dir);
-            return dir;
+            if (Directory.Exists(legacyAppData) &&
+                !legacyAppData.Equals(localDataDir, StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (string sub in new[] { "config", "plugins", "plugin-configs" })
+                {
+                    string src = Path.Combine(legacyAppData, sub);
+                    if (Directory.Exists(src))
+                    {
+                        CopyDirIfMissing(src, Path.Combine(localDataDir, sub));
+                    }
+                }
+            }
         }
+        catch { }
+    }
+
+    private static void CopyDirIfMissing(string src, string dst)
+    {
+        try
+        {
+            Directory.CreateDirectory(dst);
+            foreach (string f in Directory.GetFiles(src))
+            {
+                string target = Path.Combine(dst, Path.GetFileName(f));
+                if (!File.Exists(target)) File.Copy(f, target, overwrite: false);
+            }
+            foreach (string d in Directory.GetDirectories(src))
+            {
+                CopyDirIfMissing(d, Path.Combine(dst, Path.GetFileName(d)));
+            }
+        }
+        catch { }
     }
 
     public static string ConfigDir
     {
         get
         {
-            // Portable override: if a writable config\ folder exists in install/portable root (or next to exe), use it
-            string[] portableCandidates =
-            [
-                Path.Combine(InstallRootDir, "config"),
-                Path.Combine(AppContext.BaseDirectory, "config")
-            ];
-            foreach (string portableCfg in portableCandidates.Distinct(StringComparer.OrdinalIgnoreCase))
-            {
-                if (Directory.Exists(portableCfg))
-                {
-                    try
-                    {
-                        string probe = Path.Combine(portableCfg, ".write_test");
-                        File.WriteAllText(probe, "");
-                        File.Delete(probe);
-                        return portableCfg;
-                    }
-                    catch { }
-                }
-            }
             string dir = Path.Combine(UserDataRoot, "config");
             Directory.CreateDirectory(dir);
             return dir;

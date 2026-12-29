@@ -91,10 +91,17 @@ public sealed class ClassIslandBridge : IDisposable
         }
         try
         {
-            string portFile = Path.Combine(Models.AppSettings.ConfigDir, "bridge_port.txt");
-            if (File.Exists(portFile) && int.TryParse(File.ReadAllText(portFile).Trim(), out int p) && p >= 1024 && p <= 65535)
+            string[] portFiles =
+            [
+                Path.Combine(Models.AppSettings.ConfigDir, "bridge_port.txt"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OhiBoard", "config", "bridge_port.txt")
+            ];
+            foreach (string portFile in portFiles.Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                return p;
+                if (File.Exists(portFile) && int.TryParse(File.ReadAllText(portFile).Trim(), out int p) && p >= 1024 && p <= 65535)
+                {
+                    return p;
+                }
             }
         }
         catch { }

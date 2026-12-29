@@ -1,20 +1,26 @@
 OhiBoard v1.9.0 — 教室一体机无限白板 & 高拍展台
 ==================================================
 
-【安装目录说明】（根目录与宿主目录零散落 DLL！）
+【安装目录说明】（根目录与宿主目录零散落 DLL，所有数据集中在 data\！）
   OhiBoard.exe      根目录快捷启动器（零 DLL 混放，秒开主程序）
+  OhiDesktop.exe    桌面快捷小组件（可选）
   Uninstall.exe     卸载程序
   core\             OhiBoard 核心程序集与配置（OhiBoard.dll 等）
+  data\             统一用户数据目录（与 core\ 同级，不再分散写入 AppData！）
+    ├─ config\      软件偏好设置（settings.json）、OhiDesktop 配置、点名名单（roster.txt）
+    ├─ logs\        Debug 全量运行日志（含书写/展台/渲染毫秒耗时，在设置中一键开启）
+    ├─ plugins\     用户通过设置导入的第三方插件
+    └─ plugin-configs\  插件独立持久化数据
   libs\             第三方依赖库（ClassIsland 官方 IPC、JSON 等）
+  plugins\          程序目录级第三方插件扩展
   runtime\          独立 .NET 10 运行时（按 host\、shared\ 规范分层）
   service\          展台抬臂自启服务（CustomOneKeyStart.exe + config.ini）
   docs\             使用说明
 
-【用户数据目录】
-  配置文件与点名名单：%LOCALAPPDATA%\OhiBoard\config\
-    - settings.json   软件偏好设置
-    - roster.txt      随机点名班级名单（每行一个姓名）
-  运行日志：          %LOCALAPPDATA%\OhiBoard\logs\
+【核心设计原则与默认文档路径】
+  ★ 第一优先级：书写流畅度（所有日志、展台、插件与动画均不得阻塞书写主线程）
+  默认板书保存目录：  文档\OhiBoard\
+  默认展台照片目录：  文档\OhiBoard\Photos\
   默认导出图片目录：  图片\OhiBoard\
 
 【常用手势与操作】

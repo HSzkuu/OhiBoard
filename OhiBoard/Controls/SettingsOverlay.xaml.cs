@@ -249,6 +249,11 @@ public partial class SettingsOverlay : UserControl
         if (ChkCamHwMft != null) ChkCamHwMft.IsChecked = s.EnableCameraHardwareMft;
         if (ChkSlideAnim != null) ChkSlideAnim.IsChecked = s.EnableTransitionAnimations;
         if (CmbPaperPrecision != null) SelectComboByTag(CmbPaperPrecision, s.PaperDetectorPrecision, 1);
+        if (ChkDebugLog != null) ChkDebugLog.IsChecked = s.EnableDebugLogging;
+        if (ChkDebugLogInk != null) ChkDebugLogInk.IsChecked = s.DebugLogInkEvents;
+        if (ChkDebugLogCam != null) ChkDebugLogCam.IsChecked = s.DebugLogCameraEvents;
+        if (ChkDebugPerfHud != null) ChkDebugPerfHud.IsChecked = s.DebugShowPerfHud;
+        if (TxtDataRootPath != null) TxtDataRootPath.Text = $"程序数据目录（与 core 同级）：{AppSettings.UserDataRoot}";
         ChkStartFs.IsChecked = s.StartInFullscreen;
         ChkAntiHijack.IsChecked = s.AutoReassertFullscreen;
         ExportDirBox.Text = s.ResolveSaveDirectory();
@@ -452,6 +457,10 @@ public partial class SettingsOverlay : UserControl
         if (ChkCamHwMft != null) _settings.EnableCameraHardwareMft = ChkCamHwMft.IsChecked == true;
         if (ChkSlideAnim != null) _settings.EnableTransitionAnimations = ChkSlideAnim.IsChecked == true;
         if (CmbPaperPrecision != null) _settings.PaperDetectorPrecision = GetSelectedTag(CmbPaperPrecision, "Standard");
+        if (ChkDebugLog != null) _settings.EnableDebugLogging = ChkDebugLog.IsChecked == true;
+        if (ChkDebugLogInk != null) _settings.DebugLogInkEvents = ChkDebugLogInk.IsChecked == true;
+        if (ChkDebugLogCam != null) _settings.DebugLogCameraEvents = ChkDebugLogCam.IsChecked == true;
+        if (ChkDebugPerfHud != null) _settings.DebugShowPerfHud = ChkDebugPerfHud.IsChecked == true;
 
         if (_settings.AutoSelectCameraResolution)
         {
@@ -974,6 +983,30 @@ public partial class SettingsOverlay : UserControl
 
     private void OpenConfigDir_Click(object sender, RoutedEventArgs e) => OpenFolder(AppSettings.ConfigDir);
     private void OpenLogsDir_Click(object sender, RoutedEventArgs e) => OpenFolder(AppSettings.LogsDir);
+    private void OpenDataRoot_Click(object sender, RoutedEventArgs e) => OpenFolder(AppSettings.UserDataRoot);
+
+    private void OpenTodayLog_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string logPath = OhiBoardDebugLogger.CurrentLogFilePath;
+            if (!File.Exists(logPath))
+            {
+                File.WriteAllText(logPath, $"[{DateTime.Now:HH:mm:ss.fff}] [SYSTEM] Log file initialized. Enable Debug Logging in Settings to capture live ink/camera/system diagnostics.\r\n");
+            }
+            Process.Start(new ProcessStartInfo { FileName = logPath, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            ToastMessage?.Invoke("打开日志文件失败: " + ex.Message);
+        }
+    }
+
+    private void ClearLogs_Click(object sender, RoutedEventArgs e)
+    {
+        int n = OhiBoardDebugLogger.ClearAllLogs();
+        ToastMessage?.Invoke(n > 0 ? $"已清理 {n} 个日志文件" : "日志目录当前已为空");
+    }
 
     private void EditRoster_Click(object sender, RoutedEventArgs e)
     {
@@ -1068,6 +1101,10 @@ public partial class SettingsOverlay : UserControl
         _settings.EnableCameraHardwareMft = def.EnableCameraHardwareMft;
         _settings.EnableTransitionAnimations = def.EnableTransitionAnimations;
         _settings.PaperDetectorPrecision = def.PaperDetectorPrecision;
+        _settings.EnableDebugLogging = def.EnableDebugLogging;
+        _settings.DebugLogInkEvents = def.DebugLogInkEvents;
+        _settings.DebugLogCameraEvents = def.DebugLogCameraEvents;
+        _settings.DebugShowPerfHud = def.DebugShowPerfHud;
         _settings.StartInFullscreen = def.StartInFullscreen;
         _settings.AutoReassertFullscreen = def.AutoReassertFullscreen;
         _settings.ExportDirectory = "";

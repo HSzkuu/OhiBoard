@@ -70,7 +70,7 @@
                             <Button x:Name="NavSysBtn" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="38" Margin="0,2" Padding="10,0" Click="NavTab_Click" Tag="4">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <local:LucideIcon Kind="Settings" Width="15" Height="15" Margin="0,0,9,0"/>
-                                    <TextBlock Text="性能与维护" FontSize="12" VerticalAlignment="Center"/>
+                                    <TextBlock Text="性能与调试" FontSize="12" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
                             <Button x:Name="NavPluginsBtn" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="38" Margin="0,2" Padding="10,0" Click="NavTab_Click" Tag="5">
@@ -552,7 +552,7 @@
 
                             <!-- ==================== TAB 4: Fullscreen Anti-Hijack & Maintenance ==================== -->
                             <StackPanel x:Name="PageSys" Visibility="Collapsed">
-                                <Grid Margin="0,0,0,8">
+                                <Grid Margin="0,0,0,6">
                                     <StackPanel>
                                         <TextBlock Text="跨平台实测性能中心（Intel / AMD / NVIDIA 通用调优）" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold"/>
                                         <TextBlock Text="使用 OhiBoard 真实笔迹、展台、识纸与多核算法实测打分，支持预设档位与逐项精细调节" Foreground="#64748B" FontSize="10.5" Margin="0,2,0,0"/>
@@ -560,6 +560,11 @@
                                     <Button Content="运行实测性能检测" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold"
                                             Height="28" Padding="10,2" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center" Click="RunBenchmark_Click"/>
                                 </Grid>
+
+                                <Border Background="#ECFDF5" BorderBrush="#A7F3D0" BorderThickness="1" CornerRadius="8" Padding="10,6" Margin="0,0,0,10">
+                                    <TextBlock Text="★ 项目核心原则：书写流畅度始终为第一优先级 — 缓存、节能、异步调试日志与插件均不得阻塞主线程落笔渲染。"
+                                               Foreground="#065F46" FontSize="11" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                </Border>
 
                                 <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
                                     <StackPanel>
@@ -714,6 +719,24 @@
                                         <ComboBoxItem Content="每 10 分钟" Tag="10"/>
                                     </ComboBox>
                                 </DockPanel>
+
+                                <TextBlock Text="Debug 调试与全量日志（异步后台落盘，零阻塞书写）" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,6"/>
+                                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <CheckBox x:Name="ChkDebugLog" Content="开启全量调试日志（记录启动、硬件、白板、展台、互联与报错至 data\logs\）" FontSize="11.5" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,5" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                        <WrapPanel Margin="18,0,0,6">
+                                            <CheckBox x:Name="ChkDebugLogInk" Content="记录书写 / 触控 / 压感 / 渲染耗时与 GPU 缓存日志" FontSize="11" Foreground="#334155" Margin="0,2,14,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                            <CheckBox x:Name="ChkDebugLogCam" Content="记录展台分辨率 / 静止节能唤醒 / 识纸 / 拍照日志" FontSize="11" Foreground="#334155" Margin="0,2,0,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                        </WrapPanel>
+                                        <CheckBox x:Name="ChkDebugPerfHud" Content="屏幕左上角显示实时性能调试条（活笔耗时 / 抬笔耗时 / GPU 缓存 / 内存，穿透不挡书写）" FontSize="11.5" Foreground="#1E293B" Margin="0,0,0,8" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                        <TextBlock x:Name="TxtDataRootPath" Text="" Foreground="#64748B" FontSize="10" Margin="0,0,0,8" TextWrapping="Wrap"/>
+                                        <WrapPanel>
+                                            <Button Content="打开今日日志文件" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold" Height="27" FontSize="11" Margin="0,2,6,2" Click="OpenTodayLog_Click"/>
+                                            <Button Content="打开 data 数据目录" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="27" FontSize="11" Margin="0,2,6,2" Click="OpenDataRoot_Click"/>
+                                            <Button Content="清空全部日志" Style="{StaticResource DangerPillButtonStyle}" Background="#FEF2F2" Foreground="#DC2626" Height="27" FontSize="11" Margin="0,2,0,2" Click="ClearLogs_Click"/>
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </Border>
 
                                 <TextBlock Text="数据目录与系统维护" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
                                 <WrapPanel Margin="0,0,0,12">

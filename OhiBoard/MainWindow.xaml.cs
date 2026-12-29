@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -68,6 +69,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         _settings = AppSettings.Load();
+        OhiBoardDebugLogger.Configure(_settings);
+        OhiBoardDebugLogger.Log("STARTUP", $"OhiBoard v1.9.0 starting | DataRoot={AppSettings.UserDataRoot} | {SystemPerformanceProfiler.Current.SummaryText}");
         // Default configuration takes precedence on fresh startup:
         // White pen (#FFFFFF), thickness 6, Monoline brush, 16px eraser, White/Red/Blue quick colors!
         // (Loading a .ohib document restores the document's saved configuration.)
@@ -895,6 +898,7 @@ public partial class MainWindow : Window
 
     private void ShowCameraStage(bool fromRight)
     {
+        OhiBoardDebugLogger.Log("CAMERA", $"ShowCameraStage fromRight={fromRight} docked={_cameraDocked}");
         ClosePopovers();
         int gen = ++_cameraAnimGen;
         _cameraVisible = true;
@@ -990,6 +994,7 @@ public partial class MainWindow : Window
     private void HideCameraStage(bool toRight)
     {
         if (!_cameraVisible) return;
+        OhiBoardDebugLogger.Log("CAMERA", $"HideCameraStage toRight={toRight} docked={_cameraDocked}");
         int gen = ++_cameraAnimGen;
         _cameraVisible = false;
         RightEdgeArrow.Kind = "Camera";
@@ -1240,6 +1245,7 @@ public partial class MainWindow : Window
 
     private void SelectTool(BoardTool tool)
     {
+        OhiBoardDebugLogger.Log("UI", $"SelectTool tool={tool} penColor={BoardCanvas.PenColor} brush={BoardCanvas.PenBrush} penWidth={BoardCanvas.PenThickness:F1}");
         BoardCanvas.CurrentTool = tool;
         ToolPenBtn.IsChecked = tool == BoardTool.Pen;
         ToolHighlightBtn.IsChecked = tool == BoardTool.Highlighter;
@@ -1468,6 +1474,7 @@ public partial class MainWindow : Window
         if (index < 0 || index >= _pages.Count) return;
         _currentPageIndex = index;
         BoardCanvas.Page = _pages[index];
+        OhiBoardDebugLogger.Log("BOARD", $"SwitchToPage index={index + 1}/{_pages.Count} strokes={_pages[index].Strokes.Count} images={_pages[index].Images.Count}");
         UpdatePageIndicator();
         _pluginManager?.NotifyPageChanged(index);
     }
@@ -1688,9 +1695,12 @@ public partial class MainWindow : Window
 
     private void ApplyAllSettingsLive()
     {
+        OhiBoardDebugLogger.Configure(_settings);
         var tuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings);
         BoardCanvas.ApplyHardwareTuning(tuning);
         CameraStage.ApplyHardwareTuning(tuning);
+        if (DebugPerfHud != null)
+            DebugPerfHud.Visibility = _settings.DebugShowPerfHud ? Visibility.Visible : Visibility.Collapsed;
 
         BoardCanvas.PalmEraserThresholdPx = _settings.PalmEraserThresholdPx;
         BoardCanvas.EnableTwoFingerPanZoom = _settings.EnableTwoFingerPanZoom;
@@ -1939,6 +1949,17 @@ public partial class MainWindow : Window
         else
         {
             ClockDateText.Visibility = Visibility.Collapsed;
+        }
+
+        if (_settings.DebugShowPerfHud && DebugPerfHud != null && DebugPerfText != null)
+        {
+            DebugPerfHud.Visibility = Visibility.Visible;
+            var activeCanvas = _cameraVisible ? CameraStage.CamInkCanvas : BoardCanvas;
+            int strokes = activeCanvas.Page.Strokes.Count;
+            double memMb = Process.GetCurrentProcess().WorkingSet64 / (1024.0 * 1024.0);
+            string cacheTag = activeCanvas.IsCommittedGpuCacheActive ? $"GPU缓存ON({activeCanvas.CommittedCacheScale:0.0}x)" : "GPU缓存OFF";
+            string logTag = OhiBoardDebugLogger.Enabled ? "LOG:ON" : "LOG:OFF";
+            DebugPerfText.Text = $"DEBUG [书写优先] | 活笔 {activeCanvas.LastLiveFlushMs:0.00}ms · 抬笔 {activeCanvas.LastCommitMs:0.00}ms | {cacheTag} | {strokes}笔 | {memMb:0}MB | {logTag}";
         }
     }
 
@@ -2228,10 +2249,12 @@ public partial class MainWindow : Window
             CameraStage.SyncInkFromSettings();
 
             SwitchToPage(pageIdx);
+            OhiBoardDebugLogger.Log("DOC", $"LoadOhib OK file={filePath} pages={_pages.Count} activePage={pageIdx + 1}");
             ShowToast($"已打开板书：{Path.GetFileName(filePath)}（共 {_pages.Count} 页，已还原画笔配置）");
         }
         catch (Exception ex)
         {
+            OhiBoardDebugLogger.LogError("DOC", $"LoadOhib failed file={filePath}", ex);
             ShowToast("打开 .ohib 失败: " + ex.Message);
         }
     }
@@ -2265,10 +2288,12 @@ public partial class MainWindow : Window
             OhibDocumentService.Save(targetPath, _pages, _currentPageIndex, cover, BuildCurrentWorkspaceConfig());
             _currentDocumentPath = targetPath;
             _lastSavedFingerprint = ComputeBoardFingerprint();
+            OhiBoardDebugLogger.Log("DOC", $"SaveOhib OK file={targetPath} pages={_pages.Count} forceSaveAs={forceSaveAs}");
             ShowToast($"已保存板书：{Path.GetFileName(targetPath)}（共 {_pages.Count} 页）");
         }
         catch (Exception ex)
         {
+            OhiBoardDebugLogger.LogError("DOC", $"SaveOhib failed forceSaveAs={forceSaveAs}", ex);
             ShowToast("保存 .ohib 失败: " + ex.Message);
         }
     }
@@ -2431,6 +2456,8 @@ public partial class MainWindow : Window
         _clockTimer.Stop();
         _pluginManager.Dispose();
         _settings.Save();
+        OhiBoardDebugLogger.Log("SHUTDOWN", "OhiBoard closing cleanly.");
+        OhiBoardDebugLogger.FlushAndStop();
         _ciBridge.Dispose();
         _uvcMonitor.Dispose();
         CameraStage.Dispose();

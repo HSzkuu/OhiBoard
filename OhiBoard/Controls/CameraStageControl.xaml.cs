@@ -8,6 +8,7 @@ using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using OhiBoard.Hardware;
 using OhiBoard.Models;
+using OhiBoard.Services;
 
 namespace OhiBoard.Controls;
 
@@ -807,6 +808,7 @@ public partial class CameraStageControl : UserControl, IDisposable
             Settings.PreferredCameraHeight = _camera.Height;
         }
         Settings.SaveDebounced();
+        OhiBoardDebugLogger.LogCamera($"CameraStarted dev='{dev.FriendlyName}' req={w}x{h} actual={_camera.Width}x{_camera.Height} fmt={_camera.ActiveFormatName} hwMft={_camera.UsingHardwareGpu} autoRes={Settings.AutoSelectCameraResolution}");
         StatusOverlay.Visibility = Visibility.Visible;
         string modeHint = Settings.AutoSelectCameraResolution ? $" · {hwProfile.TierLabel}" : "";
         StatusText.Text = $"已连接 {dev.FriendlyName} ({_camera.Width}×{_camera.Height} {_camera.ActiveFormatName}{modeHint})，等待视频画面...";
@@ -859,6 +861,10 @@ public partial class CameraStageControl : UserControl, IDisposable
         {
             if (hasMotion) _lastMotionTicks = now;
             _forceNextFramePresent = false;
+            if (_isStationaryPowerSave)
+            {
+                OhiBoardDebugLogger.LogCamera("MotionWakeup -> full FPS resumed (<33ms)");
+            }
             _isStationaryPowerSave = false;
         }
         else
@@ -868,11 +874,13 @@ public partial class CameraStageControl : UserControl, IDisposable
             double sincePresentMs = (now - _lastPresentTicks) * 1000.0 / Stopwatch.Frequency;
             if (stillSec >= _activeTuning.CameraPowerSaveDeepSec)
             {
+                if (!_isStationaryPowerSave) OhiBoardDebugLogger.LogCamera($"StationaryPowerSave DEEP ({1000.0 / Math.Max(1, _activeTuning.CameraPowerSaveDeepIntervalMs):0.#} FPS)");
                 _isStationaryPowerSave = true;
                 if (sincePresentMs < _activeTuning.CameraPowerSaveDeepIntervalMs) return;
             }
             else if (stillSec >= _activeTuning.CameraPowerSaveShortSec)
             {
+                if (!_isStationaryPowerSave) OhiBoardDebugLogger.LogCamera("StationaryPowerSave SHORT (8 FPS)");
                 _isStationaryPowerSave = true;
                 if (sincePresentMs < 125.0) return; // 8 FPS settle phase
             }
@@ -1839,6 +1847,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         var tuning = SystemPerformanceProfiler.ResolveTuningPlan(Settings.PerformanceMode);
         var res = PaperAutoFitDetector.DetectAndComputeTransform(
             frameCopy, w, h, stride, vw, vh, _rotation, _mirrorH, tuning.PaperDetectorGridWidth);
+        OhiBoardDebugLogger.LogCamera($"PaperFit ok={res.Success} whole={res.IsWholePaper} area={res.PaperAreaRatio:0.00} rot={res.RotationDeg:0.#} zoom={res.Zoom:0.00} msg='{res.Message}'");
 
         if (!res.Success)
         {
@@ -1973,6 +1982,7 @@ public partial class CameraStageControl : UserControl, IDisposable
             await Task.Run(() => SavePng(bmp, file));
 
             AddToGallery(bmp, file);
+            OhiBoardDebugLogger.LogCamera($"PhotoCaptured {bmp.PixelWidth}x{bmp.PixelHeight} path='{file}'");
             ToastMessage?.Invoke($"已拍摄全幅照片 ({bmp.PixelWidth}×{bmp.PixelHeight}) 并保存至相册");
         }
         catch (Exception ex)

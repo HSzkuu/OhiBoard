@@ -592,6 +592,21 @@
         <!-- Teaching Tools Fullscreen Overlay -->
         <ctrl:TeachingToolsOverlay x:Name="TeachingTools"/>
 
+        <!-- Optional Live Debug Performance HUD (click-through, enabled in Settings -> Debug) -->
+        <Border x:Name="DebugPerfHud"
+                Visibility="Collapsed"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Top"
+                Margin="14,58,0,0"
+                Background="#CC0F172A"
+                BorderBrush="#4422C55E"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="9,4"
+                IsHitTestVisible="False">
+            <TextBlock x:Name="DebugPerfText" Text="DEBUG" Foreground="#86EFAC" FontSize="10.5" FontFamily="Consolas, Microsoft YaHei UI"/>
+        </Border>
+
         <!-- Clean Flat Toast Notification Pill -->
         <Border x:Name="ToastBanner"
                 Visibility="Collapsed"
