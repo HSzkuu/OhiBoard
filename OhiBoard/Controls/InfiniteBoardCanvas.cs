@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using OhiBoard.Hardware;
 using OhiBoard.Models;
 
 namespace OhiBoard.Controls;
@@ -44,6 +45,23 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     };
     private System.Windows.Threading.DispatcherTimer? _cacheScaleDebounceTimer;
     private bool _committedCacheActive;
+    private HardwareTuningPlan _tuning = SystemPerformanceProfiler.Current.AutoTuning;
+    private static double ActiveSplineStraightFastPathPx = SystemPerformanceProfiler.Current.AutoTuning.SplineStraightFastPathPx;
+
+    public void ApplyHardwareTuning(HardwareTuningPlan plan)
+    {
+        if (plan == null) return;
+        _tuning = plan;
+        ActiveSplineStraightFastPathPx = plan.SplineStraightFastPathPx;
+        if (_cacheScaleDebounceTimer != null)
+        {
+            _cacheScaleDebounceTimer.Interval = TimeSpan.FromMilliseconds(plan.CommittedCacheDebounceMs);
+        }
+        RenderOptions.SetBitmapScalingMode(this, plan.UseLowQualityVideoScaling
+            ? BitmapScalingMode.LowQuality
+            : (plan.UseHighQualityVideoScaling ? BitmapScalingMode.Fant : BitmapScalingMode.Linear));
+        UpdateCommittedLayerCacheMode();
+    }
 
     // Chunked live stroke state: 1 DrawingVisual for normal strokes (zero MIL node spam!), O(1) bounded <=64pt tail for huge strokes!
     private sealed class LiveStrokeState
@@ -342,7 +360,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         {
             _cacheScaleDebounceTimer = new System.Windows.Threading.DispatcherTimer
             {
-                Interval = TimeSpan.FromMilliseconds(180)
+                Interval = TimeSpan.FromMilliseconds(_tuning.CommittedCacheDebounceMs)
             };
             _cacheScaleDebounceTimer.Tick += (_, _) =>
             {
@@ -359,7 +377,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     private double ComputeSafeCommittedCacheScale()
     {
-        double target = Math.Clamp(_page.Zoom, 0.5, 2.0);
+        double target = Math.Clamp(_page.Zoom, 0.5, _tuning.CommittedCacheMaxScale);
         Rect bounds = Rect.Empty;
         foreach (var s in _page.Strokes)
         {
@@ -369,10 +387,11 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         if (!bounds.IsEmpty)
         {
             double maxDim = Math.Max(bounds.Width, bounds.Height);
-            // Keep GPU cache texture <= 3072px on Intel iGPU so 4K/full-page writing never spills VRAM or falls back to CPU!
-            if (maxDim * target > 3072.0 && maxDim > 1.0)
+            double maxTex = _tuning.CommittedCacheMaxDimPx;
+            // Adaptive VRAM texture ceiling across Intel iGPU/Arc, AMD Radeon, NVIDIA dGPU, and low-power GPUs!
+            if (maxDim * target > maxTex && maxDim > 1.0)
             {
-                target = Math.Clamp(3072.0 / maxDim, 0.25, 2.0);
+                target = Math.Clamp(maxTex / maxDim, 0.25, _tuning.CommittedCacheMaxScale);
             }
         }
         return target;
@@ -380,7 +399,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     private void UpdateCommittedLayerCacheMode()
     {
-        bool shouldCache = _page.Strokes.Count >= 8;
+        bool shouldCache = _page.Strokes.Count >= _tuning.CommittedCacheMinStrokes;
         if (shouldCache)
         {
             double safeScale = ComputeSafeCommittedCacheScale();
@@ -549,6 +568,21 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         _dirtyImages = true;
         _dirtyOverlay = true;
         ScheduleRender();
+        DocumentChanged?.Invoke();
+    }
+
+    public void AddStrokeProgrammatically(StrokeItem stroke)
+    {
+        if (stroke == null || stroke.Points.Count == 0) return;
+        stroke.RecomputeBounds();
+        stroke.CachedGeometry = BuildStrokeGeometry(stroke);
+        _page.Strokes.Add(stroke);
+        _page.PushUndo(new AddStrokeAction(stroke));
+
+        var committedDv = CreateCommittedStrokeVisual(stroke);
+        _strokeVisualMap[stroke] = committedDv;
+        _committedStrokesLayer.Children.Add(committedDv);
+        UpdateCommittedLayerCacheMode();
         DocumentChanged?.Invoke();
     }
 
@@ -1689,8 +1723,9 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         double dx = filteredScreen.X - lastAcceptedScreen.X;
         double dy = filteredScreen.Y - lastAcceptedScreen.Y;
         double distSq = dx * dx + dy * dy;
-        // 0.75px spacing against lastAcceptedScreen: eliminates micro-jitter clusters without ever dropping slow strokes!
-        if (distSq < 0.56) return false;
+        // Hardware-adaptive point spacing (0.65px high-end, 0.75px balanced, 1.05px low-power CPU)
+        double minSpSq = _tuning.MinPointSpacingPx * _tuning.MinPointSpacingPx;
+        if (distSq < minSpSq) return false;
 
         lastAcceptedScreen = filteredScreen;
         lastTicks = nowTicks;
@@ -2653,7 +2688,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                     double segDx = p2.X - p1.X;
                     double segDy = p2.Y - p1.Y;
                     double segLen = Math.Sqrt(segDx * segDx + segDy * segDy);
-                    if (segLen < 2.2)
+                    if (segLen < ActiveSplineStraightFastPathPx)
                     {
                         ctx.LineTo(new Point(p2.X, p2.Y), true, true);
                         continue;

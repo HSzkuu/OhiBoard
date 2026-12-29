@@ -76,9 +76,11 @@ public sealed class AppSettings
     public bool ShowCourseTeacher { get; set; } = false;
     public double TopHudOpacity { get; set; } = 0.88;
 
-    // Window & Fullscreen Anti-Hijack (Huorong / ClassIsland)
+    // Window & Fullscreen Anti-Hijack (Huorong / ClassIsland) + Adaptive Hardware Performance Mode
     public bool StartInFullscreen { get; set; } = true;
     public bool AutoReassertFullscreen { get; set; } = true;
+    /// <summary>Auto | UltraLight | Balanced | HighPerformance</summary>
+    public string PerformanceMode { get; set; } = "Auto";
 
     // Document Save, Export & Auto-Save (defaults to Documents\OhiBoard)
     public string ExportDirectory { get; set; } = "";

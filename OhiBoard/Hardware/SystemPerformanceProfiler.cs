@@ -1,4 +1,6 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
@@ -6,26 +8,86 @@ namespace OhiBoard.Hardware;
 
 public enum PerformanceTier
 {
-    LowPower = 0,
+    UltraLight = 0,
     Balanced = 1,
     HighPerformance = 2
 }
 
+public enum CpuVendor
+{
+    Unknown = 0,
+    Intel = 1,
+    Amd = 2,
+    Arm = 3
+}
+
+public enum GpuVendor
+{
+    Unknown = 0,
+    Software = 1,
+    Intel = 2,
+    Amd = 3,
+    Nvidia = 4
+}
+
+public sealed record GpuAdapterInfo(
+    string Name,
+    GpuVendor Vendor,
+    uint VendorId,
+    uint DeviceId,
+    long DedicatedVramMb,
+    long SharedMemoryMb,
+    bool IsDiscrete,
+    bool IsSoftware);
+
+public sealed record HardwareTuningPlan(
+    PerformanceTier EffectiveTier,
+    string ModeLabel,
+    int RecommendedCamWidth,
+    int RecommendedCamHeight,
+    int CamMaxPixelBudget,
+    double CamMinPreferredFps,
+    bool EnableCameraHardwareMft,
+    int CommittedCacheMinStrokes,
+    double CommittedCacheMaxDimPx,
+    double CommittedCacheMaxScale,
+    int CommittedCacheDebounceMs,
+    double MinPointSpacingPx,
+    double SplineStraightFastPathPx,
+    bool UseHighQualityVideoScaling,
+    bool UseLowQualityVideoScaling,
+    bool EnableSlideAnimations,
+    int PaperDetectorGridWidth);
+
 public sealed record SystemHardwareProfile(
-    PerformanceTier Tier,
+    PerformanceTier DetectedTier,
     string TierLabel,
+    CpuVendor CpuVendor,
     string CpuName,
     int LogicalCores,
+    bool HasAvx2,
     double TotalRamGb,
-    int RecommendedWidth,
-    int RecommendedHeight,
-    int MaxPixelBudget,
-    double MinPreferredFps,
-    string SummaryText);
+    GpuAdapterInfo PrimaryGpu,
+    IReadOnlyList<GpuAdapterInfo> AllGpus,
+    HardwareTuningPlan AutoTuning,
+    string SummaryText,
+    string DetailedSummaryText)
+{
+    // Convenience properties kept compatible with earlier callers
+    public PerformanceTier Tier => DetectedTier;
+    public int RecommendedWidth => AutoTuning.RecommendedCamWidth;
+    public int RecommendedHeight => AutoTuning.RecommendedCamHeight;
+    public int MaxPixelBudget => AutoTuning.CamMaxPixelBudget;
+    public double MinPreferredFps => AutoTuning.CamMinPreferredFps;
+}
 
 /// <summary>
-/// Profiles local classroom PC hardware (CPU brand/tier, logical thread count, total RAM)
-/// using zero-dependency Win32 &amp; Registry calls to automatically choose the smoothest 4:3 document camera resolution.
+/// Universal, zero-dependency Windows hardware profiler supporting ALL CPU &amp; GPU vendors:
+/// - CPUs: Intel Core / Ultra / Celeron / Pentium / Atom / Xeon, AMD Ryzen / Athlon / FX / EPYC, ARM64
+/// - GPUs (via native DXGI 1.1 CreateDXGIFactory1): NVIDIA GeForce/RTX/Quadro, AMD Radeon RX/Pro/APU (Vega/680M/780M),
+///   Intel Arc Discrete (A/B-series) &amp; Integrated (UHD/Iris Xe), and Software Render Driver fallback.
+/// Produces a concrete HardwareTuningPlan applied across canvas GPU caching, spline math, video scaling,
+/// animations, paper vision, and camera resolution selection.
 /// </summary>
 public static class SystemPerformanceProfiler
 {
@@ -33,15 +95,31 @@ public static class SystemPerformanceProfiler
 
     public static SystemHardwareProfile Current => CachedProfile.Value;
 
-    public static CameraResolutionOption? PickBestResolution(IReadOnlyList<CameraResolutionOption> supported)
+    /// <summary>
+    /// Resolves the active tuning plan given user's PerformanceMode override ("Auto", "UltraLight", "Balanced", "HighPerformance").
+    /// </summary>
+    public static HardwareTuningPlan ResolveTuningPlan(string? performanceMode)
+    {
+        var prof = Current;
+        PerformanceTier effective = performanceMode?.Trim().ToLowerInvariant() switch
+        {
+            "ultralight" or "low" or "powersave" => PerformanceTier.UltraLight,
+            "balanced" => PerformanceTier.Balanced,
+            "high" or "highperformance" or "ultra" => PerformanceTier.HighPerformance,
+            _ => prof.DetectedTier
+        };
+
+        return BuildTuningPlan(effective, prof.PrimaryGpu, prof.LogicalCores, prof.TotalRamGb);
+    }
+
+    public static CameraResolutionOption? PickBestResolution(IReadOnlyList<CameraResolutionOption> supported, string? performanceMode = null)
     {
         if (supported == null || supported.Count == 0) return null;
-        var profile = Current;
+        var plan = ResolveTuningPlan(performanceMode);
 
-        // Prefer smooth >= MinPreferredFps modes within pixel budget, favoring native 4:3 A4 document aspect ratio
         CameraResolutionOption? best = null;
         double bestScore = double.NegativeInfinity;
-        double targetPixels = (double)profile.RecommendedWidth * profile.RecommendedHeight;
+        double targetPixels = (double)plan.RecommendedCamWidth * plan.RecommendedCamHeight;
 
         foreach (var opt in supported)
         {
@@ -51,35 +129,34 @@ public static class SystemPerformanceProfiler
             double score = 0;
 
             // 1. Frame rate smoothness is king for interactive teaching (penalize sluggish <20fps streams heavily!)
-            if (opt.Fps >= profile.MinPreferredFps) score += 220;
+            if (opt.Fps >= plan.CamMinPreferredFps) score += 220;
             else if (opt.Fps >= 20) score += 120;
             else if (opt.Fps >= 15) score -= 80;
             else score -= 320;
 
-            // 2. Native 4:3 document camera ratio bonus (matches A4/B5 test papers)
+            // 2. Native 4:3 document camera aspect ratio bonus (A4 / B5 papers)
             double aspect = (double)opt.Width / Math.Max(1, opt.Height);
             if (Math.Abs(aspect - 4.0 / 3.0) < 0.06) score += 110;
             else if (Math.Abs(aspect - 16.0 / 9.0) < 0.06) score += 45;
 
             // 3. Hardware pixel budget adherence
-            if (px <= profile.MaxPixelBudget)
+            if (px <= plan.CamMaxPixelBudget)
             {
                 double ratio = px / Math.Max(1.0, targetPixels);
-                // Peak right around RecommendedWidth x RecommendedHeight
                 double closeness = 1.0 - Math.Min(1.5, Math.Abs(Math.Log2(Math.Max(0.125, ratio))));
-                score += closeness * 160;
+                score += closeness * 165;
             }
             else
             {
-                double overRatio = (double)px / Math.Max(1, profile.MaxPixelBudget);
-                score -= 180 * overRatio;
+                double overRatio = (double)px / Math.Max(1, plan.CamMaxPixelBudget);
+                score -= 185 * overRatio;
             }
 
-            // 4. Hardware-friendly format bonus (MJPEG/NV12 at high res; YUY2 at >1080p saturates USB 2.0 bandwidth)
+            // 4. Hardware-friendly video codec preference across Intel QSV / AMD VCN / NVIDIA NVDEC
             if (opt.NativeFormat.Equals("MJPEG", StringComparison.OrdinalIgnoreCase) ||
                 opt.NativeFormat.Equals("NV12", StringComparison.OrdinalIgnoreCase))
             {
-                score += 24;
+                score += 26;
             }
             else if (opt.NativeFormat.Equals("YUY2", StringComparison.OrdinalIgnoreCase) && px > 1_300_000)
             {
@@ -99,25 +176,25 @@ public static class SystemPerformanceProfiler
     private static SystemHardwareProfile DetectCore()
     {
         string cpuName = ReadCpuBrandString();
+        CpuVendor cpuVendor = DetectCpuVendor(cpuName);
         int cores = Math.Max(1, Environment.ProcessorCount);
+        bool hasAvx2 = Vector256.IsHardwareAccelerated;
         double ramGb = ReadTotalRamGb();
 
-        bool isUltraLowCpu =
-            cpuName.Contains("Celeron", StringComparison.OrdinalIgnoreCase) ||
-            cpuName.Contains("Pentium", StringComparison.OrdinalIgnoreCase) ||
-            cpuName.Contains("Atom", StringComparison.OrdinalIgnoreCase) ||
-            Regex.IsMatch(cpuName, @"\b(N\d{2,4}|J\d{4}|i3-[1-9]\d{3})\b", RegexOptions.IgnoreCase);
+        var allGpus = EnumerateDxgiAdapters();
+        var primaryGpu = SelectPrimaryGpu(allGpus);
 
-        bool isModernHighCpu =
-            Regex.IsMatch(cpuName, @"\b(i[579]-1[2-9]\d{2,3}|Ultra\s+[579]|Ryzen\s+[579]\s+[5-9]\d{3})\b", RegexOptions.IgnoreCase) ||
-            cpuName.Contains("Xeon", StringComparison.OrdinalIgnoreCase);
+        int cpuScore = ScoreCpu(cpuName, cpuVendor, cores, hasAvx2);
+        int gpuScore = ScoreGpu(primaryGpu);
+        int ramScore = ramGb >= 14.5 ? 2 : (ramGb >= 7.0 ? 1 : 0);
 
         PerformanceTier tier;
-        if (isUltraLowCpu || cores <= 4 || ramGb < 6.5)
+        if (primaryGpu.IsSoftware || cpuScore <= 0 || ramScore == 0)
         {
-            tier = PerformanceTier.LowPower;
+            tier = PerformanceTier.UltraLight;
         }
-        else if ((cores >= 12 && ramGb >= 14.5) || (isModernHighCpu && cores >= 10 && ramGb >= 14.5))
+        else if ((primaryGpu.IsDiscrete && gpuScore >= 2 && cpuScore >= 1 && ramScore >= 1) ||
+                 (cpuScore >= 2 && gpuScore >= 1 && ramScore >= 2))
         {
             tier = PerformanceTier.HighPerformance;
         }
@@ -126,45 +203,307 @@ public static class SystemPerformanceProfiler
             tier = PerformanceTier.Balanced;
         }
 
+        var plan = BuildTuningPlan(tier, primaryGpu, cores, ramGb);
+        string tierLabel = tier switch
+        {
+            PerformanceTier.UltraLight => "轻量节能档",
+            PerformanceTier.HighPerformance => "高性能画质档",
+            _ => "主流均衡档"
+        };
+
+        string gpuBadge = FormatGpuShort(primaryGpu);
+        string cpuShort = ShortCpuName(cpuName);
+        string summary = $"本机：{cpuShort} ({cores}线程/{ramGb:0.#}GB) + {gpuBadge} → 推荐 {plan.RecommendedCamWidth}×{plan.RecommendedCamHeight} [4:3]（{tierLabel}）";
+        string detail =
+            $"CPU：{cpuShort}（{cpuVendor} · {cores} 逻辑核心 · {(hasAvx2 ? "AVX2 矢量加速" : "基础 SIMD")}）\n" +
+            $"GPU：{primaryGpu.Name}（{FormatGpuVendorTag(primaryGpu)} · 独显显存 {primaryGpu.DedicatedVramMb} MB）\n" +
+            $"内存：{ramGb:0.#} GB · 自动性能档位：{tierLabel}（缓存上限 {(int)plan.CommittedCacheMaxDimPx}px · 展台推荐 {plan.RecommendedCamWidth}×{plan.RecommendedCamHeight}）";
+
+        return new SystemHardwareProfile(
+            tier,
+            tierLabel,
+            cpuVendor,
+            cpuName,
+            cores,
+            hasAvx2,
+            ramGb,
+            primaryGpu,
+            allGpus,
+            plan,
+            summary,
+            detail);
+    }
+
+    private static HardwareTuningPlan BuildTuningPlan(PerformanceTier tier, GpuAdapterInfo gpu, int cores, double ramGb)
+    {
+        bool strongDiscrete = gpu.IsDiscrete && gpu.DedicatedVramMb >= 3072 && !gpu.IsSoftware;
+        bool hasRealGpu = !gpu.IsSoftware && gpu.Vendor != GpuVendor.Unknown;
+
         return tier switch
         {
-            PerformanceTier.LowPower => new SystemHardwareProfile(
-                tier,
-                "轻量流畅档",
-                cpuName,
-                cores,
-                ramGb,
-                1280,
-                960,
-                1_350_000,
-                24.0,
-                $"本机：{ShortCpuName(cpuName)} · {cores}线程 · {ramGb:0.#}GB 内存 → 自动推荐 1280×960 [4:3]（轻量流畅档）"),
+            PerformanceTier.UltraLight => new HardwareTuningPlan(
+                EffectiveTier: PerformanceTier.UltraLight,
+                ModeLabel: "轻量节能档（低性能 CPU / 老旧显卡优化）",
+                RecommendedCamWidth: 1280,
+                RecommendedCamHeight: 960,
+                CamMaxPixelBudget: 1_350_000,
+                CamMinPreferredFps: 24.0,
+                EnableCameraHardwareMft: hasRealGpu,
+                CommittedCacheMinStrokes: 4,
+                CommittedCacheMaxDimPx: gpu.IsSoftware ? 1600.0 : 2048.0,
+                CommittedCacheMaxScale: gpu.IsSoftware ? 1.0 : 1.35,
+                CommittedCacheDebounceMs: 240,
+                MinPointSpacingPx: 1.05,
+                SplineStraightFastPathPx: 3.0,
+                UseHighQualityVideoScaling: false,
+                UseLowQualityVideoScaling: true,
+                EnableSlideAnimations: hasRealGpu,
+                PaperDetectorGridWidth: 180),
 
-            PerformanceTier.HighPerformance => new SystemHardwareProfile(
-                tier,
-                "高清高画质档",
-                cpuName,
-                cores,
-                ramGb,
-                2048,
-                1536,
-                5_100_000,
-                24.0,
-                $"本机：{ShortCpuName(cpuName)} · {cores}线程 · {ramGb:0.#}GB 内存 → 自动推荐 2048×1536 [4:3]（高清高画质档）"),
+            PerformanceTier.HighPerformance => new HardwareTuningPlan(
+                EffectiveTier: PerformanceTier.HighPerformance,
+                ModeLabel: strongDiscrete
+                    ? $"高性能独显档（{FormatGpuVendorTag(gpu)} 硬件满血加速）"
+                    : "高性能画质档（多核处理器 + 高性能核显）",
+                RecommendedCamWidth: strongDiscrete ? 2592 : 2048,
+                RecommendedCamHeight: strongDiscrete ? 1944 : 1536,
+                CamMaxPixelBudget: strongDiscrete ? 5_200_000 : 3_400_000,
+                CamMinPreferredFps: 24.0,
+                EnableCameraHardwareMft: hasRealGpu,
+                CommittedCacheMinStrokes: strongDiscrete ? 14 : 10,
+                CommittedCacheMaxDimPx: strongDiscrete ? 4096.0 : 3072.0,
+                CommittedCacheMaxScale: strongDiscrete ? 2.5 : 2.0,
+                CommittedCacheDebounceMs: 120,
+                MinPointSpacingPx: 0.65,
+                SplineStraightFastPathPx: 1.8,
+                UseHighQualityVideoScaling: strongDiscrete,
+                UseLowQualityVideoScaling: false,
+                EnableSlideAnimations: true,
+                PaperDetectorGridWidth: 240),
 
-            _ => new SystemHardwareProfile(
-                tier,
-                "教室均衡档",
-                cpuName,
-                cores,
-                ramGb,
-                1600,
-                1200,
-                2_200_000,
-                24.0,
-                $"本机：{ShortCpuName(cpuName)} · {cores}线程 · {ramGb:0.#}GB 内存 → 自动推荐 1600×1200 [4:3]（教室均衡档）")
+            _ => new HardwareTuningPlan(
+                EffectiveTier: PerformanceTier.Balanced,
+                ModeLabel: $"主流均衡档（{FormatGpuVendorTag(gpu)} 硬件加速）",
+                RecommendedCamWidth: 1600,
+                RecommendedCamHeight: 1200,
+                CamMaxPixelBudget: 2_250_000,
+                CamMinPreferredFps: 24.0,
+                EnableCameraHardwareMft: hasRealGpu,
+                CommittedCacheMinStrokes: 8,
+                CommittedCacheMaxDimPx: gpu.DedicatedVramMb >= 2048 ? 3584.0 : 3072.0,
+                CommittedCacheMaxScale: 2.0,
+                CommittedCacheDebounceMs: 180,
+                MinPointSpacingPx: 0.75,
+                SplineStraightFastPathPx: 2.2,
+                UseHighQualityVideoScaling: false,
+                UseLowQualityVideoScaling: false,
+                EnableSlideAnimations: true,
+                PaperDetectorGridWidth: 220)
         };
     }
+
+    private static CpuVendor DetectCpuVendor(string cpuName)
+    {
+        if (cpuName.Contains("AMD", StringComparison.OrdinalIgnoreCase) ||
+            cpuName.Contains("Ryzen", StringComparison.OrdinalIgnoreCase) ||
+            cpuName.Contains("Athlon", StringComparison.OrdinalIgnoreCase) ||
+            cpuName.Contains("EPYC", StringComparison.OrdinalIgnoreCase))
+            return CpuVendor.Amd;
+        if (cpuName.Contains("Intel", StringComparison.OrdinalIgnoreCase) ||
+            cpuName.Contains("Xeon", StringComparison.OrdinalIgnoreCase) ||
+            cpuName.Contains("Pentium", StringComparison.OrdinalIgnoreCase) ||
+            cpuName.Contains("Celeron", StringComparison.OrdinalIgnoreCase))
+            return CpuVendor.Intel;
+        if (RuntimeInformation.ProcessArchitecture is Architecture.Arm64 or Architecture.Arm)
+            return CpuVendor.Arm;
+        return CpuVendor.Unknown;
+    }
+
+    private static int ScoreCpu(string cpuName, CpuVendor vendor, int cores, bool hasAvx2)
+    {
+        // Universal low-power CPU detection (Intel + AMD!)
+        bool isLowPower =
+            cpuName.Contains("Celeron", StringComparison.OrdinalIgnoreCase) ||
+            cpuName.Contains("Pentium", StringComparison.OrdinalIgnoreCase) ||
+            cpuName.Contains("Atom", StringComparison.OrdinalIgnoreCase) ||
+            cpuName.Contains("Athlon", StringComparison.OrdinalIgnoreCase) ||
+            cpuName.Contains("Sempron", StringComparison.OrdinalIgnoreCase) ||
+            Regex.IsMatch(cpuName, @"\b(N\d{2,4}|J\d{4}|A[4689]-\d{4}|E[12]-\d{4}|FX-\d{4}|m[357]-\d)\b", RegexOptions.IgnoreCase);
+
+        if (isLowPower || cores <= 4 || !hasAvx2)
+            return 0;
+
+        // Universal high-performance CPU detection (Intel 12th+/Ultra/Xeon + AMD Ryzen 5/7/9 Zen2+/Threadripper/EPYC)
+        bool isModernHigh =
+            Regex.IsMatch(cpuName, @"\b(i[579]-1[2-9]\d{2,3}|Ultra\s+[579]|Ryzen\s+[579]\s+[4-9]\d{3}|Ryzen\s+AI|Threadripper|EPYC|Xeon)\b", RegexOptions.IgnoreCase);
+
+        if (cores >= 12 || (isModernHigh && cores >= 10))
+            return 2;
+
+        return 1;
+    }
+
+    private static int ScoreGpu(GpuAdapterInfo gpu)
+    {
+        if (gpu.IsSoftware || gpu.Vendor == GpuVendor.Unknown) return 0;
+
+        // Discrete GPUs from NVIDIA (GeForce/RTX/GTX/Quadro), AMD (Radeon RX/Pro), or Intel (Arc A/B series)
+        if (gpu.IsDiscrete)
+        {
+            if (gpu.DedicatedVramMb >= 3500) return 3; // Mid/High dGPU: RTX/GTX, Radeon RX, Intel Arc A580/A750/B580
+            if (gpu.DedicatedVramMb >= 1500) return 2; // Entry dGPU: MX350/450/550, GT1030, RX550/6400, Arc A310/A380
+            return 1;
+        }
+
+        // High-performance modern APUs/iGPUs (AMD Radeon 680M/780M/880M/890M, Intel Arc Graphics iGPU / Iris Xe)
+        if (Regex.IsMatch(gpu.Name, @"(780M|880M|890M|680M|Arc\(TM\)|Arc\s+Graphics|Iris\s+Xe)", RegexOptions.IgnoreCase))
+            return 2;
+
+        return 1;
+    }
+
+    private static string FormatGpuVendorTag(GpuAdapterInfo gpu)
+    {
+        if (gpu.IsSoftware) return "软件渲染";
+        return gpu.Vendor switch
+        {
+            GpuVendor.Nvidia => gpu.IsDiscrete ? "NVIDIA 独显" : "NVIDIA GPU",
+            GpuVendor.Amd => gpu.IsDiscrete ? "AMD Radeon 独显" : "AMD Radeon 核显",
+            GpuVendor.Intel => gpu.IsDiscrete ? "Intel Arc 独显" : "Intel 核显",
+            _ => "通用 GPU"
+        };
+    }
+
+    private static string FormatGpuShort(GpuAdapterInfo gpu)
+    {
+        string n = gpu.Name
+            .Replace("(R)", "", StringComparison.OrdinalIgnoreCase)
+            .Replace("(TM)", "", StringComparison.OrdinalIgnoreCase)
+            .Replace("Graphics", "", StringComparison.OrdinalIgnoreCase)
+            .Trim();
+        n = Regex.Replace(n, @"\s+", " ");
+        if (n.Length > 26) n = n[..26].Trim();
+        return gpu.IsDiscrete ? $"{n} ({gpu.DedicatedVramMb / 1024.0:0.#}G 独显)" : n;
+    }
+
+    private static GpuAdapterInfo SelectPrimaryGpu(IReadOnlyList<GpuAdapterInfo> adapters)
+    {
+        if (adapters.Count == 0)
+            return new GpuAdapterInfo("未知显卡", GpuVendor.Unknown, 0, 0, 0, 0, false, false);
+
+        return adapters
+            .OrderByDescending(a => !a.IsSoftware)
+            .ThenByDescending(a => a.IsDiscrete)
+            .ThenByDescending(a => a.DedicatedVramMb)
+            .ThenByDescending(a => ScoreGpu(a))
+            .First();
+    }
+
+    #region Native DXGI 1.1 GPU Enumeration (Zero NuGet, <2ms)
+
+    private static List<GpuAdapterInfo> EnumerateDxgiAdapters()
+    {
+        var list = new List<GpuAdapterInfo>();
+        IntPtr factoryPtr = IntPtr.Zero;
+        try
+        {
+            Guid iidFactory1 = new("770aae78-f26f-4dba-a829-253c83d1b387");
+            int hr = CreateDXGIFactory1(ref iidFactory1, out factoryPtr);
+            if (hr < 0 || factoryPtr == IntPtr.Zero) return list;
+
+            // IDXGIFactory1 vtable: IUnknown(0..2) + IDXGIObject(3..6) + IDXGIFactory(7..11) + EnumAdapters1(12)
+            IntPtr vtable = Marshal.ReadIntPtr(factoryPtr);
+            IntPtr enumAdapters1Ptr = Marshal.ReadIntPtr(vtable, 12 * IntPtr.Size);
+            var enumAdapters1 = Marshal.GetDelegateForFunctionPointer<EnumAdapters1Delegate>(enumAdapters1Ptr);
+
+            for (uint i = 0; i < 16; i++)
+            {
+                int ehr = enumAdapters1(factoryPtr, i, out IntPtr adapterPtr);
+                if (ehr < 0 || adapterPtr == IntPtr.Zero) break;
+
+                try
+                {
+                    // IDXGIAdapter1 vtable: IUnknown(0..2) + IDXGIObject(3..6) + IDXGIAdapter(7..9) + GetDesc1(10)
+                    IntPtr aVtable = Marshal.ReadIntPtr(adapterPtr);
+                    IntPtr getDesc1Ptr = Marshal.ReadIntPtr(aVtable, 10 * IntPtr.Size);
+                    var getDesc1 = Marshal.GetDelegateForFunctionPointer<GetDesc1Delegate>(getDesc1Ptr);
+
+                    if (getDesc1(adapterPtr, out DXGI_ADAPTER_DESC1 desc) >= 0)
+                    {
+                        bool isSoftware = (desc.Flags & 2u) != 0 || desc.VendorId == 0x1414;
+                        GpuVendor vendor = desc.VendorId switch
+                        {
+                            0x10DE => GpuVendor.Nvidia,
+                            0x1002 => GpuVendor.Amd,
+                            0x8086 => GpuVendor.Intel,
+                            0x1414 => GpuVendor.Software,
+                            _ => isSoftware ? GpuVendor.Software : GpuVendor.Unknown
+                        };
+
+                        long vramMb = (long)((ulong)desc.DedicatedVideoMemory / (1024UL * 1024UL));
+                        long sharedMb = (long)((ulong)desc.SharedSystemMemory / (1024UL * 1024UL));
+                        string name = desc.Description?.Trim() ?? "GPU";
+
+                        // Discrete GPU heuristic across NVIDIA / AMD / Intel Arc:
+                        // Dedicated VRAM >= 1024 MB OR explicit NVIDIA/Radeon RX/Intel Arc discrete model name
+                        bool isDiscrete = !isSoftware && (
+                            vramMb >= 1024 ||
+                            vendor == GpuVendor.Nvidia ||
+                            Regex.IsMatch(name, @"\b(RTX|GTX|RX\s+\d{3,4}|Arc\s+[AB]\d{3}|Quadro|FirePro)\b", RegexOptions.IgnoreCase));
+
+                        list.Add(new GpuAdapterInfo(
+                            name,
+                            vendor,
+                            desc.VendorId,
+                            desc.DeviceId,
+                            vramMb,
+                            sharedMb,
+                            isDiscrete,
+                            isSoftware));
+                    }
+                }
+                finally
+                {
+                    Marshal.Release(adapterPtr);
+                }
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            if (factoryPtr != IntPtr.Zero) Marshal.Release(factoryPtr);
+        }
+        return list;
+    }
+
+    [DllImport("dxgi.dll", ExactSpelling = true)]
+    private static extern int CreateDXGIFactory1(ref Guid riid, out IntPtr ppFactory);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int EnumAdapters1Delegate(IntPtr factory, uint adapterIndex, out IntPtr ppAdapter);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetDesc1Delegate(IntPtr adapter, out DXGI_ADAPTER_DESC1 pDesc);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DXGI_ADAPTER_DESC1
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string Description;
+        public uint VendorId;
+        public uint DeviceId;
+        public uint SubSysId;
+        public uint Revision;
+        public UIntPtr DedicatedVideoMemory;
+        public UIntPtr DedicatedSystemMemory;
+        public UIntPtr SharedSystemMemory;
+        public long AdapterLuid;
+        public uint Flags;
+    }
+
+    #endregion
 
     private static string ReadCpuBrandString()
     {
@@ -188,13 +527,15 @@ public static class SystemPerformanceProfiler
             .Replace("(TM)", "", StringComparison.OrdinalIgnoreCase)
             .Replace("CPU", "", StringComparison.OrdinalIgnoreCase)
             .Replace("Processor", "", StringComparison.OrdinalIgnoreCase)
+            .Replace("with Radeon Graphics", "", StringComparison.OrdinalIgnoreCase)
+            .Replace("w/ Radeon 780M Graphics", "", StringComparison.OrdinalIgnoreCase)
             .Replace("12th Gen ", "", StringComparison.OrdinalIgnoreCase)
             .Replace("13th Gen ", "", StringComparison.OrdinalIgnoreCase)
             .Replace("14th Gen ", "", StringComparison.OrdinalIgnoreCase);
         int atIdx = s.IndexOf('@');
         if (atIdx > 0) s = s[..atIdx];
         s = Regex.Replace(s, @"\s+", " ").Trim();
-        return s.Length > 34 ? s[..34] : s;
+        return s.Length > 34 ? s[..34].Trim() : s;
     }
 
     private static double ReadTotalRamGb()

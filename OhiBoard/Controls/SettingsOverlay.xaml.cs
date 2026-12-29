@@ -233,7 +233,9 @@ public partial class SettingsOverlay : UserControl
         HudOpacitySlider.Value = Math.Clamp(s.TopHudOpacity, 0.35, 1.0);
         HudOpacityLabel.Text = $"信息栏透明度: {HudOpacitySlider.Value * 100:0}%";
 
-        // Tab 4: System & Auto-Save
+        // Tab 4: System, Hardware Performance & Auto-Save
+        if (TxtHardwareDetail != null) TxtHardwareDetail.Text = SystemPerformanceProfiler.Current.DetailedSummaryText;
+        SelectComboByTag(CmbPerformanceMode, s.PerformanceMode, 0);
         ChkStartFs.IsChecked = s.StartInFullscreen;
         ChkAntiHijack.IsChecked = s.AutoReassertFullscreen;
         ExportDirBox.Text = s.ResolveSaveDirectory();
@@ -421,7 +423,14 @@ public partial class SettingsOverlay : UserControl
         _settings.ShowCourseTeacher = ChkCourseTeacher.IsChecked == true;
         _settings.TopHudOpacity = HudOpacitySlider.Value;
 
-        // Tab 4: System & Auto-Save
+        // Tab 4: System, Hardware Performance & Auto-Save
+        _settings.PerformanceMode = GetSelectedTag(CmbPerformanceMode, "Auto");
+        if (_settings.AutoSelectCameraResolution)
+        {
+            var plan = SystemPerformanceProfiler.ResolveTuningPlan(_settings.PerformanceMode);
+            _settings.PreferredCameraWidth = plan.RecommendedCamWidth;
+            _settings.PreferredCameraHeight = plan.RecommendedCamHeight;
+        }
         _settings.StartInFullscreen = ChkStartFs.IsChecked == true;
         _settings.AutoReassertFullscreen = ChkAntiHijack.IsChecked == true;
         _settings.AutoSaveEnabled = ChkAutoSave.IsChecked == true;
@@ -536,6 +545,8 @@ public partial class SettingsOverlay : UserControl
         }
     }
 
+    private readonly List<Button> _pluginNavButtons = new();
+
     private void SelectTab(int index)
     {
         PageLayout.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -544,6 +555,7 @@ public partial class SettingsOverlay : UserControl
         PageCi.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
         PageSys.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
         PagePlugins.Visibility = index == 5 ? Visibility.Visible : Visibility.Collapsed;
+        if (PagePluginCustom != null) PagePluginCustom.Visibility = Visibility.Collapsed;
 
         Button[] btns = [NavLayoutBtn, NavStartupBtn, NavCamBtn, NavCiBtn, NavSysBtn, NavPluginsBtn];
         for (int i = 0; i < btns.Length; i++)
@@ -553,11 +565,97 @@ public partial class SettingsOverlay : UserControl
             btns[i].Foreground = active ? new SolidColorBrush(Color.FromRgb(37, 99, 235)) : new SolidColorBrush(Color.FromRgb(51, 65, 85));
             btns[i].FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         }
+        foreach (var pb in _pluginNavButtons)
+        {
+            pb.Background = Brushes.Transparent;
+            pb.Foreground = new SolidColorBrush(Color.FromRgb(51, 65, 85));
+            pb.FontWeight = FontWeights.Normal;
+        }
         if (index == 5) RefreshPluginsUi();
+    }
+
+    private void OpenPluginCustomSettingsPage(LoadedPluginDescriptor plugin, PluginSettingsPageRegistration page, Button? navBtn)
+    {
+        SelectTab(-1);
+        if (navBtn != null)
+        {
+            navBtn.Background = new SolidColorBrush(Color.FromRgb(235, 243, 255));
+            navBtn.Foreground = new SolidColorBrush(Color.FromRgb(37, 99, 235));
+            navBtn.FontWeight = FontWeights.SemiBold;
+        }
+        PluginCustomPageTitle.Text = page.Title;
+        PluginCustomPageSub.Text = string.IsNullOrWhiteSpace(page.Description)
+            ? $"来自插件：{plugin.Name} v{plugin.Version}"
+            : $"{page.Description}（{plugin.Name} v{plugin.Version}）";
+        try
+        {
+            PluginCustomPageHost.Content = page.CreatePage();
+        }
+        catch (Exception ex)
+        {
+            PluginCustomPageHost.Content = new TextBlock
+            {
+                Text = "渲染插件设置页失败: " + ex.Message,
+                Foreground = new SolidColorBrush(Color.FromRgb(220, 38, 38)),
+                TextWrapping = TextWrapping.Wrap
+            };
+        }
+        PagePluginCustom.Visibility = Visibility.Visible;
+    }
+
+    private void RebuildPluginSettingsNav()
+    {
+        if (PluginSettingsNavPanel == null || PluginSettingsNavSection == null) return;
+        PluginSettingsNavPanel.Children.Clear();
+        _pluginNavButtons.Clear();
+
+        if (_pluginManager == null)
+        {
+            PluginSettingsNavSection.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        foreach (var (plugin, page) in _pluginManager.GetAllActiveSettingsPages())
+        {
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(new LucideIcon
+            {
+                Kind = string.IsNullOrWhiteSpace(page.IconKind) ? "Puzzle" : page.IconKind,
+                Width = 14,
+                Height = 14,
+                Margin = new Thickness(0, 0, 8, 0)
+            });
+            sp.Children.Add(new TextBlock
+            {
+                Text = page.Title,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+
+            var btn = new Button
+            {
+                Style = (Style)Application.Current.FindResource("PillButtonStyle"),
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Height = 34,
+                Margin = new Thickness(0, 1.5, 0, 1.5),
+                Padding = new Thickness(10, 0, 8, 0),
+                Content = sp,
+                ToolTip = $"{plugin.Name}: {page.Title}"
+            };
+            var pCapture = plugin;
+            var pgCapture = page;
+            btn.Click += (_, _) => OpenPluginCustomSettingsPage(pCapture, pgCapture, btn);
+            _pluginNavButtons.Add(btn);
+            PluginSettingsNavPanel.Children.Add(btn);
+        }
+
+        PluginSettingsNavSection.Visibility = _pluginNavButtons.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void RefreshPluginsUi()
     {
+        RebuildPluginSettingsNav();
         if (PluginsListPanel == null || PluginsEmptyState == null) return;
         PluginsListPanel.Children.Clear();
 
@@ -659,6 +757,25 @@ public partial class SettingsOverlay : UserControl
             Grid.SetColumn(left, 0);
             grid.Children.Add(left);
 
+            var rightActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (p.IsLoaded && p.HasSettingsPages)
+            {
+                var pCapture = p;
+                var firstPage = p.RegisteredSettingsPages[0];
+                var cfgBtn = new Button
+                {
+                    Content = "设置",
+                    Style = (Style)Application.Current.FindResource("PillButtonStyle"),
+                    Background = new SolidColorBrush(Color.FromRgb(239, 246, 255)),
+                    Foreground = new SolidColorBrush(Color.FromRgb(37, 99, 235)),
+                    Height = 26,
+                    FontSize = 11,
+                    Margin = new Thickness(0, 0, 8, 0)
+                };
+                cfgBtn.Click += (_, _) => OpenPluginCustomSettingsPage(pCapture, firstPage, null);
+                rightActions.Children.Add(cfgBtn);
+            }
+
             var toggle = new CheckBox
             {
                 IsChecked = p.IsEnabled,
@@ -669,11 +786,29 @@ public partial class SettingsOverlay : UserControl
             string pid = p.Id;
             toggle.Checked += (_, _) => { _pluginManager?.SetPluginEnabled(pid, true); RefreshPluginsUi(); };
             toggle.Unchecked += (_, _) => { _pluginManager?.SetPluginEnabled(pid, false); RefreshPluginsUi(); };
-            Grid.SetColumn(toggle, 1);
-            grid.Children.Add(toggle);
+            rightActions.Children.Add(toggle);
+
+            Grid.SetColumn(rightActions, 1);
+            grid.Children.Add(rightActions);
 
             card.Child = grid;
             PluginsListPanel.Children.Add(card);
+        }
+    }
+
+    private void InstallPluginPackage_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pluginManager == null) return;
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择 OhiBoard 插件包 (.ohip / .zip / .dll)",
+            Filter = "OhiBoard 插件包 (*.ohip;*.zip;*.dll)|*.ohip;*.zip;*.dll|所有文件|*.*"
+        };
+        if (dlg.ShowDialog() == true)
+        {
+            var (_, msg) = _pluginManager.InstallPluginPackage(dlg.FileName);
+            RefreshPluginsUi();
+            ToastMessage?.Invoke(msg);
         }
     }
 
@@ -809,6 +944,7 @@ public partial class SettingsOverlay : UserControl
         _settings.ShowCourseTeacher = def.ShowCourseTeacher;
         _settings.TopHudOpacity = def.TopHudOpacity;
 
+        _settings.PerformanceMode = def.PerformanceMode;
         _settings.StartInFullscreen = def.StartInFullscreen;
         _settings.AutoReassertFullscreen = def.AutoReassertFullscreen;
         _settings.ExportDirectory = "";

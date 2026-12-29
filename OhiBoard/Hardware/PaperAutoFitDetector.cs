@@ -25,15 +25,16 @@ public static class PaperAutoFitDetector
         double viewportW,
         double viewportH,
         double currentRotationDeg,
-        bool mirrorH)
+        bool mirrorH,
+        int maxGridWidth = 240)
     {
         if (bgra == null || frameW < 160 || frameH < 120 || stride < frameW * 4 || viewportW < 100 || viewportH < 100)
         {
             return new PaperAutoFitResult(false, currentRotationDeg, 1.0, 0, 0, 0, "当前暂无可识别的展台画面");
         }
 
-        // 1. Downsample frame to <= 240px wide working grid
-        int dw = Math.Min(240, frameW);
+        // 1. Downsample frame to hardware-adaptive working grid (180..240px wide)
+        int dw = Math.Min(Math.Clamp(maxGridWidth, 140, 280), frameW);
         int dh = Math.Max(60, (int)Math.Round(dw * (double)frameH / frameW));
         int totalPx = dw * dh;
         byte[] score = new byte[totalPx];

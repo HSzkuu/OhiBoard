@@ -123,6 +123,7 @@ public partial class MainWindow : Window
         {
             ZoomText.Text = $"{BoardCanvas.Page.Zoom * 100:0}%";
         };
+        BoardCanvas.DocumentChanged += () => _pluginManager?.NotifyBoardContentChanged();
         // Auto-dismiss any open popover when touching/writing/erasing on canvas WITHOUT swallowing the stroke!
         BoardCanvas.PreviewMouseDown += (_, _) => { if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers(); };
         BoardCanvas.PreviewTouchDown += (_, _) => { if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers(); };
@@ -223,25 +224,68 @@ public partial class MainWindow : Window
         OhibLibraryModal.ToastMessage += ShowToast;
         OhibLibraryModal.SaveDirectoryChanged += ApplyAllSettingsLive;
 
-        // Initialize OhiBoard Plugin System (loads from %LOCALAPPDATA%\OhiBoard\plugins\ and <InstallDir>\plugins\)
+        // Initialize ClassIsland-inspired open OhiBoard Plugin System (loads from %LOCALAPPDATA%\OhiBoard\plugins\ and <InstallDir>\plugins\)
         _pluginManager = new PluginManager(_settings, new PluginHostCallbacks
         {
-            ShowToast = msg => Dispatcher.BeginInvoke(() => ShowToast(msg)),
-            AddOverlayWidget = el => Dispatcher.Invoke(() =>
+            // Board control
+            GetCurrentPageIndex = () => _currentPageIndex,
+            GetPageCount = () => _pages.Count,
+            GetCurrentPage = () => _pages.Count > 0 ? _pages[_currentPageIndex] : BoardCanvas.Page,
+            GetCurrentTool = () => BoardCanvas.CurrentTool,
+            SetCurrentTool = tool => Dispatcher.Invoke(() => SelectTool(tool)),
+            GetPenColor = () => BoardCanvas.PenColor,
+            SetPenColor = c => Dispatcher.Invoke(() => ApplyPenColor(c, recordRecent: false)),
+            GetHighlighterColor = () => BoardCanvas.HighlighterColor,
+            SetHighlighterColor = c => Dispatcher.Invoke(() => ApplyHighlighterColor(c)),
+            GetPenBrush = () => BoardCanvas.PenBrush,
+            SetPenBrush = style => Dispatcher.Invoke(() =>
             {
-                if (!PluginWidgetsHost.Children.Contains(el)) PluginWidgetsHost.Children.Add(el);
+                BoardCanvas.PenBrush = style;
+                _settings.DefaultBrushStyle = style;
+                _settings.SaveDebounced();
+                CameraStage.SyncInkFromSettings();
             }),
-            RemoveOverlayWidget = el => Dispatcher.Invoke(() => PluginWidgetsHost.Children.Remove(el)),
+            GetPenThickness = () => BoardCanvas.PenThickness,
+            SetPenThickness = w => Dispatcher.Invoke(() =>
+            {
+                BoardCanvas.PenThickness = Math.Clamp(w, 1.0, 28.0);
+                _settings.DefaultPenThickness = BoardCanvas.PenThickness;
+                UpdatePenThicknessVisuals();
+                CameraStage.SyncInkFromSettings();
+            }),
+            GetHighlighterThickness = () => BoardCanvas.HighlighterThickness,
+            SetHighlighterThickness = w => Dispatcher.Invoke(() =>
+            {
+                BoardCanvas.HighlighterThickness = Math.Clamp(w, 10.0, 50.0);
+                _settings.DefaultHighlighterThickness = BoardCanvas.HighlighterThickness;
+                UpdatePenThicknessVisuals();
+                CameraStage.SyncInkFromSettings();
+            }),
+            GetEraserRadius = () => BoardCanvas.EraserRadius,
+            SetEraserRadius = r => Dispatcher.Invoke(() =>
+            {
+                BoardCanvas.EraserRadius = Math.Clamp(r, 10.0, 90.0);
+                _settings.DefaultEraserRadius = BoardCanvas.EraserRadius;
+                CameraStage.SyncInkFromSettings();
+            }),
+            SwitchToPage = idx => Dispatcher.Invoke(() => SwitchToPage(idx)),
+            AddPage = () => Dispatcher.Invoke(() => AddPage_Click(this, new RoutedEventArgs())),
+            ClearCurrentPage = () => Dispatcher.Invoke(() => BoardCanvas.ClearPage()),
+            Undo = () => Dispatcher.Invoke(() => BoardCanvas.Undo()),
+            Redo = () => Dispatcher.Invoke(() => BoardCanvas.Redo()),
+            ResetView = () => Dispatcher.Invoke(() => BoardCanvas.ResetView()),
+            SetBackground = (color, pat) => Dispatcher.Invoke(() =>
+            {
+                BoardCanvas.SetBackgroundColor(color);
+                if (pat.HasValue) BoardCanvas.SetBackgroundPattern(pat.Value);
+            }),
+            AddStroke = stroke => Dispatcher.Invoke(() => BoardCanvas.AddStrokeProgrammatically(stroke)),
             PasteImageToBoard = bmp => Dispatcher.Invoke(() =>
             {
                 BoardCanvas.PasteImageInCenter(bmp);
                 SelectTool(BoardTool.PanSelect);
             }),
-            SetCameraVisible = vis => Dispatcher.Invoke(() =>
-            {
-                if (vis) ShowCameraStage(fromRight: true);
-                else HideCameraStage();
-            }),
+            RenderCurrentPage = exportAll => Dispatcher.Invoke(() => BoardCanvas.RenderToBitmap(exportAll)),
             SaveCurrentBoard = () => Dispatcher.Invoke(() => SaveOhibDocument(forceSaveAs: false)),
             GetBoardInfo = () => new PluginBoardInfo
             {
@@ -249,10 +293,38 @@ public partial class MainWindow : Window
                 PageCount = _pages.Count,
                 CurrentPageStrokeCount = _pages.Count > 0 ? _pages[_currentPageIndex].Strokes.Count : 0,
                 CurrentPageImageCount = _pages.Count > 0 ? _pages[_currentPageIndex].Images.Count : 0,
-                IsCameraVisible = _cameraVisible
-            }
+                IsCameraVisible = _cameraVisible,
+                CurrentTool = BoardCanvas.CurrentTool
+            },
+
+            // Camera control
+            IsCameraVisible = () => _cameraVisible,
+            IsCameraDocked = () => _cameraDocked,
+            SetCameraVisible = vis => Dispatcher.Invoke(() =>
+            {
+                if (vis) ShowCameraStage(fromRight: true);
+                else HideCameraStage();
+            }),
+            ToggleCameraDockMode = () => Dispatcher.Invoke(ToggleCameraDockMode),
+            GetCameraFrame = () => Dispatcher.Invoke(() => CameraStage.GetCurrentDisplayBitmap()),
+            TriggerCameraAutoFitPaper = () => Dispatcher.Invoke(() => CameraStage.RunAutoFitPaper(silentOnFail: false)),
+            TriggerCameraRotate90 = () => Dispatcher.Invoke(() => CameraStage.TriggerRotate90()),
+            TriggerCameraSnapshot = () => Dispatcher.Invoke(() => CameraStage.TriggerSnapshot()),
+
+            // UI & Overlay
+            ShowToast = msg => Dispatcher.BeginInvoke(() => ShowToast(msg)),
+            AddOverlayWidget = el => Dispatcher.Invoke(() =>
+            {
+                if (!PluginWidgetsHost.Children.Contains(el)) PluginWidgetsHost.Children.Add(el);
+            }),
+            RemoveOverlayWidget = el => Dispatcher.Invoke(() => PluginWidgetsHost.Children.Remove(el)),
+
+            // ClassIsland & Hardware
+            GetLatestClassIslandSnapshot = () => _ciBridge.Latest,
+            GetExactLocalTime = () => _settings.EnableClassIslandSync ? DateTime.Now.AddSeconds(_ciTimeOffsetSeconds) : DateTime.Now,
+            GetActiveHardwareTuning = () => SystemPerformanceProfiler.ResolveTuningPlan(_settings.PerformanceMode)
         });
-        _pluginManager.PluginsChanged += () => Dispatcher.BeginInvoke(RebuildPluginToolsUi);
+        _pluginManager.PluginsChanged += () => Dispatcher.BeginInvoke(RebuildPluginExtensionsUi);
 
         // Periodic auto-save timer (saves to Documents\OhiBoard\AutoSave or user-configured directory)
         _autoSaveTimer.Tick += (_, _) => PerformAutoSave(isExit: false);
@@ -373,61 +445,137 @@ public partial class MainWindow : Window
         };
     }
 
-    private void RebuildPluginToolsUi()
+    private void RebuildPluginExtensionsUi()
     {
-        if (PluginToolsGrid == null || PluginToolsSection == null) return;
-        PluginToolsGrid.Children.Clear();
-
-        int count = 0;
-        foreach (var (_, tool) in _pluginManager.GetAllActiveTools())
+        // 1. Toolbox ("更多") plugin tiles
+        if (PluginToolsGrid != null && PluginToolsSection != null)
         {
-            count++;
-            Color accent = ParseColor(tool.AccentHex, Color.FromRgb(37, 99, 235));
-            Color badgeBg = ParseColor(tool.BadgeBackgroundHex, Color.FromRgb(239, 246, 255));
-
-            var iconBadge = new Border
+            PluginToolsGrid.Children.Clear();
+            int count = 0;
+            foreach (var (_, tool) in _pluginManager.GetAllActiveTools())
             {
-                Width = 30,
-                Height = 30,
-                CornerRadius = new CornerRadius(9),
-                Background = new SolidColorBrush(badgeBg),
-                Child = new LucideIcon
+                count++;
+                Color accent = ParseColor(tool.AccentHex, Color.FromRgb(37, 99, 235));
+                Color badgeBg = ParseColor(tool.BadgeBackgroundHex, Color.FromRgb(239, 246, 255));
+
+                var iconBadge = new Border
                 {
-                    Kind = string.IsNullOrWhiteSpace(tool.IconKind) ? "Sparkles" : tool.IconKind,
-                    Width = 16,
-                    Height = 16,
-                    Foreground = new SolidColorBrush(accent)
-                }
-            };
+                    Width = 30,
+                    Height = 30,
+                    CornerRadius = new CornerRadius(9),
+                    Background = new SolidColorBrush(badgeBg),
+                    Child = new LucideIcon
+                    {
+                        Kind = string.IsNullOrWhiteSpace(tool.IconKind) ? "Sparkles" : tool.IconKind,
+                        Width = 16,
+                        Height = 16,
+                        Foreground = new SolidColorBrush(accent)
+                    }
+                };
 
-            var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
-            stack.Children.Add(iconBadge);
-            stack.Children.Add(new TextBlock
-            {
-                Text = tool.Title,
-                FontSize = 10.5,
-                Margin = new Thickness(0, 5, 0, 0),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
+                var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+                stack.Children.Add(iconBadge);
+                stack.Children.Add(new TextBlock
+                {
+                    Text = tool.Title,
+                    FontSize = 10.5,
+                    Margin = new Thickness(0, 5, 0, 0),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
 
-            var btn = new Button
-            {
-                Style = (Style)Application.Current.FindResource("ToolTileButtonStyle"),
-                Content = stack,
-                ToolTip = string.IsNullOrWhiteSpace(tool.Description) ? tool.Title : tool.Description
-            };
-            var action = tool.OnClick;
-            btn.Click += (_, _) =>
-            {
-                ClosePopovers();
-                try { action(); }
-                catch (Exception ex) { ShowToast("插件执行失败: " + ex.Message); }
-            };
-            PluginToolsGrid.Children.Add(btn);
+                var btn = new Button
+                {
+                    Style = (Style)Application.Current.FindResource("ToolTileButtonStyle"),
+                    Content = stack,
+                    ToolTip = string.IsNullOrWhiteSpace(tool.Description) ? tool.Title : tool.Description
+                };
+                var action = tool.OnClick;
+                btn.Click += (_, _) =>
+                {
+                    ClosePopovers();
+                    try { action(); }
+                    catch (Exception ex) { ShowToast("插件执行失败: " + ex.Message); }
+                };
+                PluginToolsGrid.Children.Add(btn);
+            }
+
+            PluginToolsSection.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        PluginToolsSection.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        // 2. Main Bottom Dock plugin quick-access buttons
+        if (PluginDockHost != null)
+        {
+            PluginDockHost.Children.Clear();
+            int dockCount = 0;
+            foreach (var (_, dockBtn) in _pluginManager.GetAllActiveDockButtons())
+            {
+                dockCount++;
+                Color accent = ParseColor(dockBtn.AccentHex, Color.FromRgb(37, 99, 235));
+                var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+                stack.Children.Add(new LucideIcon
+                {
+                    Kind = string.IsNullOrWhiteSpace(dockBtn.IconKind) ? "Sparkles" : dockBtn.IconKind,
+                    Foreground = new SolidColorBrush(accent)
+                });
+                stack.Children.Add(new TextBlock
+                {
+                    Text = dockBtn.Label,
+                    Margin = new Thickness(0, 2, 0, 0),
+                    HorizontalAlignment = HorizontalAlignment.Center
+                });
+
+                var btn = new Button
+                {
+                    Style = (Style)Application.Current.FindResource("DockButtonStyle"),
+                    Content = stack,
+                    ToolTip = string.IsNullOrWhiteSpace(dockBtn.ToolTip) ? dockBtn.Label : dockBtn.ToolTip
+                };
+                var act = dockBtn.OnClick;
+                btn.Click += (_, _) =>
+                {
+                    ClosePopovers();
+                    try { act(); }
+                    catch (Exception ex) { ShowToast("插件按钮执行失败: " + ex.Message); }
+                };
+                PluginDockHost.Children.Add(btn);
+            }
+            PluginDockHost.Visibility = dockCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        // 3. Top-Center Plugin HUD Components (ClassIsland-style HUD badges)
+        if (PluginTopHudHost != null)
+        {
+            PluginTopHudHost.Children.Clear();
+            int hudCount = 0;
+            foreach (var (plugin, hud) in _pluginManager.GetAllActiveHudWidgets())
+            {
+                try
+                {
+                    var view = hud.CreateView();
+                    if (view == null) continue;
+                    var shell = new Border
+                    {
+                        Background = new SolidColorBrush(Color.FromArgb(204, 15, 23, 42)),
+                        BorderBrush = new SolidColorBrush(Color.FromArgb(46, 255, 255, 255)),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(10),
+                        Padding = new Thickness(10, 5, 10, 5),
+                        Margin = new Thickness(4, 0, 4, 0),
+                        IsHitTestVisible = hud.IsInteractive,
+                        Opacity = Math.Clamp(_settings.TopHudOpacity, 0.35, 1.0),
+                        Child = view
+                    };
+                    PluginTopHudHost.Children.Add(shell);
+                    hudCount++;
+                }
+                catch (Exception ex)
+                {
+                    PluginManager.LogPluginError(plugin.Id, "Failed to create HUD widget " + hud.Id, ex);
+                }
+            }
+            PluginTopHudHost.Visibility = hudCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     #region True Borderless Fullscreen (Covers Taskbar & Triggers ClassIsland Auto-Hide)
@@ -755,46 +903,59 @@ public partial class MainWindow : Window
             DockedCamCol.Width = new GridLength(0);
             DockedCameraBorder.Visibility = Visibility.Collapsed;
 
-            // Set initial off-screen & transparent values BEFORE making visible (zero flash!)
-            // Keep whiteboard chrome visible underneath until CameraFullscreenHost finishes covering it!
-            double startX = fromRight ? Math.Max(420, ActualWidth * 0.44) : 0;
-            double startY = fromRight ? 0 : Math.Max(320, ActualHeight * 0.44);
-            CameraSlideTransform.X = startX;
-            CameraSlideTransform.Y = startY;
-            CameraFullscreenHost.Opacity = 0.0;
-            CameraFullscreenHost.Visibility = Visibility.Visible;
-
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            var duration = TimeSpan.FromMilliseconds(220);
-            DependencyProperty prop = fromRight ? TranslateTransform.XProperty : TranslateTransform.YProperty;
-            var slideIn = new DoubleAnimation(fromRight ? startX : startY, 0, duration)
+            var tuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings.PerformanceMode);
+            if (!tuning.EnableSlideAnimations)
             {
-                EasingFunction = ease,
-                FillBehavior = FillBehavior.HoldEnd
-            };
-            var fadeIn = new DoubleAnimation(0.0, 1.0, duration)
-            {
-                EasingFunction = ease,
-                FillBehavior = FillBehavior.HoldEnd
-            };
-            Timeline.SetDesiredFrameRate(slideIn, 60);
-            Timeline.SetDesiredFrameRate(fadeIn, 60);
-
-            slideIn.Completed += (_, _) =>
-            {
-                if (gen != _cameraAnimGen || !_cameraVisible) return;
-                // Now camera completely covers the screen -> hide whiteboard chrome & release clocks seamlessly
-                SetWhiteboardChromeVisible(false);
+                // Instant zero-stutter switch on software / ultra-low-power graphics adapters
                 CameraSlideTransform.X = 0;
                 CameraSlideTransform.Y = 0;
                 CameraFullscreenHost.Opacity = 1.0;
-                CameraSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
-                CameraSlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
-                CameraFullscreenHost.BeginAnimation(OpacityProperty, null);
-            };
+                CameraFullscreenHost.Visibility = Visibility.Visible;
+                SetWhiteboardChromeVisible(false);
+            }
+            else
+            {
+                // Set initial off-screen & transparent values BEFORE making visible (zero flash!)
+                // Keep whiteboard chrome visible underneath until CameraFullscreenHost finishes covering it!
+                double startX = fromRight ? Math.Max(420, ActualWidth * 0.44) : 0;
+                double startY = fromRight ? 0 : Math.Max(320, ActualHeight * 0.44);
+                CameraSlideTransform.X = startX;
+                CameraSlideTransform.Y = startY;
+                CameraFullscreenHost.Opacity = 0.0;
+                CameraFullscreenHost.Visibility = Visibility.Visible;
 
-            CameraSlideTransform.BeginAnimation(prop, slideIn);
-            CameraFullscreenHost.BeginAnimation(OpacityProperty, fadeIn);
+                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                var duration = TimeSpan.FromMilliseconds(220);
+                DependencyProperty prop = fromRight ? TranslateTransform.XProperty : TranslateTransform.YProperty;
+                var slideIn = new DoubleAnimation(fromRight ? startX : startY, 0, duration)
+                {
+                    EasingFunction = ease,
+                    FillBehavior = FillBehavior.HoldEnd
+                };
+                var fadeIn = new DoubleAnimation(0.0, 1.0, duration)
+                {
+                    EasingFunction = ease,
+                    FillBehavior = FillBehavior.HoldEnd
+                };
+                Timeline.SetDesiredFrameRate(slideIn, 60);
+                Timeline.SetDesiredFrameRate(fadeIn, 60);
+
+                slideIn.Completed += (_, _) =>
+                {
+                    if (gen != _cameraAnimGen || !_cameraVisible) return;
+                    // Now camera completely covers the screen -> hide whiteboard chrome & release clocks seamlessly
+                    SetWhiteboardChromeVisible(false);
+                    CameraSlideTransform.X = 0;
+                    CameraSlideTransform.Y = 0;
+                    CameraFullscreenHost.Opacity = 1.0;
+                    CameraSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
+                    CameraSlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
+                    CameraFullscreenHost.BeginAnimation(OpacityProperty, null);
+                };
+
+                CameraSlideTransform.BeginAnimation(prop, slideIn);
+                CameraFullscreenHost.BeginAnimation(OpacityProperty, fadeIn);
+            }
         }
 
         CameraStage.ActivateCamera();
@@ -817,7 +978,8 @@ public partial class MainWindow : Window
         CameraStage.PausePresentationForTransition();
         _pluginManager?.NotifyCameraVisibilityChanged(false);
 
-        if (_cameraDocked || CameraFullscreenHost.Visibility != Visibility.Visible)
+        var hideTuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings.PerformanceMode);
+        if (_cameraDocked || CameraFullscreenHost.Visibility != Visibility.Visible || !hideTuning.EnableSlideAnimations)
         {
             DockedCameraBorder.Visibility = Visibility.Collapsed;
             DockedCamCol.Width = new GridLength(0);
@@ -1065,6 +1227,7 @@ public partial class MainWindow : Window
         PenColorDot.Fill = new SolidColorBrush(BoardCanvas.PenColor);
         if (HighlightColorDot != null) HighlightColorDot.Fill = new SolidColorBrush(BoardCanvas.HighlighterColor);
         RebuildQuickColorBar();
+        _pluginManager?.NotifyToolChanged(tool);
     }
 
     private static readonly double[] PenSizePresets = [3, 6, 11, 18];
@@ -1503,6 +1666,10 @@ public partial class MainWindow : Window
 
     private void ApplyAllSettingsLive()
     {
+        var tuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings.PerformanceMode);
+        BoardCanvas.ApplyHardwareTuning(tuning);
+        CameraStage.ApplyHardwareTuning(tuning);
+
         BoardCanvas.PalmEraserThresholdPx = _settings.PalmEraserThresholdPx;
         BoardCanvas.EnableTwoFingerPanZoom = _settings.EnableTwoFingerPanZoom;
         BoardCanvas.EnablePinchPanPriority = _settings.EnablePinchPanPriority;
@@ -1756,6 +1923,7 @@ public partial class MainWindow : Window
     private void UpdateClassIslandHud(ClassIslandSnapshot snap)
     {
         SettingsModal.UpdateClassIslandStatus(snap);
+        _pluginManager?.NotifyClassIslandSnapshotChanged(snap);
 
         if (!_settings.EnableClassIslandSync)
         {
@@ -2160,6 +2328,12 @@ public partial class MainWindow : Window
 
     private void Window_KeyDown(object sender, KeyEventArgs e)
     {
+        if (_pluginManager != null && _pluginManager.TryHandleShortcut(e.Key, Keyboard.Modifiers))
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key == Key.Escape)
         {
             if (OhibLibraryModal.Visibility == Visibility.Visible) OhibLibraryModal.Close();

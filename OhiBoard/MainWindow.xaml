@@ -150,6 +150,9 @@
                     </StackPanel>
                 </Button>
 
+                <!-- Dynamic Plugin Quick-Access Dock Buttons (registered via IUiExtensionService.RegisterDockButton) -->
+                <StackPanel x:Name="PluginDockHost" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed"/>
+
                 <Button x:Name="ToolsMenuBtn" Style="{StaticResource DockButtonStyle}" Click="ToggleToolsMenu_Click">
                     <StackPanel HorizontalAlignment="Center">
                         <ctrl:LucideIcon Kind="LayoutGrid"/>
@@ -455,6 +458,14 @@
                 <TextBlock x:Name="ClockDateText" Text="" Foreground="#CBD5E1" FontSize="11" Margin="8,2,0,0" VerticalAlignment="Center"/>
             </StackPanel>
         </Border>
+
+        <!-- Top-Center Plugin HUD Component Host (ClassIsland-style live HUD components visible over Whiteboard & Camera!) -->
+        <StackPanel x:Name="PluginTopHudHost"
+                    Orientation="Horizontal"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Top"
+                    Margin="0,12,0,0"
+                    Visibility="Collapsed"/>
 
         <!-- Top-Right ClassIsland Live Course HUD (Visible in BOTH Whiteboard & Camera when connected; click-through!) -->
         <Border x:Name="TopCourseHud"

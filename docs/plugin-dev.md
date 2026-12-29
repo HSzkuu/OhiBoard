@@ -1,10 +1,13 @@
-# OhiBoard 插件开发指南
+# OhiBoard 插件开发指南（Plugin SDK v2.0）
 
-OhiBoard 自 **v1.8.0** 起内置轻量级 `.NET 10` 插件宿主，任何开发者都可以用极少代码为「课堂百宝箱」添加工具瓷砖、在白板/展台上方挂载自定义悬浮教学组件、或向无限白板插入动态生成的教学内容（如函数图像、化学分子式、随机题目卡片等）。
+OhiBoard 自 **v1.9.0** 起全面升级为参考 **ClassIsland** 开放架构设计的 **Plugin SDK v2.0**：
+- 支持 **`OhiBoardPluginBase` + `[OhiBoardPlugin]` 声明式入口**（同时 100% 向后兼容 `IOhiBoardPlugin`）；
+- 开放六大核心服务：**`Board`（白板完整读写与矢量绘笔）**、**`Camera`（展台控制与实时取帧）**、**`Ui`（百宝箱/底栏按钮/顶栏 HUD/独立设置页/全局快捷键/命令总线）**、**`ClassIsland`（实时课表与同步时钟）**、**`Hardware`（跨厂商 CPU/GPU 性能画像）**、**`Storage`（插件隔离配置持久化与日志）**；
+- 支持 **`.ohip`（ZIP 插件包）** 与 **`.dll`** 在「设置 → 插件扩展」一键图形化安装与热重载。
 
 ---
 
-## 1. 快速开始（5 分钟编写第一个插件）
+## 1. 快速开始（5 分钟编写插件）
 
 仓库已提供可直接编译运行的官方示例插件：[`samples/OhiBoard.SamplePlugin`](../samples/OhiBoard.SamplePlugin)。
 
@@ -21,7 +24,7 @@ OhiBoard 自 **v1.8.0** 起内置轻量级 `.NET 10` 插件宿主，任何开发
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- 源码同仓开发时使用 ProjectReference；独立仓库可直接引用 OhiBoard\core\OhiBoard.dll -->
+    <!-- 源码同仓开发时使用 ProjectReference；独立开发直接引用 OhiBoard\core\OhiBoard.dll -->
     <Reference Include="OhiBoard">
       <HintPath>C:\Program Files\OhiBoard\core\OhiBoard.dll</HintPath>
       <Private>false</Private>
@@ -37,125 +40,102 @@ OhiBoard 自 **v1.8.0** 起内置轻量级 `.NET 10` 插件宿主，任何开发
 </Project>
 ```
 
-> **注意**：引用 `OhiBoard.dll` 时务必设置 `<Private>false</Private>`，避免把主程序 DLL 复制进插件目录。
+> **注意**：引用 `OhiBoard.dll` 时务必设置 `<Private>false</Private>`，避免把主程序 DLL 复制进插件包。
 
-### 步骤 2：编写 `plugin.json`（推荐）
+### 步骤 2：编写 `plugin.json`
 
 ```json
 {
   "id": "com.yourname.hello-tool",
-  "name": "我的课堂小工具",
+  "name": "我的课堂扩展",
   "version": "1.0.0",
   "author": "YourName",
-  "description": "在课堂百宝箱添加一个一键弹窗提示工具。",
-  "entryAssembly": "MyOhiBoardPlugin.dll"
+  "description": "演示底栏按钮、顶栏 HUD 组件与独立设置页。",
+  "entryAssembly": "MyOhiBoardPlugin.dll",
+  "minApiVersion": "2.0.0"
 }
 ```
 
-### 步骤 3：实现 `IOhiBoardPlugin`
+### 步骤 3：继承 `OhiBoardPluginBase` 并使用开放服务
 
 ```csharp
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
 using OhiBoard.Plugins;
 
 namespace MyOhiBoardPlugin;
 
-public sealed class HelloPlugin : IOhiBoardPlugin
+[OhiBoardPlugin("com.yourname.hello-tool", "我的课堂扩展", "1.0.0", "YourName", "底栏快捷按钮 + 顶栏 HUD + 独立设置页")]
+public sealed class HelloPlugin : OhiBoardPluginBase
 {
-    private IOhiBoardPluginContext? _ctx;
-
-    public string Id => "com.yourname.hello-tool";
-    public string Name => "我的课堂小工具";
-    public string Version => "1.0.0";
-    public string Author => "YourName";
-    public string Description => "在课堂百宝箱添加一个一键提示工具。";
-
-    public void OnLoad(IOhiBoardPluginContext context)
+    public override void OnLoad(IOhiBoardPluginContext ctx)
     {
-        _ctx = context;
-        context.RegisterToolTile(new PluginToolRegistration
+        // 1. 注入白板底部主工具栏按钮
+        ctx.Ui.RegisterDockButton(new PluginDockButtonRegistration
         {
-            Id = "hello-action",
-            Title = "打个招呼",
-            Description = "显示当前白板页数与笔迹数",
+            Id = "hello.dock",
+            Label = "示例",
             IconKind = "Sparkles",
-            AccentHex = "#2563EB",
-            BadgeBackgroundHex = "#EFF6FF",
             OnClick = () =>
             {
-                var info = context.GetBoardInfo();
-                context.ShowToast($"你好！当前位于第 {info.CurrentPageIndex + 1}/{info.PageCount} 页，共 {info.CurrentPageStrokeCount} 笔。");
+                var snap = ctx.ClassIsland.LatestSnapshot;
+                ctx.Ui.ShowToast($"精确时间：{ctx.ClassIsland.GetExactLocalTime():HH:mm:ss} · 当前课程：{snap.CurrentSubjectName}");
             }
         });
-    }
 
-    public void OnUnload()
-    {
-        // 清理自定义定时器、悬浮组件或非托管资源
-        _ctx = null;
+        // 2. 注入顶部 HUD 实时信息组件（白板与展台均可见，默认穿透不挡书写）
+        ctx.Ui.RegisterHudWidget(new PluginHudRegistration
+        {
+            Id = "hello.hud",
+            Title = "状态徽章",
+            IsInteractive = false,
+            CreateView = () => new TextBlock { Text = "● 插件已就绪", Foreground = System.Windows.Media.Brushes.LightGreen, FontSize = 11 }
+        });
+
+        // 3. 向 OhiBoard「系统设置」侧栏注册插件专属独立设置页
+        ctx.Ui.RegisterSettingsPage(new PluginSettingsPageRegistration
+        {
+            Id = "hello.settings",
+            Title = "我的扩展设置",
+            IconKind = "Sparkles",
+            CreatePage = () => new TextBlock { Text = "这里可以放置任意 WPF 设置控件！" }
+        });
+
+        // 4. 注册快捷键与命令总线
+        ctx.Ui.RegisterShortcut(Key.F9, ModifierKeys.Control, () => ctx.Board.AddPage());
+        ctx.Ui.RegisterCommand("hello.ping", _ => ctx.Ui.ShowToast("Pong!"));
     }
 }
 ```
 
-### 步骤 4：编译与安装
+### 步骤 4：打包为 `.ohip` 或直接安装
 
-```powershell
-dotnet build -c Release
-```
-
-将编译输出的插件文件夹（包含 `plugin.json`、`MyOhiBoardPlugin.dll` 及插件自有的第三方 DLL）放入以下任一目录：
-
-- **用户插件目录（推荐，免管理员权限）**：`%LOCALAPPDATA%\OhiBoard\plugins\<你的插件文件夹>\`
-- **程序内置插件目录**：`<OhiBoard安装目录>\plugins\<你的插件文件夹>\`
-
-随后在 OhiBoard 中打开 **「更多 → 系统设置 → 插件扩展」**，点击 **「重新扫描」** 即可立刻热加载生效，无需重启软件！
+- **一键安装包（推荐，类似 ClassIsland `.cipx`）**：将 `plugin.json` + 插件 `.dll`（及第三方依赖）打包为 ZIP 并改后缀为 `.ohip`，在 OhiBoard **「更多 → 系统设置 → 插件扩展 → 安装插件 (.ohip / .dll)」** 选择即可自动解压并热加载。
+- **开发者调试目录**：直接复制到 `%LOCALAPPDATA%\OhiBoard\plugins\<PluginFolder>\`，点击「重新扫描」立即生效。
 
 ---
 
-## 2. 插件 SDK API 参考
+## 2. Plugin SDK v2.0 开放服务总览
 
-### `IOhiBoardPlugin`
-
-| 成员 | 类型 | 说明 |
-| :--- | :--- | :--- |
-| `Id` | `string` | 全局唯一反向域名 ID（如 `com.author.plugin`），用于启停状态持久化 |
-| `Name` | `string` | 插件展示名称 |
-| `Version` | `string` | 语义化版本号（如 `1.0.0`） |
-| `Author` | `string` | 作者名 |
-| `Description` | `string` | 简短功能介绍 |
-| `OnLoad(ctx)` | `void` | 插件加载并启用时在 WPF UI 线程调用 |
-| `OnUnload()` | `void` | 插件被停用、热重载或主程序退出时调用 |
-
-### `IOhiBoardPluginContext`
-
-| 成员 | 说明 |
+| 服务 (`IOhiBoardPluginContext`) | 核心能力 |
 | :--- | :--- |
-| `AppVersion` | 当前 OhiBoard 宿主版本（如 `"1.8.0"`） |
-| `PluginDirectory` | 当前插件所在目录路径（可用于读取插件附带的资源/配置文件） |
-| `ConfigDirectory` | OhiBoard 全局配置目录路径 |
-| `RegisterToolTile(PluginToolRegistration)` | 在「课堂百宝箱（更多）」注册一个扁平化彩色图标工具瓷砖 |
-| `ShowToast(string)` | 在屏幕顶部弹出 OhiBoard 原生轻提示胶囊 |
-| `AddOverlayWidget(UIElement)` | 将任意 WPF 控件挂载到顶层悬浮层（白板与展台模式下均可见） |
-| `RemoveOverlayWidget(UIElement)` | 移除已挂载的悬浮控件（插件卸载时宿主也会自动清理） |
-| `PasteImageToBoard(BitmapSource)` | 将冻结后的 `BitmapSource` 贴入当前无限白板中央并自动切换为可拖动状态 |
-| `SetCameraVisible(bool)` | 控制展台展开（`true`）或返回白板（`false`） |
-| `SaveCurrentBoard()` | 触发当前板书的静默一键 `.ohib` 保存 |
-| `GetBoardInfo()` | 获取当前页码、总页数、当前页笔迹数、贴图数与展台显隐状态 |
-| `PageChanged` | `event Action<int>`：用户切换白板页时触发 |
-| `CameraVisibilityChanged` | `event Action<bool>`：展台打开或关闭时触发 |
+| **`Board` (`IBoardService`)** | 读写当前页、切换/新建/清空页面、撤销/重做、重置视角、切换工具/笔色/荧光色/笔刷/粗细/背景底纹、**程序化写入矢量 `StrokeItem`**、贴图、导出渲染位图、静默保存 `.ohib` |
+| **`Camera` (`ICameraService`)** | 控制展台显隐与分屏、获取当前展台实时帧 `BitmapSource`、触发智能「识纸」满屏、旋转 90°、拍照 |
+| **`Ui` (`IUiExtensionService`)** | 百宝箱瓷砖 (`RegisterToolTile`)、底部主工具栏按钮 (`RegisterDockButton`)、顶部 HUD 组件 (`RegisterHudWidget`)、**独立设置页 (`RegisterSettingsPage`)**、顶层悬浮组件 (`AddOverlayWidget`)、快捷键 (`RegisterShortcut`)、**插件间命令总线 (`RegisterCommand` / `InvokeCommand`)**、轻提示 (`ShowToast`) |
+| **`ClassIsland` (`IClassIslandInfoService`)** | 读取实时课表快照 (`LatestSnapshot`)、获取已同步 ClassIsland 偏移的精确本地时间 (`GetExactLocalTime`)、订阅课表变化事件 (`SnapshotUpdated`) |
+| **`Hardware` (`IHardwareProfileService`)** | 获取跨厂商 CPU/DXGI GPU 硬件画像 (`Profile`) 与当前生效的渲染调优参数 (`ActiveTuning`) |
+| **`Storage` (`IPluginStorageService`)** | 按插件 ID 隔离的 `%LOCALAPPDATA%\OhiBoard\plugin-configs\<id>\` JSON 配置存取 (`LoadConfig<T>` / `SaveConfig<T>`) 与结构化日志 (`LogInfo` / `LogError`) |
+
+### 全局事件（`IOhiBoardPluginContext`）
+- `PageChanged(int pageIndex)`
+- `CameraVisibilityChanged(bool isVisible)`
+- `ToolChanged(BoardTool tool)`
+- `BoardContentChanged()`
+- `ClassIslandSnapshotChanged(ClassIslandSnapshot snapshot)`
 
 ---
 
 ## 3. 可用内置 Lucide 图标 (`IconKind`)
 
-在 `PluginToolRegistration.IconKind` 中可直接选用 OhiBoard 内置的 MIT 开源 Lucide 图标：
-
-`Sparkles`、`Puzzle`、`Pencil`、`Highlighter`、`Eraser`、`Hand`、`Shapes`、`Palette`、`LayoutGrid`、`Camera`、`ImagePlus`、`Timer`、`Shuffle`、`Ruler`、`Crosshair`、`Sun`、`PanelTop`、`Columns2`、`Save`、`FolderOpen`、`Download`、`RotateCw`、`RotateCcw`、`ZoomIn`、`ZoomOut`、`Settings`、`SlidersHorizontal`、`Copy`、`Trash2`、`Plus`、`Minus`、`X`。
-
----
-
-## 4. 最佳实践与注意事项
-
-- **跨线程 UI 更新**：所有涉及 WPF 控件或 `PasteImageToBoard` 的操作请确保在 UI 线程调用，且传给 `PasteImageToBoard` 的 `BitmapSource` 务必调用 `.Freeze()`。
-- **避免阴影特效**：教室一体机常在 4K 核显运行，悬浮组件请尽量使用圆角扁平卡片 + 细边框（参考 `App.xaml` 样式），避免重度 `DropShadowEffect`。
-- **释放资源**：若插件创建了 `DispatcherTimer`、网络连接或文件句柄，务必在 `OnUnload()` 中完整释放，确保热重载干净无泄漏。
-- **ClassIsland 互联插件**：若想扩展 ClassIsland 侧组件/自动化行动，请参考仓库中的 [`OhiBoard.ClassIslandPlugin`](../OhiBoard.ClassIslandPlugin) 项目。
+`Sparkles`、`Puzzle`、`Pencil`、`Highlighter`、`Eraser`、`Hand`、`Shapes`、`Palette`、`LayoutGrid`、`Camera`、`ImagePlus`、`Timer`、`Shuffle`、`Ruler`、`Crosshair`、`Sun`、`PanelTop`、`Columns2`、`Scan`、`Save`、`FolderOpen`、`Download`、`RotateCw`、`RotateCcw`、`ZoomIn`、`ZoomOut`、`Settings`、`SlidersHorizontal`、`Copy`、`Trash2`、`Plus`、`Minus`、`X`。

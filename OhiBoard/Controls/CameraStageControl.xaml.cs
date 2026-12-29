@@ -167,10 +167,23 @@ public partial class CameraStageControl : UserControl, IDisposable
     {
         Settings = settings ?? new AppSettings();
         SyncInkFromSettings();
+        ApplyHardwareTuning(SystemPerformanceProfiler.ResolveTuningPlan(Settings.PerformanceMode));
 
         _rotation = NormalizeAngle(Settings.DefaultCameraRotation);
         _mirrorH = Settings.CameraMirrorH;
         ApplyTransform();
+    }
+
+    public void ApplyHardwareTuning(HardwareTuningPlan plan)
+    {
+        if (plan == null) return;
+        CamInkCanvas?.ApplyHardwareTuning(plan);
+        if (VideoImage != null)
+        {
+            RenderOptions.SetBitmapScalingMode(VideoImage, plan.UseLowQualityVideoScaling
+                ? BitmapScalingMode.LowQuality
+                : (plan.UseHighQualityVideoScaling ? BitmapScalingMode.Fant : BitmapScalingMode.Linear));
+        }
     }
 
     /// <summary>
@@ -275,9 +288,10 @@ public partial class CameraStageControl : UserControl, IDisposable
         {
             if (Settings.AutoSelectCameraResolution)
             {
-                var optimal = SystemPerformanceProfiler.PickBestResolution(_resolutions);
-                int targetW = optimal?.Width ?? SystemPerformanceProfiler.Current.RecommendedWidth;
-                int targetH = optimal?.Height ?? SystemPerformanceProfiler.Current.RecommendedHeight;
+                var plan = SystemPerformanceProfiler.ResolveTuningPlan(Settings.PerformanceMode);
+                var optimal = SystemPerformanceProfiler.PickBestResolution(_resolutions, Settings.PerformanceMode);
+                int targetW = optimal?.Width ?? plan.RecommendedCamWidth;
+                int targetH = optimal?.Height ?? plan.RecommendedCamHeight;
                 if ((_camera.Width != targetW || _camera.Height != targetH) &&
                     CameraCombo.SelectedItem is CameraDeviceDescriptor autoDev)
                 {
@@ -715,8 +729,9 @@ public partial class CameraStageControl : UserControl, IDisposable
 
         bool usingAutoRes = !reqW.HasValue && !reqH.HasValue && Settings.AutoSelectCameraResolution;
         var hwProfile = SystemPerformanceProfiler.Current;
-        int w = reqW ?? (usingAutoRes ? hwProfile.RecommendedWidth : Settings.PreferredCameraWidth);
-        int h = reqH ?? (usingAutoRes ? hwProfile.RecommendedHeight : Settings.PreferredCameraHeight);
+        var tuningPlan = SystemPerformanceProfiler.ResolveTuningPlan(Settings.PerformanceMode);
+        int w = reqW ?? (usingAutoRes ? tuningPlan.RecommendedCamWidth : Settings.PreferredCameraWidth);
+        int h = reqH ?? (usingAutoRes ? tuningPlan.RecommendedCamHeight : Settings.PreferredCameraHeight);
 
         StreamingStateChanged?.Invoke(false, true);
         bool ok = false;
@@ -746,7 +761,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         // automatically switch once to the best smooth 4:3 mode within the machine's performance budget!
         if (usingAutoRes && allowAutoRefine && _resolutions.Count > 1)
         {
-            var optimal = SystemPerformanceProfiler.PickBestResolution(_resolutions);
+            var optimal = SystemPerformanceProfiler.PickBestResolution(_resolutions, Settings.PerformanceMode);
             if (optimal != null && (optimal.Width != _camera.Width || optimal.Height != _camera.Height))
             {
                 StartSelectedCamera(dev, optimal.Width, optimal.Height, allowAutoRefine: false);
@@ -1362,8 +1377,9 @@ public partial class CameraStageControl : UserControl, IDisposable
         double vw = Math.Max(320, VideoStageHost.ActualWidth);
         double vh = Math.Max(240, VideoStageHost.ActualHeight);
 
+        var tuning = SystemPerformanceProfiler.ResolveTuningPlan(Settings.PerformanceMode);
         var res = PaperAutoFitDetector.DetectAndComputeTransform(
-            frameCopy, w, h, stride, vw, vh, _rotation, _mirrorH);
+            frameCopy, w, h, stride, vw, vh, _rotation, _mirrorH, tuning.PaperDetectorGridWidth);
 
         if (!res.Success)
         {

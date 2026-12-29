@@ -273,11 +273,16 @@ public sealed class MediaFoundationCamera : IDisposable
             Marshal.Release(pSource);
             pSource = IntPtr.Zero;
 
-            // Enable hardware MFT transforms + MF video processing + low latency WITHOUT D3D11 VRAM->CPU readback stalls!
+            // Enable hardware MFT transforms (Intel QSV / AMD VCN / NVIDIA NVDEC) on real GPUs;
+            // automatically bypass on Microsoft Basic Software Display Adapter to avoid software-driver stalls/black screens!
+            bool enableHwMft = SystemPerformanceProfiler.Current.AutoTuning.EnableCameraHardwareMft;
             if (MFCreateAttributes(out readerAttrs, 3) >= 0 && readerAttrs != null)
             {
-                Guid kHw = MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS;
-                readerAttrs.SetUINT32(ref kHw, 1);
+                if (enableHwMft)
+                {
+                    Guid kHw = MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS;
+                    readerAttrs.SetUINT32(ref kHw, 1);
+                }
                 Guid kProc = MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING;
                 readerAttrs.SetUINT32(ref kProc, 1);
                 Guid kLowLat = MF_LOW_LATENCY;
@@ -291,7 +296,7 @@ public sealed class MediaFoundationCamera : IDisposable
                 Signal(false);
                 return;
             }
-            UsingHardwareGpu = true;
+            UsingHardwareGpu = enableHwMft;
 
             _reader.SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM, true);
 

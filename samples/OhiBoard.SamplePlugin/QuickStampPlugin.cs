@@ -7,200 +7,180 @@ using OhiBoard.Plugins;
 
 namespace OhiBoard.SamplePlugin;
 
-/// <summary>
-/// Official minimal reference plugin demonstrating:
-/// 1. Registering custom pastel icon tiles into OhiBoard's "课堂百宝箱 (更多)" popover
-/// 2. Rendering and pasting high-DPI visuals directly onto the infinite whiteboard
-/// 3. Mounting &amp; toggling a draggable WPF overlay widget above both Whiteboard and Camera
-/// </summary>
-public sealed class QuickStampPlugin : IOhiBoardPlugin
+public sealed class QuickStampConfig
 {
-    private IOhiBoardPluginContext? _ctx;
-    private Border? _stickyNote;
+    public string StampText { get; set; } = "重点必考 ★";
+    public bool ShowTopBadge { get; set; } = true;
+}
 
-    public string Id => "com.ohiboard.sample.quickstamp";
-    public string Name => "课堂板书助手 (示例插件)";
-    public string Version => "1.0.0";
-    public string Author => "OhiBoard Team";
-    public string Description => "官方插件开发示例：一键插入「课堂日期标题卡」与可拖拽「悬浮便签」。";
+/// <summary>
+/// Official OhiBoard Plugin SDK v2.0 sample (ClassIsland-style open architecture).
+/// Demonstrates:
+/// - [OhiBoardPlugin] metadata attribute + OhiBoardPluginBase
+/// - Toolbox tile (Ui.RegisterToolTile) + Bottom Dock shortcut (Ui.RegisterDockButton)
+/// - Top HUD live widget (Ui.RegisterHudWidget) + Dedicated Settings page (Ui.RegisterSettingsPage)
+/// - Isolated JSON config persistence (Storage.LoadConfig / SaveConfig)
+/// - Keyboard shortcut (Ctrl+F8) + Inter-plugin Command Bus (Ui.RegisterCommand)
+/// </summary>
+[OhiBoardPlugin(
+    id: "com.ohiboard.sample.quick-stamp",
+    name: "课堂重点印章示例 (SDK v2.0)",
+    version: "2.0.0",
+    author: "OhiBoard Team",
+    description: "演示 OhiBoard 插件 SDK v2.0：百宝箱工具、底栏按钮、顶栏 HUD、独立设置页、快捷键与配置持久化。")]
+public sealed class QuickStampPlugin : OhiBoardPluginBase
+{
+    private QuickStampConfig _cfg = new();
+    private TextBlock? _hudText;
+    private int _stampCount;
 
-    public void OnLoad(IOhiBoardPluginContext context)
+    public override void OnLoad(IOhiBoardPluginContext context)
     {
-        _ctx = context;
+        _cfg = context.Storage.LoadConfig<QuickStampConfig>();
 
-        context.RegisterToolTile(new PluginToolRegistration
+        // 1. Register Toolbox ("更多") tile
+        context.Ui.RegisterToolTile(new PluginToolRegistration
         {
-            Id = "insert-date-header",
-            Title = "日期标题卡",
-            Description = "在当前白板中央插入一张高清今日日期与页码卡片",
+            Id = "quick-stamp.insert",
+            Title = "重点印章",
+            Description = "在当前白板中央贴入自定义重点批注印章 (Ctrl+F8)",
             IconKind = "Sparkles",
-            AccentHex = "#7C3AED",
-            BadgeBackgroundHex = "#F5F3FF",
-            OnClick = InsertDateHeaderCard
-        });
-
-        context.RegisterToolTile(new PluginToolRegistration
-        {
-            Id = "toggle-sticky-note",
-            Title = "悬浮便签",
-            Description = "在白板与展台上方显示 / 隐藏可拖拽课堂便签",
-            IconKind = "Pencil",
             AccentHex = "#D97706",
             BadgeBackgroundHex = "#FFFBEB",
-            OnClick = ToggleStickyNote
+            OnClick = InsertStamp
         });
-    }
 
-    public void OnUnload()
-    {
-        if (_stickyNote != null && _ctx != null)
+        // 2. Register Bottom Main Dock quick button
+        context.Ui.RegisterDockButton(new PluginDockButtonRegistration
         {
-            _ctx.RemoveOverlayWidget(_stickyNote);
-            _stickyNote = null;
-        }
-        _ctx = null;
-    }
-
-    private void InsertDateHeaderCard()
-    {
-        if (_ctx == null) return;
-        var info = _ctx.GetBoardInfo();
-        string[] weekdays = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
-        DateTime now = DateTime.Now;
-        string title = $"{now:yyyy年M月d日}  {weekdays[(int)now.DayOfWeek]}";
-        string sub = $"第 {info.CurrentPageIndex + 1} 页板书 · OhiBoard 课堂记录";
-
-        var card = new Border
-        {
-            Width = 520,
-            Height = 112,
-            CornerRadius = new CornerRadius(18),
-            Background = new SolidColorBrush(Color.FromArgb(245, 255, 255, 255)),
-            BorderBrush = new SolidColorBrush(Color.FromRgb(37, 99, 235)),
-            BorderThickness = new Thickness(2.5),
-            Padding = new Thickness(24, 16, 24, 16)
-        };
-        var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        sp.Children.Add(new TextBlock
-        {
-            Text = title,
-            FontSize = 28,
-            FontWeight = FontWeights.Bold,
-            Foreground = new SolidColorBrush(Color.FromRgb(15, 23, 42))
+            Id = "quick-stamp.dock",
+            Label = "印章",
+            ToolTip = "一键贴入课堂重点印章 (Ctrl+F8)",
+            IconKind = "Sparkles",
+            AccentHex = "#D97706",
+            OnClick = InsertStamp
         });
-        sp.Children.Add(new TextBlock
+
+        // 3. Register Top HUD Badge (ClassIsland-style top component)
+        if (_cfg.ShowTopBadge)
         {
-            Text = sub,
-            FontSize = 15,
-            Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
-            Margin = new Thickness(0, 6, 0, 0)
-        });
-        card.Child = sp;
-
-        card.Measure(new Size(520, 112));
-        card.Arrange(new Rect(0, 0, 520, 112));
-        card.UpdateLayout();
-
-        var rtb = new RenderTargetBitmap(520, 112, 96, 96, PixelFormats.Pbgra32);
-        rtb.Render(card);
-        rtb.Freeze();
-
-        _ctx.PasteImageToBoard(rtb);
-        _ctx.ShowToast("已通过示例插件插入今日日期标题卡");
-    }
-
-    private void ToggleStickyNote()
-    {
-        if (_ctx == null) return;
-        if (_stickyNote != null)
-        {
-            _ctx.RemoveOverlayWidget(_stickyNote);
-            _stickyNote = null;
-            return;
+            context.Ui.RegisterHudWidget(new PluginHudRegistration
+            {
+                Id = "quick-stamp.hud",
+                Title = "重点印章计数",
+                IsInteractive = false,
+                Order = 10,
+                CreateView = () =>
+                {
+                    _hudText = new TextBlock
+                    {
+                        Text = $"★ {_cfg.StampText} ({_stampCount})",
+                        Foreground = new SolidColorBrush(Color.FromRgb(253, 224, 71)),
+                        FontSize = 11.5,
+                        FontWeight = FontWeights.SemiBold,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    return _hudText;
+                }
+            });
         }
 
-        var transform = new TranslateTransform(0, 0);
-        Point dragStart = default;
-        double startX = 0, startY = 0;
-        bool dragging = false;
-
-        var note = new Border
+        // 4. Register Dedicated Settings Page in OhiBoard Settings sidebar
+        context.Ui.RegisterSettingsPage(new PluginSettingsPageRegistration
         {
-            Width = 240,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(0, 80, 48, 0),
-            Background = new SolidColorBrush(Color.FromRgb(254, 249, 195)),
-            BorderBrush = new SolidColorBrush(Color.FromRgb(234, 179, 8)),
-            BorderThickness = new Thickness(1.4),
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(12, 10, 12, 12),
-            RenderTransform = transform
-        };
+            Id = "quick-stamp.settings",
+            Title = "重点印章设置",
+            Description = "自定义印章文案与顶栏 HUD 组件显示",
+            IconKind = "Sparkles",
+            CreatePage = BuildSettingsView
+        });
 
-        var root = new StackPanel();
-        var header = new Grid { Cursor = Cursors.SizeAll, Margin = new Thickness(0, 0, 0, 6) };
-        header.Children.Add(new TextBlock
+        // 5. Register Global Shortcut & Command Bus entry
+        context.Ui.RegisterShortcut(Key.F8, ModifierKeys.Control, InsertStamp);
+        context.Ui.RegisterCommand("quick-stamp.insert", _ => InsertStamp());
+    }
+
+    private void InsertStamp()
+    {
+        BitmapSource bmp = RenderStampBitmap(_cfg.StampText);
+        Context.Board.PasteImage(bmp);
+        _stampCount++;
+        if (_hudText != null) _hudText.Text = $"★ {_cfg.StampText} ({_stampCount})";
+        Context.Ui.ShowToast($"已贴入「{_cfg.StampText}」印章（第 {Context.Board.CurrentPageIndex + 1} 页）");
+    }
+
+    private UIElement BuildSettingsView()
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(new TextBlock
         {
-            Text = "课堂便签（按住拖动）",
-            FontSize = 11.5,
+            Text = "印章显示文案",
+            FontSize = 12,
             FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(Color.FromRgb(133, 77, 14)),
-            VerticalAlignment = VerticalAlignment.Center
+            Margin = new Thickness(0, 0, 0, 6)
         });
 
-        var closeBtn = new Button
+        var box = new TextBox
         {
-            Content = "✕",
-            Width = 22,
-            Height = 22,
-            FontSize = 11,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Foreground = new SolidColorBrush(Color.FromRgb(161, 98, 7)),
-            Cursor = Cursors.Hand
+            Text = _cfg.StampText,
+            Height = 30,
+            Padding = new Thickness(8, 4, 8, 4),
+            Margin = new Thickness(0, 0, 0, 10)
         };
-        closeBtn.Click += (_, _) => ToggleStickyNote();
-        header.Children.Add(closeBtn);
+        panel.Children.Add(box);
 
-        header.MouseLeftButtonDown += (_, e) =>
+        var chk = new CheckBox
         {
-            dragging = true;
-            dragStart = e.GetPosition(null);
-            startX = transform.X;
-            startY = transform.Y;
-            header.CaptureMouse();
+            Content = "在顶部信息栏显示印章 HUD 组件（重载插件后生效）",
+            IsChecked = _cfg.ShowTopBadge,
+            Margin = new Thickness(0, 0, 0, 12)
         };
-        header.MouseMove += (_, e) =>
-        {
-            if (!dragging) return;
-            Point cur = e.GetPosition(null);
-            transform.X = startX + (cur.X - dragStart.X);
-            transform.Y = startY + (cur.Y - dragStart.Y);
-        };
-        header.MouseLeftButtonUp += (_, _) =>
-        {
-            dragging = false;
-            header.ReleaseMouseCapture();
-        };
+        panel.Children.Add(chk);
 
-        var editor = new TextBox
+        var saveBtn = new Button
         {
-            Text = "今日作业：\n1. 完成课后练习第 3 题\n2. 预习下一节",
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap,
-            MinHeight = 84,
-            Background = new SolidColorBrush(Color.FromArgb(140, 255, 255, 255)),
-            BorderBrush = new SolidColorBrush(Color.FromRgb(250, 204, 21)),
-            FontSize = 12
+            Content = "保存插件配置",
+            Height = 30,
+            Padding = new Thickness(14, 4, 14, 4),
+            HorizontalAlignment = HorizontalAlignment.Left
         };
+        saveBtn.Click += (_, _) =>
+        {
+            _cfg.StampText = string.IsNullOrWhiteSpace(box.Text) ? "重点必考 ★" : box.Text.Trim();
+            _cfg.ShowTopBadge = chk.IsChecked == true;
+            Context.Storage.SaveConfig(_cfg);
+            if (_hudText != null) _hudText.Text = $"★ {_cfg.StampText} ({_stampCount})";
+            Context.Ui.ShowToast("已保存重点印章插件配置");
+        };
+        panel.Children.Add(saveBtn);
+        return panel;
+    }
 
-        root.Children.Add(header);
-        root.Children.Add(editor);
-        note.Child = root;
+    private static BitmapSource RenderStampBitmap(string text)
+    {
+        const int w = 360;
+        const int h = 112;
+        var dv = new DrawingVisual();
+        using (DrawingContext dc = dv.RenderOpen())
+        {
+            var bg = new SolidColorBrush(Color.FromArgb(235, 254, 243, 199));
+            var border = new Pen(new SolidColorBrush(Color.FromRgb(217, 119, 6)), 4.5);
+            dc.DrawRoundedRectangle(bg, border, new Rect(6, 6, w - 12, h - 12), 18, 18);
 
-        _stickyNote = note;
-        _ctx.AddOverlayWidget(note);
+            var ft = new FormattedText(
+                text,
+                System.Globalization.CultureInfo.CurrentUICulture,
+                FlowDirection.LeftToRight,
+                new Typeface(new FontFamily("Microsoft YaHei UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal),
+                36,
+                new SolidColorBrush(Color.FromRgb(180, 83, 9)),
+                1.0);
+            dc.DrawText(ft, new Point((w - ft.Width) * 0.5, (h - ft.Height) * 0.5));
+        }
+
+        var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(dv);
+        rtb.Freeze();
+        return rtb;
     }
 }
