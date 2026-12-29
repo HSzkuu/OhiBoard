@@ -39,7 +39,7 @@ public static class OhibDocumentService
     {
         public string Format { get; set; } = "ohiboard";
         public int FormatVersion { get; set; } = CurrentFormatVersion;
-        public string AppVersion { get; set; } = "1.6.2";
+        public string AppVersion { get; set; } = "1.7.0";
         public DateTime SavedAt { get; set; } = DateTime.Now;
         public int CurrentPageIndex { get; set; }
         public OhibWorkspaceConfig? Workspace { get; set; }
@@ -88,93 +88,101 @@ public static class OhibDocumentService
         string tmpPath = filePath + ".tmp";
         if (File.Exists(tmpPath)) File.Delete(tmpPath);
 
-        var manifest = new OhibManifest
+        try
         {
-            CurrentPageIndex = Math.Clamp(currentPageIndex, 0, Math.Max(0, pages.Count - 1)),
-            SavedAt = DateTime.Now,
-            Workspace = workspaceConfig
-        };
-
-        int imgCounter = 0;
-
-        using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
-        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create, leaveOpen: false))
-        {
-            // Optional cover preview thumbnail
-            if (previewThumbnail != null)
+            var manifest = new OhibManifest
             {
-                var prevEntry = zip.CreateEntry("preview.png", CompressionLevel.Fastest);
-                using var ps = prevEntry.Open();
-                EncodePng(previewThumbnail, ps);
-            }
+                CurrentPageIndex = Math.Clamp(currentPageIndex, 0, Math.Max(0, pages.Count - 1)),
+                SavedAt = DateTime.Now,
+                Workspace = workspaceConfig
+            };
 
-            foreach (var page in pages)
+            int imgCounter = 0;
+
+            using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create, leaveOpen: false))
             {
-                var pDto = new OhibPageDto
+                // Optional cover preview thumbnail (encode via seekable MemoryStream!)
+                if (previewThumbnail != null)
                 {
-                    BackgroundColor = FormatColor(page.BackgroundColor),
-                    Pattern = (int)page.Pattern,
-                    OffsetX = Math.Round(page.OffsetX, 2),
-                    OffsetY = Math.Round(page.OffsetY, 2),
-                    Zoom = Math.Round(page.Zoom, 4)
-                };
-
-                foreach (var img in page.Images)
-                {
-                    imgCounter++;
-                    string assetName = $"assets/img_{imgCounter:D4}.png";
-                    var entry = zip.CreateEntry(assetName, CompressionLevel.NoCompression); // PNG is already compressed!
-                    using (var es = entry.Open())
-                    {
-                        EncodePng(img.Image, es);
-                    }
-
-                    pDto.Images.Add(new OhibImageDto
-                    {
-                        AssetPath = assetName,
-                        X = Math.Round(img.X, 2),
-                        Y = Math.Round(img.Y, 2),
-                        Width = Math.Round(img.Width, 2),
-                        Height = Math.Round(img.Height, 2),
-                        RotationDegrees = Math.Round(img.RotationDegrees, 2)
-                    });
+                    var prevEntry = zip.CreateEntry("preview.png", CompressionLevel.NoCompression);
+                    using var ps = prevEntry.Open();
+                    EncodePng(previewThumbnail, ps);
                 }
 
-                foreach (var s in page.Strokes)
+                foreach (var page in pages)
                 {
-                    if (s.Points.Count == 0) continue;
-                    double[] packed = new double[s.Points.Count * 3];
-                    for (int i = 0; i < s.Points.Count; i++)
+                    var pDto = new OhibPageDto
                     {
-                        var pt = s.Points[i];
-                        packed[i * 3] = Math.Round(pt.X, 2);
-                        packed[i * 3 + 1] = Math.Round(pt.Y, 2);
-                        packed[i * 3 + 2] = Math.Round(pt.Pressure, 3);
+                        BackgroundColor = FormatColor(page.BackgroundColor),
+                        Pattern = (int)page.Pattern,
+                        OffsetX = SafeRound(page.OffsetX, 2),
+                        OffsetY = SafeRound(page.OffsetY, 2),
+                        Zoom = SafeRound(page.Zoom, 4, fallback: 1.0)
+                    };
+
+                    foreach (var img in page.Images)
+                    {
+                        imgCounter++;
+                        string assetName = $"assets/img_{imgCounter:D4}.png";
+                        var entry = zip.CreateEntry(assetName, CompressionLevel.NoCompression); // PNG is already compressed!
+                        using (var es = entry.Open())
+                        {
+                            EncodePng(img.Image, es);
+                        }
+
+                        pDto.Images.Add(new OhibImageDto
+                        {
+                            AssetPath = assetName,
+                            X = SafeRound(img.X, 2),
+                            Y = SafeRound(img.Y, 2),
+                            Width = SafeRound(img.Width, 2, fallback: 100),
+                            Height = SafeRound(img.Height, 2, fallback: 100),
+                            RotationDegrees = SafeRound(img.RotationDegrees, 2)
+                        });
                     }
 
-                    pDto.Strokes.Add(new OhibStrokeDto
+                    foreach (var s in page.Strokes)
                     {
-                        Color = FormatColor(s.Color),
-                        BaseThickness = Math.Round(s.BaseThickness, 2),
-                        IsHighlighter = s.IsHighlighter,
-                        ShapeKind = (int)s.ShapeKind,
-                        Brush = (int)s.Brush,
-                        TextureSeed = s.TextureSeed,
-                        Points = packed
-                    });
+                        if (s.Points.Count == 0) continue;
+                        double[] packed = new double[s.Points.Count * 3];
+                        for (int i = 0; i < s.Points.Count; i++)
+                        {
+                            var pt = s.Points[i];
+                            packed[i * 3] = SafeRound(pt.X, 2);
+                            packed[i * 3 + 1] = SafeRound(pt.Y, 2);
+                            packed[i * 3 + 2] = SafeRound(pt.Pressure, 3, fallback: 1.0);
+                        }
+
+                        pDto.Strokes.Add(new OhibStrokeDto
+                        {
+                            Color = FormatColor(s.Color),
+                            BaseThickness = SafeRound(s.BaseThickness, 2, fallback: 6.0),
+                            IsHighlighter = s.IsHighlighter,
+                            ShapeKind = (int)s.ShapeKind,
+                            Brush = (int)s.Brush,
+                            TextureSeed = s.TextureSeed,
+                            Points = packed
+                        });
+                    }
+
+                    manifest.Pages.Add(pDto);
                 }
 
-                manifest.Pages.Add(pDto);
+                var manifestEntry = zip.CreateEntry("manifest.json", CompressionLevel.Optimal);
+                using (var ms = manifestEntry.Open())
+                {
+                    JsonSerializer.Serialize(ms, manifest, JsonOpts);
+                }
             }
 
-            var manifestEntry = zip.CreateEntry("manifest.json", CompressionLevel.Optimal);
-            using (var ms = manifestEntry.Open())
-            {
-                JsonSerializer.Serialize(ms, manifest, JsonOpts);
-            }
+            File.Move(tmpPath, filePath, overwrite: true);
         }
-
-        File.Move(tmpPath, filePath, overwrite: true);
+        catch
+        {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            throw;
+        }
     }
 
     public static (List<BoardPage> Pages, int CurrentPageIndex, OhibWorkspaceConfig? Workspace) Load(string filePath)
@@ -273,11 +281,18 @@ public static class OhibDocumentService
         return (pages, idx, manifest.Workspace);
     }
 
+    private static double SafeRound(double v, int digits, double fallback = 0.0)
+        => double.IsFinite(v) ? Math.Round(v, digits) : fallback;
+
     private static void EncodePng(BitmapSource bmp, Stream dest)
     {
+        // WPF's WIC PngBitmapEncoder requires a seekable stream; ZipArchiveEntry streams in
+        // ZipArchiveMode.Create are non-seekable and throw NotSupportedException if passed directly!
+        using var mem = new MemoryStream();
         var enc = new PngBitmapEncoder();
         enc.Frames.Add(BitmapFrame.Create(bmp));
-        enc.Save(dest);
+        enc.Save(mem);
+        dest.Write(mem.GetBuffer(), 0, (int)mem.Length);
     }
 
     private static string FormatColor(Color c) => $"#{c.A:X2}{c.R:X2}{c.G:X2}{c.B:X2}";
