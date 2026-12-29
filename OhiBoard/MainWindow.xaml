@@ -583,6 +583,9 @@
         <!-- Rich 6-Tab System Settings Modal -->
         <ctrl:SettingsOverlay x:Name="SettingsModal"/>
 
+        <!-- New-Device & On-Demand Real-Algorithm Hardware Benchmark Modal -->
+        <ctrl:BenchmarkOverlay x:Name="BenchmarkModal"/>
+
         <!-- In-App Saved .ohib Document Library Modal -->
         <ctrl:OhibLibraryOverlay x:Name="OhibLibraryModal"/>
 

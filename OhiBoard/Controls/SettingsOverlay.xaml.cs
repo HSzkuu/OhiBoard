@@ -34,6 +34,7 @@ public partial class SettingsOverlay : UserControl
     public event Action? ApplyCameraDefaultsNowRequested;
     public event Action? ReconnectClassIslandRequested;
     public event Action? OpenOhibLibraryRequested;
+    public event Action? RunBenchmarkRequested;
     public event Action<string>? ToastMessage;
 
     public SettingsOverlay()
@@ -233,9 +234,21 @@ public partial class SettingsOverlay : UserControl
         HudOpacitySlider.Value = Math.Clamp(s.TopHudOpacity, 0.35, 1.0);
         HudOpacityLabel.Text = $"信息栏透明度: {HudOpacitySlider.Value * 100:0}%";
 
-        // Tab 4: System, Hardware Performance & Auto-Save
+        // Tab 4: System, Hardware Performance Benchmark & Granular Controls
         if (TxtHardwareDetail != null) TxtHardwareDetail.Text = SystemPerformanceProfiler.Current.DetailedSummaryText;
+        UpdateBenchmarkSummaryLabel(s);
         SelectComboByTag(CmbPerformanceMode, s.PerformanceMode, 0);
+        if (ChkEnableInkGpuCache != null) ChkEnableInkGpuCache.IsChecked = s.EnableInkGpuCache;
+        if (ChkLowLatencyInk != null) ChkLowLatencyInk.IsChecked = s.EnableLowLatencySyncInk;
+        if (CmbInkCacheTexDim != null) SelectComboByTag(CmbInkCacheTexDim, s.InkCacheMaxTextureDim.ToString(), 2);
+        if (CmbInkCacheMinStrokes != null) SelectComboByTag(CmbInkCacheMinStrokes, s.InkCacheMinStrokes.ToString(), 1);
+        if (CmbInkSpacing != null) SelectComboByTag(CmbInkSpacing, s.InkSampleSpacingMode, 1);
+        if (ChkCamPowerSave != null) ChkCamPowerSave.IsChecked = s.EnableCameraStationaryPowerSave;
+        if (CmbCamPowerSaveAgg != null) SelectComboByTag(CmbCamPowerSaveAgg, s.CameraPowerSaveAggression, 1);
+        if (CmbCamScaling != null) SelectComboByTag(CmbCamScaling, s.CameraScalingQuality, 0);
+        if (ChkCamHwMft != null) ChkCamHwMft.IsChecked = s.EnableCameraHardwareMft;
+        if (ChkSlideAnim != null) ChkSlideAnim.IsChecked = s.EnableTransitionAnimations;
+        if (CmbPaperPrecision != null) SelectComboByTag(CmbPaperPrecision, s.PaperDetectorPrecision, 1);
         ChkStartFs.IsChecked = s.StartInFullscreen;
         ChkAntiHijack.IsChecked = s.AutoReassertFullscreen;
         ExportDirBox.Text = s.ResolveSaveDirectory();
@@ -426,9 +439,23 @@ public partial class SettingsOverlay : UserControl
 
         // Tab 4: System, Hardware Performance & Auto-Save
         _settings.PerformanceMode = GetSelectedTag(CmbPerformanceMode, "Auto");
+        if (ChkEnableInkGpuCache != null) _settings.EnableInkGpuCache = ChkEnableInkGpuCache.IsChecked == true;
+        if (ChkLowLatencyInk != null) _settings.EnableLowLatencySyncInk = ChkLowLatencyInk.IsChecked == true;
+        if (CmbInkCacheTexDim != null && int.TryParse(GetSelectedTag(CmbInkCacheTexDim, "3072"), out int texDim))
+            _settings.InkCacheMaxTextureDim = texDim;
+        if (CmbInkCacheMinStrokes != null && int.TryParse(GetSelectedTag(CmbInkCacheMinStrokes, "8"), out int minStr))
+            _settings.InkCacheMinStrokes = minStr;
+        if (CmbInkSpacing != null) _settings.InkSampleSpacingMode = GetSelectedTag(CmbInkSpacing, "Standard");
+        if (ChkCamPowerSave != null) _settings.EnableCameraStationaryPowerSave = ChkCamPowerSave.IsChecked == true;
+        if (CmbCamPowerSaveAgg != null) _settings.CameraPowerSaveAggression = GetSelectedTag(CmbCamPowerSaveAgg, "Standard");
+        if (CmbCamScaling != null) _settings.CameraScalingQuality = GetSelectedTag(CmbCamScaling, "Auto");
+        if (ChkCamHwMft != null) _settings.EnableCameraHardwareMft = ChkCamHwMft.IsChecked == true;
+        if (ChkSlideAnim != null) _settings.EnableTransitionAnimations = ChkSlideAnim.IsChecked == true;
+        if (CmbPaperPrecision != null) _settings.PaperDetectorPrecision = GetSelectedTag(CmbPaperPrecision, "Standard");
+
         if (_settings.AutoSelectCameraResolution)
         {
-            var plan = SystemPerformanceProfiler.ResolveTuningPlan(_settings.PerformanceMode);
+            var plan = SystemPerformanceProfiler.ResolveTuningPlan(_settings);
             _settings.PreferredCameraWidth = plan.RecommendedCamWidth;
             _settings.PreferredCameraHeight = plan.RecommendedCamHeight;
         }
@@ -448,6 +475,67 @@ public partial class SettingsOverlay : UserControl
     private void StartupComboChanged(object sender, SelectionChangedEventArgs e) => WriteBackAndNotify();
     private void CamStartupComboChanged(object sender, SelectionChangedEventArgs e) => WriteBackAndNotify();
     private void AutoSaveComboChanged(object sender, SelectionChangedEventArgs e) => WriteBackAndNotify();
+
+    private void UpdateBenchmarkSummaryLabel(AppSettings s)
+    {
+        if (TxtBenchmarkSummary == null) return;
+        var b = s.LastBenchmarkResult;
+        if (b == null || b.TotalScore <= 0)
+        {
+            TxtBenchmarkSummary.Text = "尚未对本设备运行实测评分，点击右上角「运行实测性能检测」使用 OhiBoard 真实算法实测打分并自动调优。";
+            return;
+        }
+        TxtBenchmarkSummary.Text =
+            $"上次实测：{b.TotalScore} 分（{b.RecommendedTierLabel} · {b.TestedAt:MM-dd HH:mm}）\n" +
+            $"笔迹渲染 {b.InkRenderScore}分 ({b.InkFrameMs:0.0}ms) · 展台吞吐 {b.VideoPipelineScore}分 ({b.VideoBandwidthGbPerSec:0.0}GB/s) · 智能识纸 {b.PaperVisionScore}分 ({b.PaperDetectMs:0.0}ms) · 多核压缩 {b.CpuComputeScore}分";
+    }
+
+    private void RunBenchmark_Click(object sender, RoutedEventArgs e) => RunBenchmarkRequested?.Invoke();
+
+    private void PerformancePresetChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress || _settings == null) return;
+        string mode = GetSelectedTag(CmbPerformanceMode, "Auto");
+        if (mode != "Custom")
+        {
+            // Apply preset defaults into the granular controls cleanly so user sees exact values and can fine-tune!
+            var presetPlan = SystemPerformanceProfiler.ResolveTuningPlan(mode);
+            _suppress = true;
+            _settings.PerformanceMode = mode;
+            _settings.EnableInkGpuCache = presetPlan.EnableInkGpuCache;
+            _settings.InkCacheMaxTextureDim = (int)presetPlan.CommittedCacheMaxDimPx;
+            _settings.InkCacheMinStrokes = presetPlan.CommittedCacheMinStrokes;
+            _settings.EnableLowLatencySyncInk = presetPlan.EnableLowLatencySyncInk;
+            _settings.InkSampleSpacingMode = presetPlan.MinPointSpacingPx <= 0.66 ? "Fine" : (presetPlan.MinPointSpacingPx >= 0.95 ? "PowerSave" : "Standard");
+            _settings.EnableCameraStationaryPowerSave = presetPlan.EnableCameraStationaryPowerSave;
+            _settings.CameraPowerSaveAggression = presetPlan.CameraPowerSaveDeepSec <= 1.6 ? "Aggressive" : (presetPlan.CameraPowerSaveDeepSec >= 3.5 ? "Gentle" : "Standard");
+            _settings.CameraScalingQuality = presetPlan.UseHighQualityVideoScaling ? "Fant" : (presetPlan.UseLowQualityVideoScaling ? "LowQuality" : "Linear");
+            _settings.EnableCameraHardwareMft = presetPlan.EnableCameraHardwareMft;
+            _settings.EnableTransitionAnimations = presetPlan.EnableSlideAnimations;
+            _settings.PaperDetectorPrecision = presetPlan.PaperDetectorGridWidth <= 190 ? "Fast" : (presetPlan.PaperDetectorGridWidth >= 250 ? "High" : "Standard");
+            LoadIntoUi(_settings);
+            _suppress = false;
+        }
+        WriteBackAndNotify();
+    }
+
+    private void GranularPerfChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppress || _settings == null) return;
+        _suppress = true;
+        SelectComboByTag(CmbPerformanceMode, "Custom", 5);
+        _suppress = false;
+        WriteBackAndNotify();
+    }
+
+    private void GranularPerfComboChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppress || _settings == null) return;
+        _suppress = true;
+        SelectComboByTag(CmbPerformanceMode, "Custom", 5);
+        _suppress = false;
+        WriteBackAndNotify();
+    }
 
     private void OpenOhibLibrary_Click(object sender, RoutedEventArgs e) => OpenOhibLibraryRequested?.Invoke();
 
@@ -969,6 +1057,17 @@ public partial class SettingsOverlay : UserControl
         _settings.TopHudOpacity = def.TopHudOpacity;
 
         _settings.PerformanceMode = def.PerformanceMode;
+        _settings.EnableInkGpuCache = def.EnableInkGpuCache;
+        _settings.InkCacheMaxTextureDim = def.InkCacheMaxTextureDim;
+        _settings.InkCacheMinStrokes = def.InkCacheMinStrokes;
+        _settings.EnableLowLatencySyncInk = def.EnableLowLatencySyncInk;
+        _settings.InkSampleSpacingMode = def.InkSampleSpacingMode;
+        _settings.EnableCameraStationaryPowerSave = def.EnableCameraStationaryPowerSave;
+        _settings.CameraPowerSaveAggression = def.CameraPowerSaveAggression;
+        _settings.CameraScalingQuality = def.CameraScalingQuality;
+        _settings.EnableCameraHardwareMft = def.EnableCameraHardwareMft;
+        _settings.EnableTransitionAnimations = def.EnableTransitionAnimations;
+        _settings.PaperDetectorPrecision = def.PaperDetectorPrecision;
         _settings.StartInFullscreen = def.StartInFullscreen;
         _settings.AutoReassertFullscreen = def.AutoReassertFullscreen;
         _settings.ExportDirectory = "";

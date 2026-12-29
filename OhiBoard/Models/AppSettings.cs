@@ -76,11 +76,31 @@ public sealed class AppSettings
     public bool ShowCourseTeacher { get; set; } = false;
     public double TopHudOpacity { get; set; } = 0.88;
 
-    // Window & Fullscreen Anti-Hijack (Huorong / ClassIsland) + Adaptive Hardware Performance Mode
+    // Window & Fullscreen Anti-Hijack (Huorong / ClassIsland) + Adaptive Hardware Performance & Real Benchmark Studio
     public bool StartInFullscreen { get; set; } = true;
     public bool AutoReassertFullscreen { get; set; } = true;
-    /// <summary>Auto | UltraLight | Balanced | HighPerformance</summary>
+    /// <summary>Auto | UltraLight | Balanced | HighPerformance | Extreme | Custom</summary>
     public string PerformanceMode { get; set; } = "Auto";
+    public string LastBenchmarkedHardwareId { get; set; } = "";
+    public bool SuppressNewDeviceBenchmarkPrompt { get; set; } = false;
+    public Hardware.BenchmarkResultRecord? LastBenchmarkResult { get; set; }
+
+    // Granular Runtime Performance Controls (auto-configured by benchmark, freely customizable!)
+    public bool EnableInkGpuCache { get; set; } = true;
+    public int InkCacheMaxTextureDim { get; set; } = 3072; // 1600 | 2048 | 3072 | 3584 | 4096
+    public int InkCacheMinStrokes { get; set; } = 8;       // 4 | 8 | 12 | 16 | 24
+    public bool EnableLowLatencySyncInk { get; set; } = true;
+    /// <summary>Fine (0.55px) | Standard (0.75px) | PowerSave (1.05px)</summary>
+    public string InkSampleSpacingMode { get; set; } = "Standard";
+    public bool EnableCameraStationaryPowerSave { get; set; } = true;
+    /// <summary>Aggressive (1.5s->2fps) | Standard (2.2s->2fps) | Gentle (4.0s->5fps)</summary>
+    public string CameraPowerSaveAggression { get; set; } = "Standard";
+    /// <summary>Auto | LowQuality | Linear | Fant</summary>
+    public string CameraScalingQuality { get; set; } = "Auto";
+    public bool EnableCameraHardwareMft { get; set; } = true;
+    public bool EnableTransitionAnimations { get; set; } = true;
+    /// <summary>Fast (180px) | Standard (220px) | High (260px)</summary>
+    public string PaperDetectorPrecision { get; set; } = "Standard";
 
     // Document Save, Photo Capture, Export & Auto-Save (defaults to Documents\OhiBoard)
     public string ExportDirectory { get; set; } = "";

@@ -43,6 +43,7 @@ public partial class CameraStageControl : UserControl, IDisposable
     private volatile bool _isCapturingStill;
     private TaskCompletionSource<BitmapSource?>? _stillCaptureTcs;
     private int _stillCaptureSkipFrames;
+    private HardwareTuningPlan _activeTuning = SystemPerformanceProfiler.Current.AutoTuning;
 
     // Post-focus whole-paper auto-fit watcher
     private System.Windows.Threading.DispatcherTimer? _focusWatchTimer;
@@ -188,7 +189,7 @@ public partial class CameraStageControl : UserControl, IDisposable
     {
         Settings = settings ?? new AppSettings();
         SyncInkFromSettings();
-        ApplyHardwareTuning(SystemPerformanceProfiler.ResolveTuningPlan(Settings.PerformanceMode));
+        ApplyHardwareTuning(SystemPerformanceProfiler.ResolveTuningPlan(Settings));
 
         _rotation = NormalizeAngle(Settings.DefaultCameraRotation);
         _mirrorH = Settings.CameraMirrorH;
@@ -199,6 +200,7 @@ public partial class CameraStageControl : UserControl, IDisposable
     public void ApplyHardwareTuning(HardwareTuningPlan plan)
     {
         if (plan == null) return;
+        _activeTuning = plan;
         CamInkCanvas?.ApplyHardwareTuning(plan);
         if (VideoImage != null)
         {
@@ -757,7 +759,8 @@ public partial class CameraStageControl : UserControl, IDisposable
 
         bool usingAutoRes = !reqW.HasValue && !reqH.HasValue && Settings.AutoSelectCameraResolution;
         var hwProfile = SystemPerformanceProfiler.Current;
-        var tuningPlan = SystemPerformanceProfiler.ResolveTuningPlan(Settings.PerformanceMode);
+        var tuningPlan = SystemPerformanceProfiler.ResolveTuningPlan(Settings);
+        _activeTuning = tuningPlan;
         int w = reqW ?? (usingAutoRes ? tuningPlan.RecommendedCamWidth : Settings.PreferredCameraWidth);
         int h = reqH ?? (usingAutoRes ? tuningPlan.RecommendedCamHeight : Settings.PreferredCameraHeight);
 
@@ -767,7 +770,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         try
         {
             if (gen != _startGeneration) return;
-            ok = await Task.Run(() => _camera.Start(dev.SymbolicLink, w, h));
+            ok = await Task.Run(() => _camera.Start(dev.SymbolicLink, w, h, tuningPlan.EnableCameraHardwareMft));
         }
         finally
         {
@@ -852,7 +855,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         long now = Stopwatch.GetTimestamp();
         bool hasMotion = DetectFrameMotionFast(bgra, w, h, stride);
 
-        if (hasMotion || _forceNextFramePresent || _focusWatcherActive)
+        if (hasMotion || _forceNextFramePresent || _focusWatcherActive || !_activeTuning.EnableCameraStationaryPowerSave)
         {
             if (hasMotion) _lastMotionTicks = now;
             _forceNextFramePresent = false;
@@ -860,16 +863,15 @@ public partial class CameraStageControl : UserControl, IDisposable
         }
         else
         {
-            // Adaptive stationary power-save: smoothly drops upload rate when paper is still (8fps -> 2fps),
-            // cutting >90% RAM copy + GPU texture upload load while waking up in 1 frame (<33ms) on ANY motion!
+            // Adaptive stationary power-save driven by active tuning plan (Aggressive / Standard / Gentle)
             double stillSec = (now - _lastMotionTicks) / (double)Stopwatch.Frequency;
             double sincePresentMs = (now - _lastPresentTicks) * 1000.0 / Stopwatch.Frequency;
-            if (stillSec >= 2.2)
+            if (stillSec >= _activeTuning.CameraPowerSaveDeepSec)
             {
                 _isStationaryPowerSave = true;
-                if (sincePresentMs < 500.0) return; // 2 FPS keep-alive
+                if (sincePresentMs < _activeTuning.CameraPowerSaveDeepIntervalMs) return;
             }
-            else if (stillSec >= 0.65)
+            else if (stillSec >= _activeTuning.CameraPowerSaveShortSec)
             {
                 _isStationaryPowerSave = true;
                 if (sincePresentMs < 125.0) return; // 8 FPS settle phase
@@ -1048,7 +1050,7 @@ public partial class CameraStageControl : UserControl, IDisposable
 
             double vw = Math.Max(320, VideoStageHost.ActualWidth);
             double vh = Math.Max(240, VideoStageHost.ActualHeight);
-            var tuning = SystemPerformanceProfiler.ResolveTuningPlan(Settings.PerformanceMode);
+            var tuning = SystemPerformanceProfiler.ResolveTuningPlan(Settings);
             var res = PaperAutoFitDetector.DetectAndComputeTransform(
                 frameCopy, fw, fh, fstride, vw, vh, _rotation, _mirrorH, tuning.PaperDetectorGridWidth);
 

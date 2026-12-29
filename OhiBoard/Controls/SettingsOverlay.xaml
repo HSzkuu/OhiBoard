@@ -552,19 +552,117 @@
 
                             <!-- ==================== TAB 4: Fullscreen Anti-Hijack & Maintenance ==================== -->
                             <StackPanel x:Name="PageSys" Visibility="Collapsed">
-                                <TextBlock Text="跨平台硬件性能自适应（Intel / AMD / NVIDIA 通用优化）" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                <Grid Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <TextBlock Text="跨平台实测性能中心（Intel / AMD / NVIDIA 通用调优）" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold"/>
+                                        <TextBlock Text="使用 OhiBoard 真实笔迹、展台、识纸与多核算法实测打分，支持预设档位与逐项精细调节" Foreground="#64748B" FontSize="10.5" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <Button Content="运行实测性能检测" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold"
+                                            Height="28" Padding="10,2" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center" Click="RunBenchmark_Click"/>
+                                </Grid>
+
                                 <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
                                     <StackPanel>
-                                        <TextBlock x:Name="TxtHardwareDetail" Text="" Foreground="#334155" FontSize="11" LineHeight="18" TextWrapping="Wrap" Margin="0,0,0,8"/>
-                                        <DockPanel>
-                                            <TextBlock Text="渲染与性能档位" Width="106" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                            <ComboBox x:Name="CmbPerformanceMode" Height="28" FontSize="11.5" SelectionChanged="AutoSaveComboChanged">
-                                                <ComboBoxItem Content="自动按本机 CPU / GPU 匹配（推荐）" Tag="Auto"/>
-                                                <ComboBoxItem Content="轻量节能档（低性能 CPU / 老旧显卡优先流畅）" Tag="UltraLight"/>
+                                        <TextBlock x:Name="TxtHardwareDetail" Text="" Foreground="#334155" FontSize="10.5" LineHeight="17" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                                        <Border Background="#EFF6FF" BorderBrush="#BFDBFE" BorderThickness="1" CornerRadius="7" Padding="9,6" Margin="0,0,0,10">
+                                            <TextBlock x:Name="TxtBenchmarkSummary" Text="尚未对本设备运行实测评分，点击右上角「运行实测性能检测」获取精准跑分与推荐方案"
+                                                       Foreground="#1E40AF" FontSize="10.5" LineHeight="16" TextWrapping="Wrap"/>
+                                        </Border>
+
+                                        <DockPanel Margin="0,0,0,8">
+                                            <TextBlock Text="总体性能档位" Width="112" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CmbPerformanceMode" Height="28" FontSize="11.5" SelectionChanged="PerformancePresetChanged">
+                                                <ComboBoxItem Content="自动（按实测跑分 / 硬件画像匹配）" Tag="Auto"/>
+                                                <ComboBoxItem Content="极简节能档（低性能 CPU / 老旧显卡优先流畅）" Tag="UltraLight"/>
                                                 <ComboBoxItem Content="主流均衡档（通用核显 / 日常教学均衡）" Tag="Balanced"/>
-                                                <ComboBoxItem Content="高性能画质档（NVIDIA / AMD / Intel Arc 独显满血画质）" Tag="HighPerformance"/>
+                                                <ComboBoxItem Content="高性能画质档（多核处理器 / 中高阶核显或独显）" Tag="HighPerformance"/>
+                                                <ComboBoxItem Content="满血旗舰档（NVIDIA / AMD RX / Intel Arc 独显）" Tag="Extreme"/>
+                                                <ComboBoxItem Content="自定义微调（下方手动精细配置）" Tag="Custom"/>
                                             </ComboBox>
                                         </DockPanel>
+
+                                        <Rectangle Height="1" Fill="#E2E8F0" Margin="0,2,0,8"/>
+
+                                        <!-- Granular Ink & GPU Cache Controls -->
+                                        <WrapPanel Margin="0,0,0,6">
+                                            <CheckBox x:Name="ChkEnableInkGpuCache" Content="启用白板笔迹 GPU 纹理缓存（写满不卡）" FontSize="11.5" Foreground="#1E293B" Margin="0,2,14,2" Checked="GranularPerfChanged" Unchecked="GranularPerfChanged"/>
+                                            <CheckBox x:Name="ChkLowLatencyInk" Content="书写同步直刷（超低笔迹延迟）" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,2" Checked="GranularPerfChanged" Unchecked="GranularPerfChanged"/>
+                                        </WrapPanel>
+
+                                        <Grid Margin="0,0,0,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="112"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="92"/>
+                                                <ColumnDefinition Width="110"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="缓存显存上限" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CmbInkCacheTexDim" Grid.Column="1" Height="26" FontSize="11" Margin="0,0,10,0" SelectionChanged="GranularPerfComboChanged">
+                                                <ComboBoxItem Content="1600 px（极省显存）" Tag="1600"/>
+                                                <ComboBoxItem Content="2048 px（低功耗节能）" Tag="2048"/>
+                                                <ComboBoxItem Content="3072 px（均衡推荐）" Tag="3072"/>
+                                                <ComboBoxItem Content="3584 px（高清大画幅）" Tag="3584"/>
+                                                <ComboBoxItem Content="4096 px（独显满血 4K）" Tag="4096"/>
+                                            </ComboBox>
+                                            <TextBlock Grid.Column="2" Text="笔迹采样精度" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CmbInkSpacing" Grid.Column="3" Height="26" FontSize="11" SelectionChanged="GranularPerfComboChanged">
+                                                <ComboBoxItem Content="精细 (0.58px)" Tag="Fine"/>
+                                                <ComboBoxItem Content="标准 (0.75px)" Tag="Standard"/>
+                                                <ComboBoxItem Content="节能 (1.05px)" Tag="PowerSave"/>
+                                            </ComboBox>
+                                        </Grid>
+
+                                        <!-- Granular Camera Power-Save, Scaling, MFT & Vision Controls -->
+                                        <WrapPanel Margin="0,2,0,6">
+                                            <CheckBox x:Name="ChkCamPowerSave" Content="展台静止自动节能（移动瞬时唤醒）" FontSize="11.5" Foreground="#1E293B" Margin="0,2,14,2" Checked="GranularPerfChanged" Unchecked="GranularPerfChanged"/>
+                                            <CheckBox x:Name="ChkCamHwMft" Content="展台硬件解码加速 (QSV/VCN/NVDEC)" FontSize="11.5" Foreground="#1E293B" Margin="0,2,14,2" Checked="GranularPerfChanged" Unchecked="GranularPerfChanged"/>
+                                            <CheckBox x:Name="ChkSlideAnim" Content="白板/展台滑屏过渡动画" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,2" Checked="GranularPerfChanged" Unchecked="GranularPerfChanged"/>
+                                        </WrapPanel>
+
+                                        <Grid Margin="0,0,0,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="112"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="92"/>
+                                                <ColumnDefinition Width="110"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="静止节能策略" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CmbCamPowerSaveAgg" Grid.Column="1" Height="26" FontSize="11" Margin="0,0,10,0" SelectionChanged="GranularPerfComboChanged">
+                                                <ComboBoxItem Content="积极（1.5s 降至 2FPS）" Tag="Aggressive"/>
+                                                <ComboBoxItem Content="标准（2.2s 降至 2FPS）" Tag="Standard"/>
+                                                <ComboBoxItem Content="柔和（4.0s 降至 5FPS）" Tag="Gentle"/>
+                                            </ComboBox>
+                                            <TextBlock Grid.Column="2" Text="识纸视觉精度" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CmbPaperPrecision" Grid.Column="3" Height="26" FontSize="11" SelectionChanged="GranularPerfComboChanged">
+                                                <ComboBoxItem Content="快速 (180px)" Tag="Fast"/>
+                                                <ComboBoxItem Content="标准 (220px)" Tag="Standard"/>
+                                                <ComboBoxItem Content="高精度 (260px)" Tag="High"/>
+                                            </ComboBox>
+                                        </Grid>
+
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="112"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="92"/>
+                                                <ColumnDefinition Width="110"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="展台缩放画质" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CmbCamScaling" Grid.Column="1" Height="26" FontSize="11" Margin="0,0,10,0" SelectionChanged="GranularPerfComboChanged">
+                                                <ComboBoxItem Content="自动跟随档位" Tag="Auto"/>
+                                                <ComboBoxItem Content="极速低开销 (LowQuality)" Tag="LowQuality"/>
+                                                <ComboBoxItem Content="均衡线性 (Linear)" Tag="Linear"/>
+                                                <ComboBoxItem Content="超清文字锐化 (Fant)" Tag="Fant"/>
+                                            </ComboBox>
+                                            <TextBlock Grid.Column="2" Text="缓存触发笔数" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CmbInkCacheMinStrokes" Grid.Column="3" Height="26" FontSize="11" SelectionChanged="GranularPerfComboChanged">
+                                                <ComboBoxItem Content="4 笔（激进）" Tag="4"/>
+                                                <ComboBoxItem Content="8 笔（推荐）" Tag="8"/>
+                                                <ComboBoxItem Content="12 笔（平衡）" Tag="12"/>
+                                                <ComboBoxItem Content="16 笔（高配）" Tag="16"/>
+                                                <ComboBoxItem Content="24 笔（延迟）" Tag="24"/>
+                                            </ComboBox>
+                                        </Grid>
                                     </StackPanel>
                                 </Border>
 

@@ -417,7 +417,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     private void UpdateCommittedLayerCacheMode()
     {
-        bool shouldCache = _page.Strokes.Count >= _tuning.CommittedCacheMinStrokes;
+        bool shouldCache = _tuning.EnableInkGpuCache && _page.Strokes.Count >= _tuning.CommittedCacheMinStrokes;
         if (shouldCache)
         {
             double safeScale = ComputeSafeCommittedCacheScale();
@@ -920,7 +920,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             long now = Stopwatch.GetTimestamp();
             // Flush live ink synchronously on input thread (capped at <=250Hz / 4ms) so WPF MIL picks it up
             // in the CURRENT VSync frame instead of waiting for next DispatcherPriority.Render (+16.7ms saved!)
-            if (now - _lastLiveFlushTicks >= MinSyncLiveFlushTicks)
+            if (_tuning.EnableLowLatencySyncInk && now - _lastLiveFlushTicks >= MinSyncLiveFlushTicks)
             {
                 _dirtyLive = false;
                 FlushLiveStrokes();

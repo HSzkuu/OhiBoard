@@ -48,14 +48,20 @@ public sealed record HardwareTuningPlan(
     int CamMaxPixelBudget,
     double CamMinPreferredFps,
     bool EnableCameraHardwareMft,
+    bool EnableInkGpuCache,
     int CommittedCacheMinStrokes,
     double CommittedCacheMaxDimPx,
     double CommittedCacheMaxScale,
     int CommittedCacheDebounceMs,
+    bool EnableLowLatencySyncInk,
     double MinPointSpacingPx,
     double SplineStraightFastPathPx,
     bool UseHighQualityVideoScaling,
     bool UseLowQualityVideoScaling,
+    bool EnableCameraStationaryPowerSave,
+    double CameraPowerSaveShortSec,
+    double CameraPowerSaveDeepSec,
+    double CameraPowerSaveDeepIntervalMs,
     bool EnableSlideAnimations,
     int PaperDetectorGridWidth);
 
@@ -96,7 +102,7 @@ public static class SystemPerformanceProfiler
     public static SystemHardwareProfile Current => CachedProfile.Value;
 
     /// <summary>
-    /// Resolves the active tuning plan given user's PerformanceMode override ("Auto", "UltraLight", "Balanced", "HighPerformance").
+    /// Resolves the active tuning plan given user's PerformanceMode override ("Auto", "UltraLight", "Balanced", "HighPerformance", "Extreme", "Custom").
     /// </summary>
     public static HardwareTuningPlan ResolveTuningPlan(string? performanceMode)
     {
@@ -105,11 +111,86 @@ public static class SystemPerformanceProfiler
         {
             "ultralight" or "low" or "powersave" => PerformanceTier.UltraLight,
             "balanced" => PerformanceTier.Balanced,
-            "high" or "highperformance" or "ultra" => PerformanceTier.HighPerformance,
+            "high" or "highperformance" or "extreme" or "ultra" => PerformanceTier.HighPerformance,
             _ => prof.DetectedTier
         };
 
-        return BuildTuningPlan(effective, prof.PrimaryGpu, prof.LogicalCores, prof.TotalRamGb);
+        return BuildTuningPlan(effective, prof.PrimaryGpu, prof.LogicalCores, prof.TotalRamGb,
+            isExtreme: string.Equals(performanceMode, "Extreme", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Resolves the exact live tuning plan combining benchmark/preset defaults AND every granular user setting in AppSettings!
+    /// </summary>
+    public static HardwareTuningPlan ResolveTuningPlan(Models.AppSettings? settings)
+    {
+        if (settings == null) return Current.AutoTuning;
+        var basePlan = ResolveTuningPlan(settings.PerformanceMode);
+
+        // Apply all granular user overrides cleanly
+        double spacing = settings.InkSampleSpacingMode switch
+        {
+            "Fine" => 0.58,
+            "PowerSave" => 1.05,
+            _ => 0.75
+        };
+        double straightFast = settings.InkSampleSpacingMode switch
+        {
+            "Fine" => 1.8,
+            "PowerSave" => 3.0,
+            _ => 2.2
+        };
+
+        bool useHighScale = settings.CameraScalingQuality switch
+        {
+            "Fant" => true,
+            "Linear" or "LowQuality" => false,
+            _ => basePlan.UseHighQualityVideoScaling
+        };
+        bool useLowScale = settings.CameraScalingQuality switch
+        {
+            "LowQuality" => true,
+            "Linear" or "Fant" => false,
+            _ => basePlan.UseLowQualityVideoScaling
+        };
+
+        (double shortSec, double deepSec, double deepMs) = settings.CameraPowerSaveAggression switch
+        {
+            "Aggressive" => (0.45, 1.5, 500.0),
+            "Gentle" => (1.0, 4.0, 200.0),
+            _ => (0.65, 2.2, 500.0)
+        };
+
+        int paperGrid = settings.PaperDetectorPrecision switch
+        {
+            "Fast" => 180,
+            "High" => 260,
+            _ => 220
+        };
+
+        bool realGpu = !Current.PrimaryGpu.IsSoftware;
+        double maxTex = Math.Clamp(settings.InkCacheMaxTextureDim, 1280, 4096);
+        double maxScale = maxTex >= 4096 ? 2.5 : (maxTex >= 3072 ? 2.0 : 1.4);
+
+        return basePlan with
+        {
+            EnableCameraHardwareMft = settings.EnableCameraHardwareMft && realGpu,
+            EnableInkGpuCache = settings.EnableInkGpuCache,
+            CommittedCacheMinStrokes = Math.Clamp(settings.InkCacheMinStrokes, 2, 64),
+            CommittedCacheMaxDimPx = maxTex,
+            CommittedCacheMaxScale = maxScale,
+            EnableLowLatencySyncInk = settings.EnableLowLatencySyncInk,
+            MinPointSpacingPx = spacing,
+            SplineStraightFastPathPx = straightFast,
+            UseHighQualityVideoScaling = useHighScale,
+            UseLowQualityVideoScaling = useLowScale,
+            EnableCameraStationaryPowerSave = settings.EnableCameraStationaryPowerSave,
+            CameraPowerSaveShortSec = shortSec,
+            CameraPowerSaveDeepSec = deepSec,
+            CameraPowerSaveDeepIntervalMs = deepMs,
+            EnableSlideAnimations = settings.EnableTransitionAnimations,
+            PaperDetectorGridWidth = paperGrid
+        };
     }
 
     public static CameraResolutionOption? PickBestResolution(IReadOnlyList<CameraResolutionOption> supported, string? performanceMode = null)
@@ -234,52 +315,66 @@ public static class SystemPerformanceProfiler
             detail);
     }
 
-    private static HardwareTuningPlan BuildTuningPlan(PerformanceTier tier, GpuAdapterInfo gpu, int cores, double ramGb)
+    private static HardwareTuningPlan BuildTuningPlan(PerformanceTier tier, GpuAdapterInfo gpu, int cores, double ramGb, bool isExtreme = false)
     {
-        bool strongDiscrete = gpu.IsDiscrete && gpu.DedicatedVramMb >= 3072 && !gpu.IsSoftware;
+        bool strongDiscrete = (gpu.IsDiscrete && gpu.DedicatedVramMb >= 3072 && !gpu.IsSoftware) || isExtreme;
         bool hasRealGpu = !gpu.IsSoftware && gpu.Vendor != GpuVendor.Unknown;
 
         return tier switch
         {
             PerformanceTier.UltraLight => new HardwareTuningPlan(
                 EffectiveTier: PerformanceTier.UltraLight,
-                ModeLabel: "轻量节能档（低性能 CPU / 老旧显卡优化）",
+                ModeLabel: "极简节能档（低性能 CPU / 老旧显卡优化）",
                 RecommendedCamWidth: 1280,
                 RecommendedCamHeight: 960,
                 CamMaxPixelBudget: 1_350_000,
                 CamMinPreferredFps: 24.0,
                 EnableCameraHardwareMft: hasRealGpu,
+                EnableInkGpuCache: true,
                 CommittedCacheMinStrokes: 4,
                 CommittedCacheMaxDimPx: gpu.IsSoftware ? 1600.0 : 2048.0,
                 CommittedCacheMaxScale: gpu.IsSoftware ? 1.0 : 1.35,
                 CommittedCacheDebounceMs: 240,
+                EnableLowLatencySyncInk: true,
                 MinPointSpacingPx: 1.05,
                 SplineStraightFastPathPx: 3.0,
                 UseHighQualityVideoScaling: false,
                 UseLowQualityVideoScaling: true,
+                EnableCameraStationaryPowerSave: true,
+                CameraPowerSaveShortSec: 0.45,
+                CameraPowerSaveDeepSec: 1.5,
+                CameraPowerSaveDeepIntervalMs: 500.0,
                 EnableSlideAnimations: hasRealGpu,
                 PaperDetectorGridWidth: 180),
 
             PerformanceTier.HighPerformance => new HardwareTuningPlan(
                 EffectiveTier: PerformanceTier.HighPerformance,
-                ModeLabel: strongDiscrete
-                    ? $"高性能独显档（{FormatGpuVendorTag(gpu)} 硬件满血加速）"
-                    : "高性能画质档（多核处理器 + 高性能核显）",
+                ModeLabel: isExtreme
+                    ? $"满血旗舰档（{FormatGpuVendorTag(gpu)} 全画质加速）"
+                    : (strongDiscrete
+                        ? $"高性能独显档（{FormatGpuVendorTag(gpu)} 硬件满血加速）"
+                        : "高性能画质档（多核处理器 + 高性能核显）"),
                 RecommendedCamWidth: strongDiscrete ? 2592 : 2048,
                 RecommendedCamHeight: strongDiscrete ? 1944 : 1536,
                 CamMaxPixelBudget: strongDiscrete ? 5_200_000 : 3_400_000,
                 CamMinPreferredFps: 24.0,
                 EnableCameraHardwareMft: hasRealGpu,
+                EnableInkGpuCache: true,
                 CommittedCacheMinStrokes: strongDiscrete ? 14 : 10,
-                CommittedCacheMaxDimPx: strongDiscrete ? 4096.0 : 3072.0,
+                CommittedCacheMaxDimPx: strongDiscrete ? 4096.0 : 3584.0,
                 CommittedCacheMaxScale: strongDiscrete ? 2.5 : 2.0,
                 CommittedCacheDebounceMs: 120,
-                MinPointSpacingPx: 0.65,
+                EnableLowLatencySyncInk: true,
+                MinPointSpacingPx: isExtreme ? 0.58 : 0.65,
                 SplineStraightFastPathPx: 1.8,
                 UseHighQualityVideoScaling: strongDiscrete,
                 UseLowQualityVideoScaling: false,
+                EnableCameraStationaryPowerSave: true,
+                CameraPowerSaveShortSec: isExtreme ? 1.0 : 0.65,
+                CameraPowerSaveDeepSec: isExtreme ? 4.0 : 2.2,
+                CameraPowerSaveDeepIntervalMs: isExtreme ? 200.0 : 500.0,
                 EnableSlideAnimations: true,
-                PaperDetectorGridWidth: 240),
+                PaperDetectorGridWidth: isExtreme ? 260 : 240),
 
             _ => new HardwareTuningPlan(
                 EffectiveTier: PerformanceTier.Balanced,
@@ -289,14 +384,20 @@ public static class SystemPerformanceProfiler
                 CamMaxPixelBudget: 2_250_000,
                 CamMinPreferredFps: 24.0,
                 EnableCameraHardwareMft: hasRealGpu,
+                EnableInkGpuCache: true,
                 CommittedCacheMinStrokes: 8,
                 CommittedCacheMaxDimPx: gpu.DedicatedVramMb >= 2048 ? 3584.0 : 3072.0,
                 CommittedCacheMaxScale: 2.0,
                 CommittedCacheDebounceMs: 180,
+                EnableLowLatencySyncInk: true,
                 MinPointSpacingPx: 0.75,
                 SplineStraightFastPathPx: 2.2,
                 UseHighQualityVideoScaling: false,
                 UseLowQualityVideoScaling: false,
+                EnableCameraStationaryPowerSave: true,
+                CameraPowerSaveShortSec: 0.65,
+                CameraPowerSaveDeepSec: 2.2,
+                CameraPowerSaveDeepIntervalMs: 500.0,
                 EnableSlideAnimations: true,
                 PaperDetectorGridWidth: 220)
         };

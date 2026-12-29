@@ -214,6 +214,13 @@ public partial class MainWindow : Window
             ShowToast("已将展台启动参数立即应用");
         };
         SettingsModal.ReconnectClassIslandRequested += () => _ciBridge.ForceReconnect();
+        SettingsModal.RunBenchmarkRequested += () =>
+        {
+            SettingsModal.Close();
+            BenchmarkModal.OpenAndRunImmediately(_settings);
+        };
+        BenchmarkModal.BenchmarkApplied += ApplyAllSettingsLive;
+        BenchmarkModal.ToastMessage += ShowToast;
         SettingsModal.OpenOhibLibraryRequested += () =>
         {
             SettingsModal.Close();
@@ -322,7 +329,7 @@ public partial class MainWindow : Window
             // ClassIsland & Hardware
             GetLatestClassIslandSnapshot = () => _ciBridge.Latest,
             GetExactLocalTime = () => _settings.EnableClassIslandSync ? DateTime.Now.AddSeconds(_ciTimeOffsetSeconds) : DateTime.Now,
-            GetActiveHardwareTuning = () => SystemPerformanceProfiler.ResolveTuningPlan(_settings.PerformanceMode)
+            GetActiveHardwareTuning = () => SystemPerformanceProfiler.ResolveTuningPlan(_settings)
         });
         _pluginManager.PluginsChanged += () => Dispatcher.BeginInvoke(RebuildPluginExtensionsUi);
 
@@ -442,6 +449,21 @@ public partial class MainWindow : Window
 
             // Load installed third-party plugins cleanly after UI initialization
             _pluginManager.ReloadAll();
+
+            // Detect new device / hardware upgrade and offer real OhiBoard algorithm benchmark!
+            if (!startInCamera &&
+                !_settings.SuppressNewDeviceBenchmarkPrompt &&
+                !string.Equals(_settings.LastBenchmarkedHardwareId, OhiBoardBenchmarkEngine.ComputeHardwareId(), StringComparison.OrdinalIgnoreCase))
+            {
+                _ = Dispatcher.BeginInvoke(async () =>
+                {
+                    await Task.Delay(800);
+                    if (IsLoaded && !_cameraVisible && SettingsModal.Visibility != Visibility.Visible)
+                    {
+                        BenchmarkModal.OpenNewDevicePrompt(_settings);
+                    }
+                });
+            }
         };
     }
 
@@ -903,7 +925,7 @@ public partial class MainWindow : Window
             DockedCamCol.Width = new GridLength(0);
             DockedCameraBorder.Visibility = Visibility.Collapsed;
 
-            var tuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings.PerformanceMode);
+            var tuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings);
             if (!tuning.EnableSlideAnimations)
             {
                 // Instant zero-stutter switch on software / ultra-low-power graphics adapters
@@ -978,7 +1000,7 @@ public partial class MainWindow : Window
         CameraStage.PausePresentationForTransition();
         _pluginManager?.NotifyCameraVisibilityChanged(false);
 
-        var hideTuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings.PerformanceMode);
+        var hideTuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings);
         if (_cameraDocked || CameraFullscreenHost.Visibility != Visibility.Visible || !hideTuning.EnableSlideAnimations)
         {
             DockedCameraBorder.Visibility = Visibility.Collapsed;
@@ -1666,7 +1688,7 @@ public partial class MainWindow : Window
 
     private void ApplyAllSettingsLive()
     {
-        var tuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings.PerformanceMode);
+        var tuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings);
         BoardCanvas.ApplyHardwareTuning(tuning);
         CameraStage.ApplyHardwareTuning(tuning);
 

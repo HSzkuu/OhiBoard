@@ -190,7 +190,7 @@ public sealed class MediaFoundationCamera : IDisposable
             .ToList();
     }
 
-    public bool Start(string symbolicLink, int preferredWidth = 1600, int preferredHeight = 1200)
+    public bool Start(string symbolicLink, int preferredWidth = 1600, int preferredHeight = 1200, bool? enableHardwareMftOverride = null)
     {
         Stop();
 
@@ -206,7 +206,7 @@ public sealed class MediaFoundationCamera : IDisposable
         bool startedOk = false;
 
         _running = true;
-        _captureThread = new Thread(() => CaptureThreadMain(symbolicLink, preferredWidth, preferredHeight, readyEvent, ok => startedOk = ok))
+        _captureThread = new Thread(() => CaptureThreadMain(symbolicLink, preferredWidth, preferredHeight, enableHardwareMftOverride, readyEvent, ok => startedOk = ok))
         {
             IsBackground = true,
             Name = "MF-CameraCapture",
@@ -227,7 +227,7 @@ public sealed class MediaFoundationCamera : IDisposable
         return startedOk;
     }
 
-    private void CaptureThreadMain(string symbolicLink, int preferredWidth, int preferredHeight, ManualResetEventSlim readyEvent, Action<bool> setResult)
+    private void CaptureThreadMain(string symbolicLink, int preferredWidth, int preferredHeight, bool? enableHardwareMftOverride, ManualResetEventSlim readyEvent, Action<bool> setResult)
     {
         IMFAttributes? srcAttrs = null;
         IMFAttributes? readerAttrs = null;
@@ -274,8 +274,9 @@ public sealed class MediaFoundationCamera : IDisposable
             pSource = IntPtr.Zero;
 
             // Enable hardware MFT transforms (Intel QSV / AMD VCN / NVIDIA NVDEC) on real GPUs;
-            // automatically bypass on Microsoft Basic Software Display Adapter to avoid software-driver stalls/black screens!
-            bool enableHwMft = SystemPerformanceProfiler.Current.AutoTuning.EnableCameraHardwareMft;
+            // automatically bypass on Microsoft Basic Software Display Adapter or when disabled by user!
+            bool enableHwMft = enableHardwareMftOverride ?? SystemPerformanceProfiler.Current.AutoTuning.EnableCameraHardwareMft;
+            if (SystemPerformanceProfiler.Current.PrimaryGpu.IsSoftware) enableHwMft = false;
             if (MFCreateAttributes(out readerAttrs, 3) >= 0 && readerAttrs != null)
             {
                 if (enableHwMft)
