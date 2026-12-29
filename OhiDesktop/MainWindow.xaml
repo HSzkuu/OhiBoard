@@ -14,56 +14,65 @@
         AllowDrop="True"
         Drop="Window_Drop"
         Closing="Window_Closing">
-    <StackPanel x:Name="RootStack" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="10">
+    <Grid x:Name="RootHost" Margin="10">
 
-        <!-- Live Non-Blocking Toast Pill -->
-        <Border x:Name="ToastPill"
-                Visibility="Collapsed"
-                HorizontalAlignment="Center"
-                Background="#F00F172A"
-                BorderBrush="#33FFFFFF"
-                BorderThickness="1"
-                CornerRadius="9"
-                Padding="12,6"
-                Margin="0,0,0,8">
-            <TextBlock x:Name="ToastText" Text="" Foreground="White" FontSize="11.5" FontWeight="SemiBold"/>
-        </Border>
+        <!-- Independent Floating Toast Popup (ZERO resize / ZERO twitching of the main widget!) -->
+        <Popup x:Name="ToastPopup"
+               PlacementTarget="{Binding ElementName=RootHost}"
+               Placement="Top"
+               VerticalOffset="-8"
+               AllowsTransparency="True"
+               StaysOpen="True"
+               PopupAnimation="Fade">
+            <Border Background="#F00F172A"
+                    BorderBrush="#33FFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="9"
+                    Padding="12,6">
+                <TextBlock x:Name="ToastText" Text="" Foreground="White" FontSize="11.5" FontWeight="SemiBold"/>
+            </Border>
+        </Popup>
 
-        <!-- Real-Time USB Drive Popover Card -->
-        <Border x:Name="UsbPopupCard"
-                Visibility="Collapsed"
-                Width="360"
-                HorizontalAlignment="Center"
-                Background="#FCFFFFFF"
-                BorderBrush="#2C0F172A"
-                BorderThickness="1.2"
-                CornerRadius="14"
-                Padding="13,11"
-                Margin="0,0,0,8">
-            <StackPanel>
-                <Grid Margin="0,0,0,9">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="24" Height="24" CornerRadius="7" Background="#ECFDF5" Margin="0,0,8,0">
-                            <ctrl:LucideIcon Kind="Usb" Width="13" Height="13" Foreground="#059669"/>
-                        </Border>
-                        <TextBlock x:Name="UsbPopupTitle" Text="已检测到移动 U 盘" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                        <Button Content="刷新" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="25" FontSize="10.5" Margin="0,0,4,0" Click="RefreshUsb_Click"/>
-                        <Button Style="{StaticResource DangerPillButtonStyle}" MinWidth="25" Height="25" Padding="4" Click="CloseUsbPopup_Click">
-                            <ctrl:LucideIcon Kind="X" Width="12" Height="12"/>
-                        </Button>
-                    </StackPanel>
-                </Grid>
+        <!-- Independent Real-Time USB Drive Popup (opens smoothly without resizing or shifting the widget!) -->
+        <Popup x:Name="UsbPopup"
+               PlacementTarget="{Binding ElementName=RootHost}"
+               Placement="Top"
+               VerticalOffset="-10"
+               AllowsTransparency="True"
+               StaysOpen="True"
+               PopupAnimation="Fade">
+            <Border x:Name="UsbPopupCard"
+                    Width="360"
+                    Background="#FCFFFFFF"
+                    BorderBrush="#2C0F172A"
+                    BorderThickness="1.2"
+                    CornerRadius="14"
+                    Padding="13,11">
+                <StackPanel>
+                    <Grid Margin="0,0,0,9">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="24" Height="24" CornerRadius="7" Background="#ECFDF5" Margin="0,0,8,0">
+                                <ctrl:LucideIcon Kind="Usb" Width="13" Height="13" Foreground="#059669"/>
+                            </Border>
+                            <TextBlock x:Name="UsbPopupTitle" Text="已检测到移动 U 盘" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Button Content="刷新" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="25" FontSize="10.5" Margin="0,0,4,0" Click="RefreshUsb_Click"/>
+                            <Button Style="{StaticResource DangerPillButtonStyle}" MinWidth="25" Height="25" Padding="4" Click="CloseUsbPopup_Click">
+                                <ctrl:LucideIcon Kind="X" Width="12" Height="12"/>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
 
-                <StackPanel x:Name="UsbDrivesList"/>
+                    <StackPanel x:Name="UsbDrivesList"/>
 
-                <Border x:Name="UsbEmptyState" Visibility="Collapsed" Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="12,14">
-                    <TextBlock Text="当前未检测到移动 U 盘或外置存储&#x0a;插入后将自动识别并显示快捷打开与安全弹出"
-                               Foreground="#64748B" FontSize="11" TextAlignment="Center" LineHeight="18"/>
-                </Border>
-            </StackPanel>
-        </Border>
+                    <Border x:Name="UsbEmptyState" Visibility="Collapsed" Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="12,14">
+                        <TextBlock Text="当前未检测到移动 U 盘或外置存储&#x0a;插入后将自动识别并显示快捷打开与安全弹出"
+                                   Foreground="#64748B" FontSize="11" TextAlignment="Center" LineHeight="18"/>
+                    </Border>
+                </StackPanel>
+            </Border>
+        </Popup>
 
         <!-- Collapsed Mini Pill -->
         <Button x:Name="CollapsedPill"
@@ -381,5 +390,5 @@
                 <UniformGrid x:Name="CardAppsGrid" Columns="4"/>
             </StackPanel>
         </Border>
-    </StackPanel>
+    </Grid>
 </Window>

@@ -89,8 +89,7 @@ public partial class MainWindow : Window
         _toastTimer.Tick += (_, _) =>
         {
             _toastTimer.Stop();
-            ToastPill.Visibility = Visibility.Collapsed;
-            RepositionDock();
+            ToastPopup.IsOpen = false;
         };
 
         Loaded += (_, _) =>
@@ -530,14 +529,14 @@ public partial class MainWindow : Window
             if (_settings.AutoPopupOnUsbInsert)
             {
                 if (_isCollapsed) ExpandDock();
-                UsbPopupCard.Visibility = Visibility.Visible;
-                RepositionDock();
+                UpdatePopupPlacement(UsbPopup);
+                UsbPopup.IsOpen = true;
             }
             ShowToast($"已接入 U 盘：{latest.DisplayTitle}");
         }
         else if (removed && count == 0)
         {
-            UsbPopupCard.Visibility = Visibility.Collapsed;
+            UsbPopup.IsOpen = false;
             ShowToast("U 盘已安全移除");
         }
     }
@@ -601,7 +600,7 @@ public partial class MainWindow : Window
             openBtn.Click += (_, _) =>
             {
                 UsbDriveService.OpenDrive(root);
-                UsbPopupCard.Visibility = Visibility.Collapsed;
+                UsbPopup.IsOpen = false;
             };
             actions.Children.Add(openBtn);
 
@@ -682,7 +681,7 @@ public partial class MainWindow : Window
                         try
                         {
                             ShellIconHelper.LaunchApp(filePath);
-                            UsbPopupCard.Visibility = Visibility.Collapsed;
+                            UsbPopup.IsOpen = false;
                         }
                         catch (Exception ex)
                         {
@@ -718,22 +717,58 @@ public partial class MainWindow : Window
 
     private void OpenThisPc_Click(object sender, RoutedEventArgs e) => ShellIconHelper.OpenThisPc();
 
+    private void UpdatePopupPlacement(System.Windows.Controls.Primitives.Popup popup)
+    {
+        switch (_settings.DockPosition)
+        {
+            case "TopCenter":
+            case "TopLeft":
+            case "TopRight":
+                popup.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+                popup.HorizontalOffset = 0;
+                popup.VerticalOffset = 10;
+                break;
+            case "LeftCenter":
+                popup.Placement = System.Windows.Controls.Primitives.PlacementMode.Right;
+                popup.HorizontalOffset = 10;
+                popup.VerticalOffset = 0;
+                break;
+            case "RightCenter":
+                popup.Placement = System.Windows.Controls.Primitives.PlacementMode.Left;
+                popup.HorizontalOffset = -10;
+                popup.VerticalOffset = 0;
+                break;
+            default: // BottomCenter, BottomLeft, BottomRight, FreeDrag
+                popup.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+                popup.HorizontalOffset = 0;
+                popup.VerticalOffset = -10;
+                break;
+        }
+    }
+
     private void ToggleUsbPopup_Click(object sender, RoutedEventArgs e)
     {
         RefreshUsbDrives(autoShowOnNew: false);
-        UsbPopupCard.Visibility = UsbPopupCard.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-        RepositionDock();
+        if (UsbPopup.IsOpen)
+        {
+            UsbPopup.IsOpen = false;
+        }
+        else
+        {
+            UpdatePopupPlacement(UsbPopup);
+            UsbPopup.IsOpen = true;
+        }
     }
 
     private void RefreshUsb_Click(object sender, RoutedEventArgs e) => RefreshUsbDrives(autoShowOnNew: false);
-    private void CloseUsbPopup_Click(object sender, RoutedEventArgs e) => UsbPopupCard.Visibility = Visibility.Collapsed;
+    private void CloseUsbPopup_Click(object sender, RoutedEventArgs e) => UsbPopup.IsOpen = false;
 
     private void OpenAppSettings_Click(object sender, RoutedEventArgs e) => OpenSettingsDialog(initialTab: 0);
     private void OpenGeneralSettings_Click(object sender, RoutedEventArgs e) => OpenSettingsDialog(initialTab: 1);
 
     private void OpenSettingsDialog(int initialTab)
     {
-        UsbPopupCard.Visibility = Visibility.Collapsed;
+        UsbPopup.IsOpen = false;
         var dlg = new SettingsWindow(_settings, initialTab);
         dlg.SettingsChanged += ApplyAllSettings;
         dlg.ExitRequested += () => Close();
@@ -752,7 +787,7 @@ public partial class MainWindow : Window
     private void CollapseDock_Click(object sender, RoutedEventArgs e)
     {
         _isCollapsed = true;
-        UsbPopupCard.Visibility = Visibility.Collapsed;
+        UsbPopup.IsOpen = false;
         DockBar.Visibility = Visibility.Collapsed;
         SquareCardBar.Visibility = Visibility.Collapsed;
         CollapsedPill.Visibility = Visibility.Visible;
@@ -813,10 +848,10 @@ public partial class MainWindow : Window
     private void ShowToast(string msg)
     {
         ToastText.Text = msg;
-        ToastPill.Visibility = Visibility.Visible;
+        UpdatePopupPlacement(ToastPopup);
+        ToastPopup.IsOpen = true;
         _toastTimer.Stop();
         _toastTimer.Start();
-        RepositionDock();
     }
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
