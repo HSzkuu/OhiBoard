@@ -98,8 +98,7 @@
                             <StackPanel x:Name="PageLayout" Visibility="Visible">
                                 <Grid Margin="0,0,0,8">
                                     <StackPanel>
-                                        <TextBlock Text="可视化工具栏布局与大小调节" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold"/>
-                                        <TextBlock Text="调整下方位置与缩放比例时，预览图与实际白板/展台界面会同步实时生效" Foreground="#64748B" FontSize="10.5" Margin="0,2,0,0"/>
+                                        <TextBlock Text="工具栏布局与大小" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold"/>
                                     </StackPanel>
                                     <Button Content="恢复默认布局" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#334155"
                                             Height="26" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center" Click="ResetLayout_Click"/>
@@ -293,8 +292,7 @@
                             <StackPanel x:Name="PageStartup" Visibility="Collapsed">
                                 <Grid Margin="0,0,0,8">
                                     <StackPanel>
-                                        <TextBlock Text="启动默认画笔与白板配置" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold"/>
-                                        <TextBlock Text="新启动 OhiBoard 时使用以下默认项；打开 .ohib 文件时优先还原该文件配置" Foreground="#64748B" FontSize="10.5" Margin="0,2,0,0"/>
+                                        <TextBlock Text="画笔与书写" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold"/>
                                     </StackPanel>
                                     <Button Content="立即应用到当前" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold"
                                             Height="26" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center" Click="ApplyStartupNow_Click"/>
@@ -397,31 +395,29 @@
                                 </Border>
 
                                 <!-- Writing & Touch Fine Tuning -->
-                                <TextBlock Text="书写手感与触屏手势微调" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,8"/>
+                                <TextBlock Text="触控与手势" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,8"/>
                                 <DockPanel Margin="0,0,0,8">
-                                    <TextBlock Text="笔迹微小消抖强度" Width="116" Foreground="#334155" FontSize="11.5" VerticalAlignment="Center"/>
+                                    <TextBlock Text="笔迹防抖" Width="100" Foreground="#334155" FontSize="11.5" VerticalAlignment="Center"/>
                                     <ComboBox x:Name="CmbStabilizer" Height="28" FontSize="11.5" SelectionChanged="StartupComboChanged">
-                                        <ComboBoxItem Content="关闭（纯原始硬件点位）" Tag="0"/>
-                                        <ComboBoxItem Content="轻微（极低延迟）" Tag="1"/>
-                                        <ComboBoxItem Content="标准（推荐：消抖且保留锋利折角）" Tag="2"/>
-                                        <ComboBoxItem Content="强力（更平滑圆润）" Tag="3"/>
+                                        <ComboBoxItem Content="关闭" Tag="0"/>
+                                        <ComboBoxItem Content="轻微" Tag="1"/>
+                                        <ComboBoxItem Content="标准（推荐）" Tag="2"/>
+                                        <ComboBoxItem Content="强力" Tag="3"/>
                                     </ComboBox>
                                 </DockPanel>
 
-                                <CheckBox x:Name="ChkTwoFingerPan" Content="启用双指漫游与缩放（关闭后可更自由多指同写）" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                <CheckBox x:Name="ChkPinchPanPriority" Content="双指操作优先平移防误缩放（推荐：显著减少移动时误放大/缩小）" FontSize="12" Foreground="#1E293B" Margin="0,3,0,8" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkTwoFingerPan" Content="双指漫游与缩放" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkPinchPanPriority" Content="双指优先平移（防误缩放）" FontSize="12" Foreground="#1E293B" Margin="0,3,0,8" Checked="SettingChanged" Unchecked="SettingChanged"/>
 
-                                <TextBlock x:Name="PalmThreshLabel" Text="手掌橡皮擦触发面积阈值: 32 px" Foreground="#334155" FontSize="11.5" Margin="0,2,0,3"/>
+                                <TextBlock x:Name="PalmThreshLabel" Text="手掌橡皮擦阈值: 32 px" Foreground="#334155" FontSize="11.5" Margin="0,2,0,3"/>
                                 <Slider x:Name="PalmThreshSlider" Minimum="18" Maximum="68" Value="32" ValueChanged="SliderSettingChanged" Margin="0,0,0,2"/>
-                                <TextBlock Text="数值越小越容易触发手掌擦；若大屏手指较粗易误触发，可适当调大。" Foreground="#94A3B8" FontSize="10"/>
                             </StackPanel>
 
                             <!-- ==================== TAB 2: Camera Startup Params & Hardware Gestures ==================== -->
                             <StackPanel x:Name="PageCam" Visibility="Collapsed">
                                 <Grid Margin="0,0,0,8">
                                     <StackPanel>
-                                        <TextBlock Text="展台摄像头启动参数" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold"/>
-                                        <TextBlock Text="配置每次连接展台时默认请求的分辨率、旋转角度、镜像及画质参数" Foreground="#64748B" FontSize="10.5" Margin="0,2,0,0"/>
+                                        <TextBlock Text="展台摄像头" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold"/>
                                     </StackPanel>
                                     <Button Content="立即应用到展台" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold"
                                             Height="26" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center" Click="ApplyCamNow_Click"/>
@@ -463,10 +459,10 @@
                                         </StackPanel>
 
                                         <WrapPanel Margin="0,0,0,6">
-                                            <CheckBox x:Name="ChkCamMirror" Content="启动时默认水平镜像" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                            <CheckBox x:Name="ChkCamMirror" Content="默认水平镜像" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                             <CheckBox x:Name="ChkCamAutoExp" Content="自动曝光" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                             <CheckBox x:Name="ChkCamAutoFocus" Content="自动对焦" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                            <CheckBox x:Name="ChkAutoFitPaper" Content="对焦完成并识别到整张纸后自动满屏缩放" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                            <CheckBox x:Name="ChkAutoFitPaper" Content="自动识纸满屏" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                         </WrapPanel>
 
                                         <Rectangle Height="1" Fill="#E2E8F0" Margin="0,4,0,8"/>
@@ -501,18 +497,18 @@
                                     </StackPanel>
                                 </Border>
 
-                                <TextBlock Text="手势与展台联动" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,8"/>
-                                <CheckBox x:Name="ChkEdgeRight" Content="显示屏幕侧边展台切换按钮（仅点击响应，不触发误滑）" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                <CheckBox x:Name="ChkEdgeBottom" Content="屏幕底部边缘上滑切换展台 / 返回白板" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                <CheckBox x:Name="ChkHwArmLift" Content="高拍展台硬件抬臂自动唤出展台" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                <CheckBox x:Name="ChkHwCloseFold" Content="高拍展台硬件合臂自动返回白板" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                <CheckBox x:Name="ChkCamWarm" Content="切回白板时保持摄像头预热（秒切展台，隐藏时零渲染消耗）" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                <CheckBox x:Name="ChkCamDocked" Content="展台默认以右侧分屏模式展开（与白板同屏）" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <TextBlock Text="手势与联动" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,8"/>
+                                <CheckBox x:Name="ChkEdgeRight" Content="侧边展台切换按钮" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkEdgeBottom" Content="底部上滑切换展台" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkHwArmLift" Content="抬臂自动打开展台" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkHwCloseFold" Content="合臂自动返回白板" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkCamWarm" Content="摄像头后台预热" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <CheckBox x:Name="ChkCamDocked" Content="默认分屏模式" FontSize="12" Foreground="#1E293B" Margin="0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
                             </StackPanel>
 
                             <!-- ==================== TAB 3: ClassIsland IPC & Top HUD ==================== -->
                             <StackPanel x:Name="PageCi" Visibility="Collapsed">
-                                <TextBlock Text="ClassIsland 实时互联 (WS / HTTP / IPC)" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                <TextBlock Text="ClassIsland 互联" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
 
                                 <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="12,9" Margin="0,0,0,12">
                                     <Grid>
@@ -534,7 +530,7 @@
 
                                 <Rectangle Height="1" Fill="#E2E8F0" Margin="0,10"/>
 
-                                <TextBlock Text="白板与展台信息栏（可穿透落笔，不遮挡书写）" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                <TextBlock Text="顶部信息栏" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
                                 <CheckBox x:Name="ChkTopClock" Content="显示当前时间栏" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                 <CheckBox x:Name="ChkClockSec" Content="时间显示秒数 (HH:mm:ss)" FontSize="12" Foreground="#475569" Margin="20,3,0,3" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                 <CheckBox x:Name="ChkClockDate" Content="时间旁显示日期与星期" FontSize="12" Foreground="#475569" Margin="20,3,0,6" Checked="SettingChanged" Unchecked="SettingChanged"/>
@@ -550,139 +546,122 @@
                                 </DockPanel>
                             </StackPanel>
 
-                            <!-- ==================== TAB 4: Fullscreen Anti-Hijack & Maintenance ==================== -->
+                            <!-- ==================== TAB 4: Performance, Update & Debug ==================== -->
                             <StackPanel x:Name="PageSys" Visibility="Collapsed">
-                                <Grid Margin="0,0,0,6">
-                                    <StackPanel>
-                                        <TextBlock Text="跨平台实测性能中心（Intel / AMD / NVIDIA 通用调优）" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold"/>
-                                        <TextBlock Text="使用 OhiBoard 真实笔迹、展台、识纸与多核算法实测打分，支持预设档位与逐项精细调节" Foreground="#64748B" FontSize="10.5" Margin="0,2,0,0"/>
-                                    </StackPanel>
-                                    <Button Content="运行实测性能检测" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold"
-                                            Height="28" Padding="10,2" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center" Click="RunBenchmark_Click"/>
+                                <Grid Margin="0,0,0,10">
+                                    <TextBlock Text="性能调节" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <Button Content="性能检测" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold"
+                                            Height="28" Padding="12,2" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center" Click="RunBenchmark_Click"/>
                                 </Grid>
-
-                                <Border Background="#ECFDF5" BorderBrush="#A7F3D0" BorderThickness="1" CornerRadius="8" Padding="10,6" Margin="0,0,0,10">
-                                    <TextBlock Text="★ 项目核心原则：书写流畅度始终为第一优先级 — 缓存、节能、异步调试日志与插件均不得阻塞主线程落笔渲染。"
-                                               Foreground="#065F46" FontSize="11" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                                </Border>
 
                                 <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
                                     <StackPanel>
                                         <TextBlock x:Name="TxtHardwareDetail" Text="" Foreground="#334155" FontSize="10.5" LineHeight="17" TextWrapping="Wrap" Margin="0,0,0,6"/>
                                         <Border Background="#EFF6FF" BorderBrush="#BFDBFE" BorderThickness="1" CornerRadius="7" Padding="9,6" Margin="0,0,0,10">
-                                            <TextBlock x:Name="TxtBenchmarkSummary" Text="尚未对本设备运行实测评分，点击右上角「运行实测性能检测」获取精准跑分与推荐方案"
+                                            <TextBlock x:Name="TxtBenchmarkSummary" Text="尚未检测，点击右上角「性能检测」自动评估设备"
                                                        Foreground="#1E40AF" FontSize="10.5" LineHeight="16" TextWrapping="Wrap"/>
                                         </Border>
 
                                         <DockPanel Margin="0,0,0,8">
-                                            <TextBlock Text="总体性能档位" Width="112" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock Text="性能档位" Width="88" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                             <ComboBox x:Name="CmbPerformanceMode" Height="28" FontSize="11.5" SelectionChanged="PerformancePresetChanged">
-                                                <ComboBoxItem Content="自动（按本机分辨率、刷新率与实测跑分自适应）" Tag="Auto"/>
-                                                <ComboBoxItem Content="极简节能档（低性能 CPU / 老旧显卡优先流畅）" Tag="UltraLight"/>
-                                                <ComboBoxItem Content="主流均衡档（通用核显 / 日常教学均衡）" Tag="Balanced"/>
-                                                <ComboBoxItem Content="高性能画质档（多核处理器 / 中高阶核显或独显）" Tag="HighPerformance"/>
-                                                <ComboBoxItem Content="满血旗舰档（NVIDIA / AMD RX / Intel Arc 独显）" Tag="Extreme"/>
-                                                <ComboBoxItem Content="自定义微调（下方手动精细配置）" Tag="Custom"/>
+                                                <ComboBoxItem Content="自动推荐" Tag="Auto"/>
+                                                <ComboBoxItem Content="节能流畅" Tag="UltraLight"/>
+                                                <ComboBoxItem Content="均衡" Tag="Balanced"/>
+                                                <ComboBoxItem Content="高性能" Tag="HighPerformance"/>
+                                                <ComboBoxItem Content="旗舰" Tag="Extreme"/>
+                                                <ComboBoxItem Content="自定义" Tag="Custom"/>
                                             </ComboBox>
                                         </DockPanel>
 
                                         <Rectangle Height="1" Fill="#E2E8F0" Margin="0,2,0,8"/>
 
-                                        <!-- Granular Ink & GPU Cache Controls -->
                                         <WrapPanel Margin="0,0,0,6">
-                                            <CheckBox x:Name="ChkEnableInkGpuCache" Content="启用白板笔迹 GPU 纹理缓存（写满不卡）" FontSize="11.5" Foreground="#1E293B" Margin="0,2,14,2" Checked="GranularPerfChanged" Unchecked="GranularPerfChanged"/>
-                                            <CheckBox x:Name="ChkLowLatencyInk" Content="书写同步直刷（超低笔迹延迟）" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,2" Checked="GranularPerfChanged" Unchecked="GranularPerfChanged"/>
+                                            <CheckBox x:Name="ChkEnableInkGpuCache" Content="笔迹硬件缓存" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="GranularPerfChanged" Unchecked="GranularPerfChanged"/>
+                                            <CheckBox x:Name="ChkLowLatencyInk" Content="低延迟书写" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="GranularPerfChanged" Unchecked="GranularPerfChanged"/>
+                                            <CheckBox x:Name="ChkCamPowerSave" Content="展台静止节能" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="GranularPerfChanged" Unchecked="GranularPerfChanged"/>
+                                            <CheckBox x:Name="ChkCamHwMft" Content="展台硬件加速" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="GranularPerfChanged" Unchecked="GranularPerfChanged"/>
+                                            <CheckBox x:Name="ChkSlideAnim" Content="切换过渡动画" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,2" Checked="GranularPerfChanged" Unchecked="GranularPerfChanged"/>
                                         </WrapPanel>
 
-                                        <Grid Margin="0,0,0,6">
+                                        <Grid Margin="0,2,0,6">
                                             <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="112"/>
+                                                <ColumnDefinition Width="74"/>
                                                 <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="92"/>
-                                                <ColumnDefinition Width="110"/>
+                                                <ColumnDefinition Width="74"/>
+                                                <ColumnDefinition Width="120"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Text="缓存显存上限" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
-                                            <ComboBox x:Name="CmbInkCacheTexDim" Grid.Column="1" Height="26" FontSize="11" Margin="0,0,10,0" SelectionChanged="GranularPerfComboChanged">
-                                                <ComboBoxItem Content="1600 px（极省显存 / 老旧核显）" Tag="1600"/>
-                                                <ComboBoxItem Content="2048 px（轻量节能 / 720p-1080p）" Tag="2048"/>
-                                                <ComboBoxItem Content="2560 px（1080p 均衡推荐）" Tag="2560"/>
-                                                <ComboBoxItem Content="3072 px（2K 均衡推荐）" Tag="3072"/>
-                                                <ComboBoxItem Content="3584 px（高清大画幅）" Tag="3584"/>
-                                                <ComboBoxItem Content="4096 px（超高分屏 / 独显满血）" Tag="4096"/>
+                                            <TextBlock Text="缓存上限" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CmbInkCacheTexDim" Grid.Column="1" Height="26" FontSize="11" Margin="0,0,12,0" SelectionChanged="GranularPerfComboChanged">
+                                                <ComboBoxItem Content="1600 px" Tag="1600"/>
+                                                <ComboBoxItem Content="2048 px" Tag="2048"/>
+                                                <ComboBoxItem Content="2560 px" Tag="2560"/>
+                                                <ComboBoxItem Content="3072 px" Tag="3072"/>
+                                                <ComboBoxItem Content="3584 px" Tag="3584"/>
+                                                <ComboBoxItem Content="4096 px" Tag="4096"/>
                                             </ComboBox>
-                                            <TextBlock Grid.Column="2" Text="笔迹采样精度" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="2" Text="采样精度" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
                                             <ComboBox x:Name="CmbInkSpacing" Grid.Column="3" Height="26" FontSize="11" SelectionChanged="GranularPerfComboChanged">
-                                                <ComboBoxItem Content="精细 (0.58px)" Tag="Fine"/>
-                                                <ComboBoxItem Content="标准 (0.75px)" Tag="Standard"/>
-                                                <ComboBoxItem Content="节能 (1.05px)" Tag="PowerSave"/>
+                                                <ComboBoxItem Content="精细" Tag="Fine"/>
+                                                <ComboBoxItem Content="标准" Tag="Standard"/>
+                                                <ComboBoxItem Content="节能" Tag="PowerSave"/>
                                             </ComboBox>
                                         </Grid>
 
-                                        <!-- Granular Camera Power-Save, Scaling, MFT & Vision Controls -->
-                                        <WrapPanel Margin="0,2,0,6">
-                                            <CheckBox x:Name="ChkCamPowerSave" Content="展台静止自动节能（移动瞬时唤醒）" FontSize="11.5" Foreground="#1E293B" Margin="0,2,14,2" Checked="GranularPerfChanged" Unchecked="GranularPerfChanged"/>
-                                            <CheckBox x:Name="ChkCamHwMft" Content="展台硬件解码加速 (QSV/VCN/NVDEC)" FontSize="11.5" Foreground="#1E293B" Margin="0,2,14,2" Checked="GranularPerfChanged" Unchecked="GranularPerfChanged"/>
-                                            <CheckBox x:Name="ChkSlideAnim" Content="白板/展台滑屏过渡动画（跟随屏幕原生刷新率）" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,2" Checked="GranularPerfChanged" Unchecked="GranularPerfChanged"/>
-                                        </WrapPanel>
-
                                         <Grid Margin="0,0,0,6">
                                             <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="112"/>
+                                                <ColumnDefinition Width="74"/>
                                                 <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="92"/>
-                                                <ColumnDefinition Width="110"/>
+                                                <ColumnDefinition Width="74"/>
+                                                <ColumnDefinition Width="120"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Text="静止节能策略" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
-                                            <ComboBox x:Name="CmbCamPowerSaveAgg" Grid.Column="1" Height="26" FontSize="11" Margin="0,0,10,0" SelectionChanged="GranularPerfComboChanged">
-                                                <ComboBoxItem Content="积极（1.5s 降至 2FPS）" Tag="Aggressive"/>
-                                                <ComboBoxItem Content="标准（2.2s 降至 2FPS）" Tag="Standard"/>
-                                                <ComboBoxItem Content="柔和（4.0s 降至 5FPS）" Tag="Gentle"/>
+                                            <TextBlock Text="节能策略" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CmbCamPowerSaveAgg" Grid.Column="1" Height="26" FontSize="11" Margin="0,0,12,0" SelectionChanged="GranularPerfComboChanged">
+                                                <ComboBoxItem Content="积极" Tag="Aggressive"/>
+                                                <ComboBoxItem Content="标准" Tag="Standard"/>
+                                                <ComboBoxItem Content="柔和" Tag="Gentle"/>
                                             </ComboBox>
-                                            <TextBlock Grid.Column="2" Text="识纸视觉精度" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="2" Text="识纸精度" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
                                             <ComboBox x:Name="CmbPaperPrecision" Grid.Column="3" Height="26" FontSize="11" SelectionChanged="GranularPerfComboChanged">
-                                                <ComboBoxItem Content="快速 (180px)" Tag="Fast"/>
-                                                <ComboBoxItem Content="标准 (220px)" Tag="Standard"/>
-                                                <ComboBoxItem Content="高精度 (260px)" Tag="High"/>
+                                                <ComboBoxItem Content="快速" Tag="Fast"/>
+                                                <ComboBoxItem Content="标准" Tag="Standard"/>
+                                                <ComboBoxItem Content="精细" Tag="High"/>
                                             </ComboBox>
                                         </Grid>
 
                                         <Grid>
                                             <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="112"/>
+                                                <ColumnDefinition Width="74"/>
                                                 <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="92"/>
-                                                <ColumnDefinition Width="110"/>
+                                                <ColumnDefinition Width="74"/>
+                                                <ColumnDefinition Width="120"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Text="展台缩放画质" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
-                                            <ComboBox x:Name="CmbCamScaling" Grid.Column="1" Height="26" FontSize="11" Margin="0,0,10,0" SelectionChanged="GranularPerfComboChanged">
-                                                <ComboBoxItem Content="自动跟随档位" Tag="Auto"/>
-                                                <ComboBoxItem Content="极速低开销 (LowQuality)" Tag="LowQuality"/>
-                                                <ComboBoxItem Content="均衡线性 (Linear)" Tag="Linear"/>
-                                                <ComboBoxItem Content="超清文字锐化 (Fant)" Tag="Fant"/>
+                                            <TextBlock Text="缩放画质" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CmbCamScaling" Grid.Column="1" Height="26" FontSize="11" Margin="0,0,12,0" SelectionChanged="GranularPerfComboChanged">
+                                                <ComboBoxItem Content="自动" Tag="Auto"/>
+                                                <ComboBoxItem Content="极速" Tag="LowQuality"/>
+                                                <ComboBoxItem Content="标准" Tag="Linear"/>
+                                                <ComboBoxItem Content="锐利" Tag="Fant"/>
                                             </ComboBox>
-                                            <TextBlock Grid.Column="2" Text="缓存触发笔数" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="2" Text="缓存阈值" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
                                             <ComboBox x:Name="CmbInkCacheMinStrokes" Grid.Column="3" Height="26" FontSize="11" SelectionChanged="GranularPerfComboChanged">
-                                                <ComboBoxItem Content="4 笔（激进）" Tag="4"/>
-                                                <ComboBoxItem Content="8 笔（推荐）" Tag="8"/>
-                                                <ComboBoxItem Content="12 笔（平衡）" Tag="12"/>
-                                                <ComboBoxItem Content="16 笔（高配）" Tag="16"/>
-                                                <ComboBoxItem Content="24 笔（延迟）" Tag="24"/>
+                                                <ComboBoxItem Content="4 笔" Tag="4"/>
+                                                <ComboBoxItem Content="8 笔" Tag="8"/>
+                                                <ComboBoxItem Content="12 笔" Tag="12"/>
+                                                <ComboBoxItem Content="16 笔" Tag="16"/>
+                                                <ComboBoxItem Content="24 笔" Tag="24"/>
                                             </ComboBox>
                                         </Grid>
                                     </StackPanel>
                                 </Border>
 
-                                <TextBlock Text="窗口全屏与防遮挡增强" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                <TextBlock Text="窗口与保存" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                <WrapPanel Margin="0,0,0,8">
+                                    <CheckBox x:Name="ChkStartFs" Content="启动时全屏" FontSize="11.5" Foreground="#1E293B" Margin="0,2,18,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                    <CheckBox x:Name="ChkAntiHijack" Content="弹窗后自动恢复全屏" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                </WrapPanel>
 
-                                <CheckBox x:Name="ChkStartFs" Content="启动时自动进入真全屏（完整覆盖任务栏）" FontSize="12" Foreground="#1E293B" Margin="0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                <CheckBox x:Name="ChkAntiHijack" Content="防弹窗全屏重申（火绒/系统弹窗结束后自动重申全屏，防止 ClassIsland 滞留前台）"
-                                          FontSize="12" Foreground="#1E293B" Margin="0,6" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                <TextBlock Text="建议保持开启：当安全软件弹出摄像头访问提示后，点回白板或展台就绪后会自动触发 Windows 全屏通知，让 ClassIsland 立即自动隐藏。"
-                                           Foreground="#64748B" FontSize="10.5" TextWrapping="Wrap" Margin="20,0,0,12"/>
-
-                                <Rectangle Height="1" Fill="#E2E8F0" Margin="0,4,0,12"/>
-
-                                <TextBlock Text="板书保存目录与自动保存（默认：文档\OhiBoard）" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                <TextBlock Text="板书保存目录" Foreground="#475569" FontSize="11" Margin="0,0,0,4"/>
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
@@ -691,12 +670,12 @@
                                     </Grid.ColumnDefinitions>
                                     <TextBox x:Name="ExportDirBox" Grid.Column="0" Height="28" IsReadOnly="True" Background="#F8FAFC" Foreground="#334155"
                                              BorderBrush="#CBD5E1" BorderThickness="1" Padding="6,2" FontSize="11" VerticalContentAlignment="Center"/>
-                                    <Button Grid.Column="1" Content="更改..." Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="28" Margin="6,0,0,0" Click="PickExportDir_Click"/>
+                                    <Button Grid.Column="1" Content="更改" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="28" Margin="6,0,0,0" Click="PickExportDir_Click"/>
                                     <Button Grid.Column="2" Content="打开" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" Height="28" Margin="4,0,0,0" Click="OpenExportDir_Click"/>
                                 </Grid>
 
-                                <TextBlock Text="展台照片默认保存目录（全幅原图本地相册）" Foreground="#0F172A" FontSize="12" FontWeight="SemiBold" Margin="0,2,0,5"/>
-                                <Grid Margin="0,0,0,10">
+                                <TextBlock Text="展台照片目录" Foreground="#475569" FontSize="11" Margin="0,0,0,4"/>
+                                <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
@@ -704,112 +683,102 @@
                                     </Grid.ColumnDefinitions>
                                     <TextBox x:Name="PhotoDirBox" Grid.Column="0" Height="28" IsReadOnly="True" Background="#F8FAFC" Foreground="#334155"
                                              BorderBrush="#CBD5E1" BorderThickness="1" Padding="6,2" FontSize="11" VerticalContentAlignment="Center"/>
-                                    <Button Grid.Column="1" Content="更改..." Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="28" Margin="6,0,0,0" Click="PickPhotoDir_Click"/>
+                                    <Button Grid.Column="1" Content="更改" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="28" Margin="6,0,0,0" Click="PickPhotoDir_Click"/>
                                     <Button Grid.Column="2" Content="打开" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" Height="28" Margin="4,0,0,0" Click="OpenPhotoDir_Click"/>
                                 </Grid>
 
-                                <CheckBox x:Name="ChkAutoSave" Content="启用定时自动保存（保存至“保存目录\AutoSave”，关闭时自动备份）" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,6" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                 <DockPanel Margin="0,0,0,12">
-                                    <TextBlock Text="自动保存间隔" Width="96" Foreground="#475569" FontSize="11.5" VerticalAlignment="Center"/>
-                                    <Button DockPanel.Dock="Right" Content="打开板书文件库" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold"
+                                    <CheckBox x:Name="ChkAutoSave" Content="定时自动保存" FontSize="11.5" Foreground="#1E293B" VerticalAlignment="Center" Margin="0,0,10,0" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                    <Button DockPanel.Dock="Right" Content="板书文件库" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold"
                                             Height="28" FontSize="11" Margin="8,0,0,0" Click="OpenOhibLibrary_Click"/>
                                     <ComboBox x:Name="CmbAutoSaveInterval" Height="28" FontSize="11.5" SelectionChanged="AutoSaveComboChanged">
                                         <ComboBoxItem Content="每 1 分钟" Tag="1"/>
-                                        <ComboBoxItem Content="每 2 分钟（推荐）" Tag="2"/>
+                                        <ComboBoxItem Content="每 2 分钟" Tag="2"/>
                                         <ComboBoxItem Content="每 5 分钟" Tag="5"/>
                                         <ComboBoxItem Content="每 10 分钟" Tag="10"/>
                                     </ComboBox>
                                 </DockPanel>
 
-                                <TextBlock Text="Debug 调试与全量日志（异步后台落盘，零阻塞书写）" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,6"/>
+                                <TextBlock Text="状态栏与调试" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,6"/>
                                 <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
                                     <StackPanel>
-                                        <CheckBox x:Name="ChkDebugLog" Content="开启全量调试日志（记录启动、硬件、白板、展台、互联与报错至 data\logs\）" FontSize="11.5" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,5" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                        <WrapPanel Margin="18,0,0,6">
-                                            <CheckBox x:Name="ChkDebugLogInk" Content="记录书写 / 触控 / 压感 / 渲染耗时与 GPU 缓存日志" FontSize="11" Foreground="#334155" Margin="0,2,14,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                            <CheckBox x:Name="ChkDebugLogCam" Content="记录展台分辨率 / 静止节能唤醒 / 识纸 / 拍照日志" FontSize="11" Foreground="#334155" Margin="0,2,0,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                        </WrapPanel>
-                                        <CheckBox x:Name="ChkDebugPerfHud" Content="左下角显示实时性能状态栏（FPS / 刷新率 / 书写耗时 / 展台帧率 / 内存，穿透不挡书写）" FontSize="11.5" Foreground="#1E293B" Margin="0,0,0,5" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                        <CheckBox x:Name="ChkDebugPerfHud" Content="左下角性能状态栏（FPS / 刷新率 / 耗时 / 内存）" FontSize="11.5" Foreground="#1E293B" Margin="0,0,0,5" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                         <DockPanel Margin="18,0,0,8">
                                             <TextBlock Text="状态栏大小" Width="74" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
                                             <TextBlock x:Name="TxtDebugPerfHudScale" DockPanel.Dock="Right" Text="100%" Width="42" TextAlignment="Right" Foreground="#2563EB" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                             <Slider x:Name="SldDebugPerfHudScale" Minimum="0.70" Maximum="1.60" Value="1.0" VerticalAlignment="Center" Margin="4,0,6,0" ValueChanged="SliderSettingChanged"/>
                                         </DockPanel>
+                                        <CheckBox x:Name="ChkDebugLog" Content="开启调试日志" FontSize="11.5" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,4" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                        <WrapPanel Margin="18,0,0,8">
+                                            <CheckBox x:Name="ChkDebugLogInk" Content="书写日志" FontSize="11" Foreground="#334155" Margin="0,2,16,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                            <CheckBox x:Name="ChkDebugLogCam" Content="展台日志" FontSize="11" Foreground="#334155" Margin="0,2,0,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                        </WrapPanel>
                                         <TextBlock x:Name="TxtDataRootPath" Text="" Foreground="#64748B" FontSize="10" Margin="0,0,0,8" TextWrapping="Wrap"/>
                                         <WrapPanel>
-                                            <Button Content="打开今日日志文件" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold" Height="27" FontSize="11" Margin="0,2,6,2" Click="OpenTodayLog_Click"/>
-                                            <Button Content="打开 data 数据目录" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="27" FontSize="11" Margin="0,2,6,2" Click="OpenDataRoot_Click"/>
-                                            <Button Content="清空全部日志" Style="{StaticResource DangerPillButtonStyle}" Background="#FEF2F2" Foreground="#DC2626" Height="27" FontSize="11" Margin="0,2,0,2" Click="ClearLogs_Click"/>
+                                            <Button Content="打开今日日志" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold" Height="27" FontSize="11" Margin="0,2,6,2" Click="OpenTodayLog_Click"/>
+                                            <Button Content="打开 data 目录" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="27" FontSize="11" Margin="0,2,6,2" Click="OpenDataRoot_Click"/>
+                                            <Button Content="清空日志" Style="{StaticResource DangerPillButtonStyle}" Background="#FEF2F2" Foreground="#DC2626" Height="27" FontSize="11" Margin="0,2,0,2" Click="ClearLogs_Click"/>
                                         </WrapPanel>
                                     </StackPanel>
                                 </Border>
 
-                                <TextBlock Text="版本更新与国内镜像加速（支持多镜像自动测速与 SHA-256 校验）" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,6"/>
+                                <TextBlock Text="软件更新" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,6"/>
                                 <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
                                     <StackPanel>
                                         <Grid Margin="0,0,0,6">
-                                            <TextBlock x:Name="TxtCurrentVersionEdition" Text="当前版本：v1.9.0" Foreground="#0F172A" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="TxtCurrentVersionEdition" Text="v1.9.0" Foreground="#0F172A" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                                <Button x:Name="BtnProbeMirrors" Content="一键测速全部镜像" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#334155" Height="27" FontSize="11" Margin="0,0,6,0" Click="ProbeMirrors_Click"/>
-                                                <Button x:Name="BtnCheckUpdatesNow" Content="立即检查更新" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold" Height="27" FontSize="11" Click="CheckUpdatesNow_Click"/>
+                                                <Button x:Name="BtnProbeMirrors" Content="镜像测速" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#334155" Height="27" FontSize="11" Margin="0,0,6,0" Click="ProbeMirrors_Click"/>
+                                                <Button x:Name="BtnCheckUpdatesNow" Content="检查更新" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold" Height="27" FontSize="11" Click="CheckUpdatesNow_Click"/>
                                             </StackPanel>
                                         </Grid>
 
-                                        <CheckBox x:Name="ChkAutoCheckUpdates" Content="启动时自动检查新版本（延迟 8 秒后台静默检测，绝不阻塞书写）" FontSize="11.5" Foreground="#1E293B" Margin="0,0,0,7" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                        <CheckBox x:Name="ChkAutoCheckUpdates" Content="启动时自动检查更新" FontSize="11.5" Foreground="#1E293B" Margin="0,0,0,7" Checked="SettingChanged" Unchecked="SettingChanged"/>
 
                                         <DockPanel Margin="0,0,0,6">
-                                            <TextBlock Text="国内加速镜像" Width="88" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <TextBlock Text="下载镜像" Width="74" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
                                             <ComboBox x:Name="CmbUpdateMirror" Height="27" FontSize="11" SelectionChanged="UpdateMirrorComboChanged">
-                                                <ComboBoxItem Content="自动测速优选最快国内镜像（推荐，故障自动切换）" Tag="Auto"/>
-                                                <ComboBoxItem Content="ghfast.top（国内加速 · 推荐）" Tag="ghfast"/>
-                                                <ComboBoxItem Content="gh-proxy.com（国内加速）" Tag="ghproxy_com"/>
-                                                <ComboBoxItem Content="ghproxy.net（国内加速）" Tag="ghproxy_net"/>
-                                                <ComboBoxItem Content="mirror.ghproxy.com（国内加速）" Tag="mirror_ghproxy"/>
-                                                <ComboBoxItem Content="gh.llkk.cc（国内加速）" Tag="gh_llkk"/>
-                                                <ComboBoxItem Content="GitHub 官方直连" Tag="direct"/>
-                                                <ComboBoxItem Content="自定义镜像站 / 校园内网源" Tag="custom"/>
+                                                <ComboBoxItem Content="自动优选国内镜像" Tag="Auto"/>
+                                                <ComboBoxItem Content="ghfast.top" Tag="ghfast"/>
+                                                <ComboBoxItem Content="gh-proxy.com" Tag="ghproxy_com"/>
+                                                <ComboBoxItem Content="ghproxy.net" Tag="ghproxy_net"/>
+                                                <ComboBoxItem Content="mirror.ghproxy.com" Tag="mirror_ghproxy"/>
+                                                <ComboBoxItem Content="gh.llkk.cc" Tag="gh_llkk"/>
+                                                <ComboBoxItem Content="GitHub 直连" Tag="direct"/>
+                                                <ComboBoxItem Content="自定义镜像" Tag="custom"/>
                                             </ComboBox>
                                         </DockPanel>
 
                                         <Grid Margin="0,0,0,6">
                                             <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="88"/>
+                                                <ColumnDefinition Width="74"/>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Text="自定义镜像源" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                            <TextBlock Text="自定义源" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
                                             <TextBox x:Name="TxtCustomMirror" Grid.Column="1" Height="27" Background="White" Foreground="#1E293B"
-                                                     BorderBrush="#CBD5E1" BorderThickness="1" Padding="6,2" FontSize="11" VerticalContentAlignment="Center"
-                                                     ToolTip="可填 GitHub 加速前缀（如 https://my-proxy.example.com/）或自定义 update.json 直链"/>
+                                                     BorderBrush="#CBD5E1" BorderThickness="1" Padding="6,2" FontSize="11" VerticalContentAlignment="Center"/>
                                             <Button Grid.Column="2" Content="保存" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="27" FontSize="11" Margin="6,0,0,0" Click="SaveCustomMirror_Click"/>
                                         </Grid>
 
-                                        <TextBlock x:Name="TxtUpdateMirrorStatus" Text="提示：默认内置 jsDelivr CDN + ghfast / gh-proxy / ghproxy / llkk 等多个国内镜像，支持校园网自定义镜像源。"
-                                                   Foreground="#64748B" FontSize="10.5" LineHeight="16" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="TxtUpdateMirrorStatus" Text="" Foreground="#64748B" FontSize="10.5" LineHeight="16" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </Border>
 
-                                <TextBlock Text="数据目录与系统维护" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                                <WrapPanel Margin="0,0,0,12">
-                                    <Button Content="打开配置目录" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="30" Margin="0,2,6,4" Click="OpenConfigDir_Click"/>
-                                    <Button Content="打开日志目录" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="30" Margin="0,2,6,4" Click="OpenLogsDir_Click"/>
-                                    <Button Content="编辑点名名单" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="30" Margin="0,2,6,4" Click="EditRoster_Click"/>
-                                    <Button Content="恢复全部默认设置" Style="{StaticResource DangerPillButtonStyle}" Background="#FEF2F2" Foreground="#DC2626" Height="30" Margin="0,2,0,4" Click="ResetDefaults_Click"/>
+                                <WrapPanel Margin="0,0,0,10">
+                                    <Button Content="配置目录" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="29" Margin="0,2,6,4" Click="OpenConfigDir_Click"/>
+                                    <Button Content="日志目录" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="29" Margin="0,2,6,4" Click="OpenLogsDir_Click"/>
+                                    <Button Content="点名名单" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="29" Margin="0,2,6,4" Click="EditRoster_Click"/>
+                                    <Button Content="恢复默认设置" Style="{StaticResource DangerPillButtonStyle}" Background="#FEF2F2" Foreground="#DC2626" Height="29" Margin="0,2,0,4" Click="ResetDefaults_Click"/>
                                 </WrapPanel>
 
-                                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="10,8">
-                                    <TextBlock Text="OhiBoard v1.9.0 · .NET 10 ReadyToRun 分层架构版&#x0a;GPU 笔迹缓存加速 · 智能识纸满屏 · 硬件自适应分辨率 · ClassIsland 时间偏移同步 · 原生插件系统"
-                                               Foreground="#64748B" FontSize="11" LineHeight="18"/>
-                                </Border>
+                                <TextBlock Text="OhiBoard v1.9.0" Foreground="#94A3B8" FontSize="10.5" Margin="2,0,0,4"/>
                             </StackPanel>
 
                             <!-- ==================== TAB 5: Third-Party Plugin Manager ==================== -->
                             <StackPanel x:Name="PagePlugins" Visibility="Collapsed">
                                 <Grid Margin="0,0,0,10">
-                                    <StackPanel>
-                                        <TextBlock Text="OhiBoard 插件扩展管理" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold"/>
-                                        <TextBlock Text="将第三方 .NET 10 插件（.dll 或含 plugin.json 的文件夹）放入插件目录即可扩展百宝箱与浮窗工具" Foreground="#64748B" FontSize="10.5" Margin="0,2,0,0" TextWrapping="Wrap"/>
-                                    </StackPanel>
+                                    <TextBlock Text="插件管理" Foreground="#0F172A" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                     <Button Content="重新扫描" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold"
                                             Height="28" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center" Click="ReloadPlugins_Click"/>
                                 </Grid>

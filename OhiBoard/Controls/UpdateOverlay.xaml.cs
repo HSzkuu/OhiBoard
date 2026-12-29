@@ -29,9 +29,9 @@ public partial class UpdateOverlay : UserControl
         _checkResult = result;
         var edition = UpdateService.DetectCurrentEdition();
 
-        TxtTitle.Text = $"发现 OhiBoard v{result.LatestVersion} 新版本";
-        string pubDate = string.IsNullOrWhiteSpace(result.Manifest?.PublishedAt) ? "" : $" · 发布于 {result.Manifest!.PublishedAt[..Math.Min(10, result.Manifest.PublishedAt.Length)]}";
-        TxtSub.Text = $"来源：{result.SourceMirrorName}{pubDate}（支持国内镜像加速与 SHA-256 校验）";
+        TxtTitle.Text = $"发现新版本 v{result.LatestVersion}";
+        string pubDate = string.IsNullOrWhiteSpace(result.Manifest?.PublishedAt) ? "" : $" · {result.Manifest!.PublishedAt[..Math.Min(10, result.Manifest.PublishedAt.Length)]}";
+        TxtSub.Text = $"{result.SourceMirrorName}{pubDate}";
         TxtCurVer.Text = $"当前 v{result.CurrentVersion}";
         TxtNewVer.Text = $"最新 v{result.LatestVersion}";
         TxtEdition.Text = UpdateService.GetEditionDisplayName(edition);

@@ -259,9 +259,9 @@ public partial class SettingsOverlay : UserControl
             SldDebugPerfHudScale.Value = Math.Clamp(s.DebugPerfHudScale, 0.70, 1.60);
             if (TxtDebugPerfHudScale != null) TxtDebugPerfHudScale.Text = $"{SldDebugPerfHudScale.Value * 100:0}%";
         }
-        if (TxtDataRootPath != null) TxtDataRootPath.Text = $"程序数据目录（与 core 同级）：{AppSettings.UserDataRoot}";
+        if (TxtDataRootPath != null) TxtDataRootPath.Text = $"数据目录：{AppSettings.UserDataRoot}";
         if (TxtCurrentVersionEdition != null)
-            TxtCurrentVersionEdition.Text = $"当前版本：v{UpdateService.CurrentVersionString} · {UpdateService.GetEditionDisplayName(UpdateService.DetectCurrentEdition())}";
+            TxtCurrentVersionEdition.Text = $"v{UpdateService.CurrentVersionString} · {UpdateService.GetEditionDisplayName(UpdateService.DetectCurrentEdition())}";
         if (ChkAutoCheckUpdates != null) ChkAutoCheckUpdates.IsChecked = s.AutoCheckUpdates;
         if (CmbUpdateMirror != null) SelectComboByTag(CmbUpdateMirror, s.UpdateMirrorId, 0);
         if (TxtCustomMirror != null) TxtCustomMirror.Text = s.CustomUpdateMirrorUrl ?? "";
@@ -558,7 +558,7 @@ public partial class SettingsOverlay : UserControl
         finally
         {
             BtnProbeMirrors.IsEnabled = true;
-            BtnProbeMirrors.Content = "一键测速全部镜像";
+            BtnProbeMirrors.Content = "镜像测速";
         }
     }
 
@@ -568,12 +568,12 @@ public partial class SettingsOverlay : UserControl
         var b = s.LastBenchmarkResult;
         if (b == null || b.TotalScore <= 0)
         {
-            TxtBenchmarkSummary.Text = "尚未对本设备运行实测评分，点击右上角「运行实测性能检测」使用 OhiBoard 真实算法实测打分并自动调优。";
+            TxtBenchmarkSummary.Text = "尚未检测，点击右上角「性能检测」自动评估设备";
             return;
         }
         TxtBenchmarkSummary.Text =
-            $"上次实测：{b.TotalScore} 分（{b.RecommendedTierLabel} · {b.TestedAt:MM-dd HH:mm}）\n" +
-            $"笔迹渲染 {b.InkRenderScore}分 ({b.InkFrameMs:0.0}ms) · 展台吞吐 {b.VideoPipelineScore}分 ({b.VideoBandwidthGbPerSec:0.0}GB/s) · 智能识纸 {b.PaperVisionScore}分 ({b.PaperDetectMs:0.0}ms) · 多核压缩 {b.CpuComputeScore}分";
+            $"上次检测：{b.TotalScore} 分（{b.RecommendedTierLabel} · {b.TestedAt:MM-dd HH:mm}）\n" +
+            $"书写 {b.LiveInkScore} · 矢量 {b.VectorEngineScore} · GPU {b.GpuRenderScore} · 展台 {b.VideoPipelineScore} · 识纸 {b.PaperVisionScore} · 多核 {b.CpuComputeScore}";
     }
 
     private void RunBenchmark_Click(object sender, RoutedEventArgs e) => RunBenchmarkRequested?.Invoke();
@@ -665,7 +665,7 @@ public partial class SettingsOverlay : UserControl
         if (HudOpacityLabel != null && HudOpacitySlider != null)
             HudOpacityLabel.Text = $"信息栏透明度: {HudOpacitySlider.Value * 100:0}%";
         if (PalmThreshLabel != null && PalmThreshSlider != null)
-            PalmThreshLabel.Text = $"手掌橡皮擦触发面积阈值: {PalmThreshSlider.Value:0} px";
+            PalmThreshLabel.Text = $"手掌橡皮擦阈值: {PalmThreshSlider.Value:0} px";
         if (TxtDebugPerfHudScale != null && SldDebugPerfHudScale != null)
             TxtDebugPerfHudScale.Text = $"{SldDebugPerfHudScale.Value * 100:0}%";
         WriteBackAndNotify();

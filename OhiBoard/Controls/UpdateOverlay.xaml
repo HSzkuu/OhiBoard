@@ -20,8 +20,8 @@
                             <local:LucideIcon Kind="Download" Width="18" Height="18" Foreground="#2563EB"/>
                         </Border>
                         <StackPanel VerticalAlignment="Center">
-                            <TextBlock x:Name="TxtTitle" Text="发现 OhiBoard 新版本" Foreground="#0F172A" FontSize="15.5" FontWeight="SemiBold"/>
-                            <TextBlock x:Name="TxtSub" Text="支持国内多镜像加速下载与 SHA-256 完整性校验" Foreground="#64748B" FontSize="11" Margin="0,2,0,0"/>
+                            <TextBlock x:Name="TxtTitle" Text="发现新版本" Foreground="#0F172A" FontSize="15.5" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="TxtSub" Text="支持国内镜像加速下载" Foreground="#64748B" FontSize="11" Margin="0,2,0,0"/>
                         </StackPanel>
                     </StackPanel>
                     <Button x:Name="BtnCloseTop" Style="{StaticResource DangerPillButtonStyle}" MinWidth="28" Height="28" HorizontalAlignment="Right" VerticalAlignment="Top" Click="Close_Click">
@@ -60,14 +60,14 @@
                 <DockPanel Margin="0,0,0,12">
                     <TextBlock Text="下载线路" Width="62" Foreground="#475569" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     <ComboBox x:Name="CmbModalMirror" Height="28" FontSize="11.5" SelectionChanged="MirrorCombo_SelectionChanged">
-                        <ComboBoxItem Content="自动测速优选国内镜像（推荐，失败自动切换）" Tag="Auto"/>
-                        <ComboBoxItem Content="ghfast.top（国内加速）" Tag="ghfast"/>
-                        <ComboBoxItem Content="gh-proxy.com（国内加速）" Tag="ghproxy_com"/>
-                        <ComboBoxItem Content="ghproxy.net（国内加速）" Tag="ghproxy_net"/>
-                        <ComboBoxItem Content="mirror.ghproxy.com（国内加速）" Tag="mirror_ghproxy"/>
-                        <ComboBoxItem Content="gh.llkk.cc（国内加速）" Tag="gh_llkk"/>
-                        <ComboBoxItem Content="GitHub 官方直连" Tag="direct"/>
-                        <ComboBoxItem Content="自定义镜像站" Tag="custom"/>
+                        <ComboBoxItem Content="自动优选国内镜像" Tag="Auto"/>
+                        <ComboBoxItem Content="ghfast.top" Tag="ghfast"/>
+                        <ComboBoxItem Content="gh-proxy.com" Tag="ghproxy_com"/>
+                        <ComboBoxItem Content="ghproxy.net" Tag="ghproxy_net"/>
+                        <ComboBoxItem Content="mirror.ghproxy.com" Tag="mirror_ghproxy"/>
+                        <ComboBoxItem Content="gh.llkk.cc" Tag="gh_llkk"/>
+                        <ComboBoxItem Content="GitHub 直连" Tag="direct"/>
+                        <ComboBoxItem Content="自定义镜像" Tag="custom"/>
                     </ComboBox>
                 </DockPanel>
 

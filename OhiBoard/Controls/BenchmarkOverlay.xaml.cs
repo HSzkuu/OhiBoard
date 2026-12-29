@@ -24,8 +24,8 @@ public partial class BenchmarkOverlay : UserControl
         _settings = settings;
         _latestResult = null;
         TxtHwSummary.Text = SystemPerformanceProfiler.Current.DetailedSummaryText;
-        HeaderTitle.Text = "检测到新设备 · 性能实测向导";
-        HeaderSub.Text = "使用 OhiBoard 真实算法实测打分，自动为您调优白板、展台与识纸性能";
+        HeaderTitle.Text = "新设备性能检测";
+        HeaderSub.Text = "6 项实测评分 · 自动匹配最佳档位";
         PromptPanel.Visibility = Visibility.Visible;
         RunningPanel.Visibility = Visibility.Collapsed;
         ResultPanel.Visibility = Visibility.Collapsed;
@@ -38,8 +38,8 @@ public partial class BenchmarkOverlay : UserControl
         _settings = settings;
         _latestResult = null;
         TxtHwSummary.Text = SystemPerformanceProfiler.Current.DetailedSummaryText;
-        HeaderTitle.Text = "OhiBoard 硬件实测性能检测";
-        HeaderSub.Text = "正在使用真实白板与展台算法评估本机综合性能";
+        HeaderTitle.Text = "设备性能检测";
+        HeaderSub.Text = "6 项实测评分 · 自动匹配最佳档位";
         Visibility = Visibility.Visible;
         _ = RunBenchmarkAsync();
     }
@@ -54,7 +54,7 @@ public partial class BenchmarkOverlay : UserControl
         RunningPanel.Visibility = Visibility.Visible;
         BenchProgressBar.Value = 4;
         TxtProgressPct.Text = "4%";
-        TxtProgressStage.Text = "正在初始化 OhiBoard 性能实测引擎...";
+        TxtProgressStage.Text = "准备检测...";
 
         try
         {
@@ -96,37 +96,47 @@ public partial class BenchmarkOverlay : UserControl
         PromptPanel.Visibility = Visibility.Collapsed;
         ResultPanel.Visibility = Visibility.Visible;
 
+        var prof = SystemPerformanceProfiler.Current;
+        bool isHighRes = prof.Display.PhysicalHeight >= 1400;
+        bool isLowRes = prof.Display.PhysicalHeight <= 900;
+
         TxtTotalScore.Text = rec.TotalScore.ToString();
         TxtRecTier.Text = rec.RecommendedTierLabel;
         TxtRecDesc.Text = rec.RecommendedTier switch
         {
-            "Extreme" => "推荐：2592×1944 展台 · 4096px 显存缓存 · 超清缩放",
-            "HighPerformance" => "推荐：2048×1536 展台 · 3584px 显存缓存 · 精细采样",
-            "UltraLight" => "推荐：1280×960 展台 · 2048px 缓存 · 激进静止节能",
-            _ => "推荐：1600×1200 展台 · 3072px 缓存 · 均衡静止节能"
+            "Extreme" => $"推荐：{(isHighRes ? "2592×1944" : "2048×1536")} 展台 · {(isHighRes ? "4096" : "3584")}px 缓存",
+            "HighPerformance" => $"推荐：{(isLowRes ? "1600×1200" : "2048×1536")} 展台 · {(isHighRes ? "3584" : "3072")}px 缓存",
+            "UltraLight" => $"推荐：1280×960 展台 · {(isLowRes ? "1600" : "2048")}px 缓存",
+            _ => $"推荐：{(isLowRes ? "1280×960" : "1600×1200")} 展台 · {(isHighRes ? "3072" : "2560")}px 缓存"
         };
 
-        TxtInkScore.Text = $"{rec.InkRenderScore} 分";
-        BarInk.Value = Math.Min(1000, rec.InkRenderScore);
-        TxtInkDetail.Text = $"500 笔 1080p 渲染：{rec.InkFrameMs:0.0} ms";
+        TxtLiveInkScore.Text = $"{rec.LiveInkScore} 分";
+        BarLiveInk.Value = Math.Min(1000, rec.LiveInkScore);
+        TxtLiveInkDetail.Text = $"单笔构图 {rec.LiveStrokeMs:0.00} ms · 活笔实时响应";
+
+        TxtVectorScore.Text = $"{rec.VectorEngineScore} 分";
+        BarVector.Value = Math.Min(1000, rec.VectorEngineScore);
+        TxtVectorDetail.Text = $"500笔建图 {rec.VectorBuildMs:0.0} ms · 擦除 {rec.EraserSweepMs:0.00} ms";
+
+        TxtGpuScore.Text = $"{rec.GpuRenderScore} 分";
+        BarGpu.Value = Math.Min(1000, rec.GpuRenderScore);
+        string tierTag = rec.GpuRenderTier >= 2 ? "硬件加速" : (rec.GpuRenderTier == 1 ? "部分加速" : "软件渲染");
+        TxtGpuDetail.Text = $"{tierTag} · {rec.GpuCompositingFps:0} FPS ({rec.GpuFrameMs:0.0} ms)";
 
         TxtVideoScore.Text = $"{rec.VideoPipelineScore} 分";
         BarVideo.Value = Math.Min(1000, rec.VideoPipelineScore);
-        TxtVideoDetail.Text = $"带宽 {rec.VideoBandwidthGbPerSec:0.0} GB/s · 移动检测 {rec.VideoMotionMs:0.00} ms";
+        TxtVideoDetail.Text = $"带宽 {rec.VideoBandwidthGbPerSec:0.0} GB/s · 移动 {rec.VideoMotionMs:0.00} ms · 对焦 {rec.VideoFocusMs:0.0} ms";
 
         TxtPaperScore.Text = $"{rec.PaperVisionScore} 分";
         BarPaper.Value = Math.Min(1000, rec.PaperVisionScore);
-        TxtPaperDetail.Text = $"单次完整识纸：{rec.PaperDetectMs:0.0} ms";
+        TxtPaperDetail.Text = $"单次识纸 {rec.PaperDetectMs:0.0} ms";
 
         TxtCpuScore.Text = $"{rec.CpuComputeScore} 分";
         BarCpu.Value = Math.Min(1000, rec.CpuComputeScore);
-        TxtCpuDetail.Text = $"多核 + 500 笔压缩：{rec.OhibSaveMs:0.0} ms";
+        TxtCpuDetail.Text = $"多核 {rec.MultiCoreMs:0.0} ms · 打包 {rec.OhibSaveMs:0.0} ms";
     }
 
-    private void StartBenchmark_Click(object sender, RoutedEventArgs e)
-    {
-        _ = RunBenchmarkAsync();
-    }
+    private void StartBenchmark_Click(object sender, RoutedEventArgs e) => _ = RunBenchmarkAsync();
 
     private void ApplyRecommended_Click(object sender, RoutedEventArgs e)
     {
@@ -136,7 +146,7 @@ public partial class BenchmarkOverlay : UserControl
             _settings.Save();
             Visibility = Visibility.Collapsed;
             BenchmarkApplied?.Invoke();
-            ToastMessage?.Invoke($"已应用实测推荐配置（{_latestResult.TotalScore} 分 · {_latestResult.RecommendedTierLabel}）");
+            ToastMessage?.Invoke($"已应用推荐配置（{_latestResult.TotalScore} 分 · {_latestResult.RecommendedTierLabel}）");
         }
         else
         {
@@ -149,7 +159,7 @@ public partial class BenchmarkOverlay : UserControl
         Visibility = Visibility.Collapsed;
         BenchmarkApplied?.Invoke();
         if (_latestResult != null)
-            ToastMessage?.Invoke($"已保存本机性能检测结果（{_latestResult.TotalScore} 分）");
+            ToastMessage?.Invoke($"已保存检测分数（{_latestResult.TotalScore} 分）");
     }
 
     private void DontAskAgain_Click(object sender, RoutedEventArgs e)

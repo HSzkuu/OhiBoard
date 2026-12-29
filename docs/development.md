@@ -1,128 +1,128 @@
 # OhiBoard 开发者指南
 
-本指南涵盖开发环境配置、仓库目录说明、各子项目编译打包命令、调试技巧与代码贡献规范。
+本指南涵盖开发环境配置、核心架构原则、仓库目录说明、编译打包流程与调试排障规范。更多面向协作者与 AI 助手的硬性开发约束请同步参阅仓库根目录的 [`AGENTS.md`](../AGENTS.md)。
 
 ---
 
-## 1. 环境准备
+## 1. 核心架构与产品原则
+
+1. **书写流畅度为第一优先级（Writing Smoothness First）**
+   - 任何新功能、缓存机制、展台渲染、插件回调、调试日志或自动更新，均不得阻塞 UI/触控主线程。
+   - 活笔热路径采用按屏幕刷新率动态适配的同步直刷间隔（`>=120Hz` 为 `2.5ms`，`60Hz` 为 `4.0ms`，低配节能档为 `5.5ms`）；已提交笔迹使用 GPU `BitmapCache` 硬件合成，写满整屏保持 O(1) 渲染开销。
+   - 严禁在常驻或动画容器（`MainDock`、`PageBar`、`CameraFullscreenHost` 等）上使用软件 `DropShadowEffect`。
+2. **面向终端用户的极简 UI 文案**
+   - 终端用户为教室一线教师而非开发者：所有设置项、开关、弹窗文字保持简短直观，避免在界面上堆砌技术术语（如 `WS/HTTP/IPC`、`SHA-256`、`ReadyToRun`、`QSV/VCN/NVDEC`、`BitmapCache` 等）或大段解释说明，技术原理统一沉淀在本文档与 `AGENTS.md`。
+3. **全配置 / 全分辨率 / 原生高刷自适应**
+   - 不预设 4K 或 60Hz：通过 Win32 `EnumDisplaySettings` + DXGI 1.1 自动识别本机分辨率（720p~4K）、DPI 与原生刷新率（60~240Hz+）。
+   - `App.xaml.cs` 在启动时将 WPF `Timeline.DesiredFrameRateProperty` 覆写为显示器原生刷新率，解除 WPF 默认的 60FPS 动画上限。
+   - 性能实测引擎（`OhiBoardBenchmarkEngine`）包含 6 项真实工作负载（实时书写 1€ 构图、500 笔矢量构建与局部擦除、真实 DirectX GPU 合成与显存能力、展台帧吞吐/静止检测/对焦清晰度、完整识纸视觉、多核并行与 `.ohib` 压缩）。注意不可使用 WPF `RenderTargetBitmap` 测试 GPU，因其走单线程 CPU 软件光栅化。
+4. **统一 `data\` 数据目录（零 AppData 污染）**
+   - 所有配置、日志、用户插件、插件持久化数据及更新缓存均统一保存在与 `core\` 同级的 `<InstallRoot>\data\` 目录下；仅当程序所在介质只读时回退 `%LOCALAPPDATA%\OhiBoard`。
+   - 安装器（`InstallerProgram.cs`）在安装后自动对 `data\` 与 `plugins\` 授予 `BUILTIN\Users` 读写权限（`icacls *S-1-5-32-545:(OI)(CI)M`），确保 `Program Files` 下普通账户无障碍写入。
+
+---
+
+## 2. 环境准备
 
 | 依赖 | 最低要求 | 说明 |
 | :--- | :--- | :--- |
 | **操作系统** | Windows 10 21H2+ / Windows 11 (x64) | 需 WPF Desktop & Media Foundation 支持 |
-| **.NET SDK** | **.NET 10.0 SDK** (`net10.0-windows`) | 编译主程序、示例插件与 ReadyToRun 发布 |
-| **.NET Framework 4.x** | 系统自带 `csc.exe` (`.NET 4.0.30319`) | 编译轻量级根目录启动器 `OhiBoardLauncher.exe` 与安装包 `OhiBoard-Setup.exe` |
+| **.NET SDK** | **.NET 10.0 SDK** (`net10.0-windows`) | 编译主程序、OhiDesktop、示例插件与 ReadyToRun 发布 |
+| **.NET Framework 4.x** | 系统自带 `csc.exe` (`.NET 4.0.30319`) | 编译轻量根目录启动器 `OhiBoardLauncher.exe` 与安装包向导 |
 | **IDE（可选）** | Visual Studio 2022+ / JetBrains Rider / VS Code | 推荐搭配 C# Dev Kit |
 
-> 若 `.NET 10 SDK` 安装在自定义路径，可设置环境变量 `DOTNET_SDK10_ROOT` 供 `OhiBoardInstaller/pack_payload.ps1` 自动定位运行时。
+> 若 `.NET 10 SDK` 安装在自定义路径，可设置环境变量 `DOTNET_SDK10_ROOT` 供打包脚本自动定位运行时。
 
 ---
 
-## 2. 项目模块总览
+## 3. 项目模块总览
 
 ```text
 OhiBoard/
+├── AGENTS.md                       # 项目级架构约束与编码/UI 规范
+├── update.json                     # 发行版本清单（含体积与 SHA-256，供国内 CDN 镜像更新）
 ├── OhiBoard/                       # 主程序（.NET 10 WPF）
-│   ├── App.xaml / App.xaml.cs      # 全局扁平化样式系统（shadcn/Fluent 2）与子目录 DLL 探测初始化器
-│   ├── MainWindow.xaml(.cs)        # 主窗口：真全屏防遮挡、手势切换、动态工具栏布局、自动保存、插件宿主
+│   ├── App.xaml / App.xaml.cs      # 全局扁平样式、子目录 DLL 探测、原生高刷动画解锁
+│   ├── MainWindow.xaml(.cs)        # 主窗口：真全屏、手势切换、左下角实时 FPS HUD、插件宿主
 │   ├── Controls/
-│   │   ├── InfiniteBoardCanvas.cs  # O(1) GPU 保留图层无限画布 + 6 笔触 + 1€ 消抖 + 局部擦除
-│   │   ├── CameraStageControl.*    # 展台舞台：4:3 优先采集、360° 笔迹随动、画质控制、拍照相册
-│   │   ├── SettingsOverlay.*       # 6 标签可视化定制设置中心（含 16:9 实时布局预览）
-│   │   ├── OhibLibraryOverlay.*    # 软件内 .ohib 可视化文件库（读取封面与页数）
-│   │   ├── ColorPickerPopup.*      # 极简二级选色 + 折叠三级 2D HSV 调色盘
-│   │   ├── BrushPickerStrip.*      # 6 种 Procreate 风格笔刷选择器
-│   │   ├── EraserPopover.*         # 可视化橡皮大小 + 滑动清屏
-│   │   ├── ClassroomWidgetsOverlay.* # 悬浮计时器 / 随机点名 / 互动直尺
-│   │   ├── TeachingToolsOverlay.*  # 聚光灯 / 教学遮幕 / 分屏对比
-│   │   └── LucideIcon.cs           # 内置 MIT 开源 Lucide 24×24 矢量图标引擎
+│   │   ├── InfiniteBoardCanvas.cs  # O(1) GPU 缓存无限画布 + 6 笔触 + 1€ 消抖 + 局部擦除
+│   │   ├── CameraStageControl.*    # 展台：4:3 优先、360° 笔迹随动、全幅拍照相册、静止节能
+│   │   ├── SettingsOverlay.*       # 6 标签设置中心（布局预览 / 画笔 / 展台 / 课表 / 性能调试更新 / 插件）
+│   │   ├── BenchmarkOverlay.*      # 6 项真实算法性能实测向导
+│   │   ├── UpdateOverlay.*         # 国内多镜像自动更新弹窗
+│   │   ├── OhibLibraryOverlay.*    # 软件内 .ohib 可视化文件库
+│   │   └── ...                     # 颜色/笔刷/橡皮弹窗、课堂小工具、教学遮幕、Lucide 图标引擎
 │   ├── Hardware/
-│   │   ├── MediaFoundationCamera.cs # 零依赖原生 COM/MTA Media Foundation 采集器
-│   │   └── SunplusUvcMonitor.cs    # 凌阳 UVC 展台抬臂/合臂与机身按键硬件监听
+│   │   ├── SystemPerformanceProfiler.cs # DXGI 1.1 + Display Hz/DPI 全硬件与屏幕画像
+│   │   ├── OhiBoardBenchmarkEngine.cs   # 6 项真实工作负载性能评估引擎
+│   │   ├── PaperAutoFitDetector.cs      # 形态学闭运算 + 凸包 + 旋转卡壳识纸满屏
+│   │   ├── MediaFoundationCamera.cs     # 零依赖原生 COM/MTA Media Foundation 采集器
+│   │   └── SunplusUvcMonitor.cs         # 凌阳 UVC 展台抬臂/合臂监听
 │   ├── Models/
-│   │   ├── AppSettings.cs          # 原子防抖配置持久化（%LOCALAPPDATA%\OhiBoard\config\settings.json）
+│   │   ├── AppSettings.cs          # 配置持久化（<InstallRoot>\data\config\settings.json）
 │   │   └── BoardModels.cs          # BoardPage / StrokeItem / BoardImageItem / BrushStyle
-│   ├── Plugins/
-│   │   ├── IOhiBoardPlugin.cs      # 公开插件 SDK 接口定义
-│   │   └── PluginManager.cs        # 隔离 AssemblyLoadContext 插件发现、启停与热重载
+│   ├── Plugins/                    # Plugin SDK v2.0 与隔离 AssemblyLoadContext 宿主
 │   └── Services/
-│       ├── ClassIslandBridge.cs    # WS → HTTP → IPC 三层 ClassIsland 实时同步客户端
+│       ├── OhiBoardDebugLogger.cs  # 无锁异步后台全量调试日志（写入 data\logs\）
+│       ├── UpdateService.cs        # 国内多镜像测速、自动故障切换、SHA-256 校验与三版本自更新
+│       ├── ClassIslandBridge.cs    # WS → HTTP → IPC 三层 ClassIsland 实时同步
 │       └── OhibDocumentService.cs  # .ohib ZIP 容器原子读写引擎
+├── OhiDesktop/                     # 教室桌面悬浮小组件（配置同落 <InstallRoot>\data\config\）
 ├── OhiBoard.ClassIslandPlugin/     # ClassIsland 2.0/2.1 官方兼容插件（.cipx）
 ├── CustomOneKeyStart/              # 独立 Windows 硬件监听服务（展台抬臂自启）
-├── OhiBoardInstaller/              # 安装向导 + 根目录零 DLL 分层打包脚本
-├── samples/OhiBoard.SamplePlugin/  # 官方 OhiBoard 插件开发模板
-└── docs/                           # 技术架构、插件 SDK 与文件格式文档
+├── OhiBoardInstaller/              # 高 DPI 安装向导、根目录零 DLL 分层打包与全版本构建脚本
+├── samples/OhiBoard.SamplePlugin/  # 官方 Plugin SDK v2.0 示例插件模板
+└── docs/                           # 架构、开发、插件 SDK 与 .ohib 格式规范文档
 ```
 
 ---
 
-## 3. 编译与打包命令
+## 4. 编译与一键打包
 
-### 3.1 开发运行主程序
+### 4.1 开发运行主程序
 
 ```powershell
 dotnet run --project OhiBoard\OhiBoard.csproj
-```
-
-若需要直接进入展台调试，或指定打开某个 `.ohib` 文件：
-
-```powershell
+# 直接进入展台或打开指定 .ohib：
 dotnet run --project OhiBoard\OhiBoard.csproj -- --camera
 dotnet run --project OhiBoard\OhiBoard.csproj -- "C:\path\to\demo.ohib"
 ```
 
-### 3.2 发布分层便携版与 Windows 安装包
+### 4.2 一键构建全套 4 个发行产物 + `update.json`
 
 ```powershell
-# 1. ReadyToRun 预编译发布（框架依赖模式，打包脚本会统一组装精简 runtime\）
-dotnet publish OhiBoard\OhiBoard.csproj -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -o OhiBoard\dist-net10-win-x64
-
-# 2. 执行分层打包（生成 OhiBoard\dist-clean\ 便携版 + OhiBoardInstaller\output\OhiBoard-Setup-1.8.0.exe）
-OhiBoardInstaller\build_installer.bat
+powershell -ExecutionPolicy Bypass -File OhiBoardInstaller\build_release_all.ps1
 ```
 
-打包完成后，`OhiBoard\dist-clean\` 与安装目标目录保持**根目录零 DLL**：
+该脚本会依次编译并输出至 `OhiBoardInstaller\output\`：
+1. `OhiBoard.ClassIslandPlugin-<ver>.cipx`（ClassIsland 2.x 互联插件）
+2. `OhiBoard-Setup-<ver>.exe`（标准安装版：含 OhiBoard + OhiDesktop + 抬臂服务 + `data\` 权限初始化）
+3. `OhiBoard-Portable-<ver>-win-x64.zip`（绿色便携版：根目录零 DLL，内置 `data\` 目录）
+4. `OhiBoard-SingleFile-<ver>-win-x64.exe`（单文件独立版）
+5. `update.json`（自动计算全部包体大小与 SHA-256 并同步到仓库根目录）
+
+安装/便携目录结构（根目录零 DLL）：
 
 ```text
 OhiBoard/
 ├── OhiBoard.exe        # 极速原生启动器（仅拉起 runtime\OhiBoard.exe）
-├── core/               # OhiBoard.dll + deps/runtimeconfig
-├── libs/               # 第三方依赖（如 ClassIsland.Shared.IPC.dll）
+├── OhiDesktop.exe      # 可选教室桌面小组件
+├── core/               # OhiBoard.dll / OhiDesktop.dll + deps/runtimeconfig
+├── data/               # 统一用户数据目录（config/ logs/ plugins/ plugin-configs/ updates/）
+├── libs/               # 第三方依赖库（通过 ModuleInitializer 探测加载）
+├── plugins/            # 程序级第三方插件目录
 ├── runtime/            # 精简 .NET 10 WindowsDesktop 运行时 + 重定向 apphost
-├── plugins/            # 第三方 OhiBoard 插件放置目录
 ├── service/            # CustomOneKeyStart 硬件自启服务
 └── docs/               # 使用说明
 ```
 
-### 3.3 编译 ClassIsland 2.x 互联插件
-
-```powershell
-dotnet build OhiBoard.ClassIslandPlugin\OhiBoard.ClassIslandPlugin.csproj -c Release
-# 生成产物：OhiBoard.ClassIslandPlugin\cipx\OhiBoard.ClassIslandPlugin.cipx
-```
-
-### 3.4 编译官方示例插件
-
-```powershell
-dotnet build samples\OhiBoard.SamplePlugin\OhiBoard.SamplePlugin.csproj -c Release
-# 将输出目录的 OhiBoard.SamplePlugin.dll 与 plugin.json 复制到 %LOCALAPPDATA%\OhiBoard\plugins\SamplePlugin\
-```
-
 ---
 
-## 4. 调试与日志排障
+## 5. 调试、日志与自动更新协议
 
-- **崩溃日志**：`%LOCALAPPDATA%\OhiBoard\logs\OhiBoard_crash.log`（所有未捕获 UI / AppDomain 异常均自动记录完整堆栈）。
-- **配置文件**：`%LOCALAPPDATA%\OhiBoard\config\settings.json`（若安装目录下存在可写的 `config\` 文件夹，则自动切换为便携模式）。
-- **便携测试**：每次修改 UI/XAML 后，建议直接运行 `OhiBoard\dist-clean\OhiBoard.exe` 验证分层加载与 `[ModuleInitializer]` 依赖探测是否正常。
-- **高帧率性能红线**：
-  - 严禁在 `MainDock`、`PageBar`、`CameraFullscreenHost` 等常驻或动画元素上使用 `DropShadowEffect`（4K 核显上软件阴影会严重拖慢帧率）。
-  - 所有自定义控件样式集中在 `App.xaml` 统一维护，确保扁平一致与低开销。
-
----
-
-## 5. 贡献规范
-
-1. 从 `main` 拉取功能分支（如 `feat/my-feature` 或 `fix/bug-desc`）。
-2. 遵循现有 C# 13 / .NET 10 风格，确保 `dotnet publish -c Release` 零警告、零错误。
-3. 涉及窗口全屏、触屏输入或摄像头采集的改动，请在 Windows 真机触屏/高分屏下完成冒烟测试后再提交 Pull Request。
+- **全量调试日志**：在设置开启「开启调试日志」后，无锁异步写入 `<InstallRoot>\data\logs\OhiBoard_debug_yyyyMMdd.log`（含启动、硬件、落笔/活笔冲刷/抬笔耗时、GPU 缓存状态、展台分辨率/节能/识纸/拍照与更新记录；单文件 20MB 软轮转）。
+- **崩溃日志**：`<InstallRoot>\data\logs\OhiBoard_crash.log`。
+- **实时性能状态栏**：开启「左下角性能状态栏」后挂载 `CompositionTarget.Rendering` 实测渲染 FPS、帧耗时、活笔/抬笔延迟、GPU 缓存状态、展台实时帧率与内存；关闭时自动解绑确保零开销。
+- **国内多镜像更新协议**：
+  - 版本检查依次尝试 `fastly.jsdelivr.net`、`gcore.jsdelivr.net`、`testingcf.jsdelivr.net` 与多个国内代理镜像读取 `update.json`，最后回退 GitHub Releases API。
+  - 二进制下载支持并发测速择优、自动剔除代理 HTML 错误页、强制 SHA-256 校验及失败自动切下一个镜像；绿色便携版自更新时仅覆盖程序目录并完整保留 `data\` 与用户 `plugins\`。

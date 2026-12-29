@@ -6,7 +6,6 @@ using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using OhiBoard.Models;
 
 namespace OhiBoard.Hardware;
@@ -16,33 +15,52 @@ public sealed class BenchmarkResultRecord
     public string HardwareId { get; set; } = "";
     public string CpuName { get; set; } = "";
     public string GpuName { get; set; } = "";
+    public string DisplaySummary { get; set; } = "";
     public double TotalRamGb { get; set; }
     public DateTime TestedAt { get; set; } = DateTime.Now;
 
+    // 6-stage detailed scores (each 50..1200)
     public int TotalScore { get; set; }
-    public int InkRenderScore { get; set; }
+    public int LiveInkScore { get; set; }
+    public int VectorEngineScore { get; set; }
+    public int GpuRenderScore { get; set; }
     public int VideoPipelineScore { get; set; }
     public int PaperVisionScore { get; set; }
     public int CpuComputeScore { get; set; }
 
+    // Legacy compatibility alias
+    public int InkRenderScore { get; set; }
+
+    // Granular real-world metrics
+    public double LiveStrokeMs { get; set; }
+    public double VectorBuildMs { get; set; }
+    public double EraserSweepMs { get; set; }
+    public int GpuRenderTier { get; set; }
+    public double GpuCompositingFps { get; set; }
+    public double GpuFrameMs { get; set; }
     public double InkFrameMs { get; set; }
     public double VideoBandwidthGbPerSec { get; set; }
     public double VideoMotionMs { get; set; }
+    public double VideoFocusMs { get; set; }
     public double PaperDetectMs { get; set; }
+    public double MultiCoreMs { get; set; }
     public double OhibSaveMs { get; set; }
 
     public string RecommendedTier { get; set; } = "Balanced"; // UltraLight | Balanced | HighPerformance | Extreme
-    public string RecommendedTierLabel { get; set; } = "主流均衡档";
+    public string RecommendedTierLabel { get; set; } = "均衡";
 }
 
 public sealed record BenchmarkProgress(int StageIndex, int TotalStages, string StageTitle, double Percent);
 
 /// <summary>
-/// Real-workload performance benchmark using OhiBoard's actual production algorithms (2~3 seconds):
-/// 1. Ink &amp; GPU Vector Rasterization (500-stroke / 10,000-pt spline + WPF RenderTargetBitmap 1080p)
-/// 2. Camera Frame Pipeline (1600x1200 BGRA32 memory copy + 48x36 tile motion + Laplacian focus metric)
-/// 3. Paper Recognition Vision (full PaperAutoFitDetector minAreaRect + text-line projection)
-/// 4. Multi-Core Spline Math &amp; .ohib ZIP/JSON Compression Throughput
+/// 6-stage real-workload benchmark using OhiBoard's actual production algorithms &amp; real DirectX GPU pipeline:
+/// 1. Live Ink Hot Path (1-Euro filter + quadratic Bezier StreamGeometry for active strokes)
+/// 2. Full-Board Vector Build &amp; Partial Eraser Sweep (500 strokes / 10,000 pts + spatial AABB hit/erase)
+/// 3. Real Hardware GPU Compositing (WPF RenderCapability.Tier + live CompositionTarget DirectX GPU frames + DXGI VRAM)
+///    (Note: intentionally avoids WPF RenderTargetBitmap which forces single-threaded CPU software rasterization!)
+/// 4. Camera Video Frame Pipeline (1600x1200 BGRA32 memory copy + 48x36 tile motion + Laplacian focus)
+/// 5. Document Paper Vision (full PaperAutoFitDetector closing + convex hull + minAreaRect + text direction)
+/// 6. Multi-Core Parallel Compute + 500-Stroke .ohib JSON/ZIP Packaging
 /// </summary>
 public static class OhiBoardBenchmarkEngine
 {
@@ -61,81 +79,107 @@ public static class OhiBoardBenchmarkEngine
         var prof = SystemPerformanceProfiler.Current;
         string hwId = ComputeHardwareId();
 
-        // Stage 1: Whiteboard Ink Vector Spline + WPF 1080p Rasterization (runs on UI thread briefly in small slices or STA offscreen)
-        onProgress?.Invoke(new BenchmarkProgress(1, 4, "阶段 1/4：测试 500 笔矢量笔迹与 GPU 渲染管线...", 12));
-        await Task.Delay(60, ct);
-        double inkMs = await RunInkRasterBenchmarkOnUiAsync();
-        // ~18ms = 900+, ~45ms = 650, ~100ms = 400, ~220ms = 200
-        int inkScore = ClampScore(1000.0 * Math.Pow(22.0 / Math.Max(8.0, inkMs), 0.72));
+        // Stage 1/6: Live Ink Hot Path (1-Euro micro-stabilizer + real-time Bezier StreamGeometry)
+        onProgress?.Invoke(new BenchmarkProgress(1, 6, "1/6 实时书写响应...", 10));
+        await Task.Delay(40, ct);
+        double liveStrokeMs = await RunLiveInkHotPathBenchmarkAsync(ct);
+        // ~0.12ms = 1050+, ~0.25ms = 820, ~0.55ms = 550, ~1.2ms = 310
+        int liveInkScore = ClampScore(1000.0 * Math.Pow(0.16 / Math.Max(0.05, liveStrokeMs), 0.58));
 
-        // Stage 2: Camera 1600x1200 BGRA32 Frame Throughput + Tile Motion + Focus Sharpness
-        onProgress?.Invoke(new BenchmarkProgress(2, 4, "阶段 2/4：测试展台高清帧吞吐与移动/对焦检测...", 38));
-        var (videoGbSec, motionMs) = await Task.Run(() => RunCameraPipelineBenchmark(ct), ct);
-        // Combined memory bandwidth (~12 GB/s high, ~3 GB/s low) & motion check speed (<0.2ms high, >1.5ms low)
-        double bwPart = Math.Min(650.0, videoGbSec * 58.0);
-        double motPart = 350.0 * Math.Pow(0.22 / Math.Max(0.06, motionMs), 0.65);
+        // Stage 2/6: Full-Board 500-Stroke Vector Build + Partial Eraser Spatial Hit Sweep
+        onProgress?.Invoke(new BenchmarkProgress(2, 6, "2/6 满屏矢量与局部擦除...", 26));
+        var (vectorBuildMs, eraserSweepMs) = await RunVectorAndEraserBenchmarkAsync(ct);
+        // Build: ~6ms = 1000, ~15ms = 650, ~35ms = 360 | Sweep: ~0.18ms = 1000, ~0.6ms = 500
+        double vecPart = 650.0 * Math.Pow(7.5 / Math.Max(2.0, vectorBuildMs), 0.65);
+        double eraPart = 350.0 * Math.Pow(0.22 / Math.Max(0.05, eraserSweepMs), 0.55);
+        int vectorScore = ClampScore(vecPart + eraPart);
+
+        // Stage 3/6: Real DirectX GPU Hardware Compositing (live CompositionTarget + RenderTier + DXGI GPU)
+        onProgress?.Invoke(new BenchmarkProgress(3, 6, "3/6 GPU 硬件合成渲染...", 44));
+        var (gpuTier, gpuFps, gpuFrameMs, gpuScore) = await RunRealGpuCompositingBenchmarkAsync(prof, ct);
+
+        // Stage 4/6: Camera 1600x1200 BGRA32 Throughput + Motion Detection + Focus Sharpness
+        onProgress?.Invoke(new BenchmarkProgress(4, 6, "4/6 展台视频流与静止检测...", 62));
+        var (videoGbSec, motionMs, focusMs) = await Task.Run(() => RunCameraPipelineBenchmark(ct), ct);
+        double bwPart = Math.Min(650.0, videoGbSec * 56.0);
+        double motPart = 350.0 * Math.Pow(0.22 / Math.Max(0.06, motionMs), 0.60);
         int videoScore = ClampScore(bwPart + Math.Min(420.0, motPart));
 
-        // Stage 3: Real PaperAutoFitDetector (minAreaRect + Morphological Closing + Text Direction)
-        onProgress?.Invoke(new BenchmarkProgress(3, 4, "阶段 3/4：测试展台智能识纸算法（轮廓/凸包/文字朝向）...", 65));
+        // Stage 5/6: Real PaperAutoFitDetector
+        onProgress?.Invoke(new BenchmarkProgress(5, 6, "5/6 智能识纸引擎...", 78));
         double paperMs = await Task.Run(() => RunPaperVisionBenchmark(ct), ct);
-        // ~5ms = 920+, ~12ms = 680, ~25ms = 430, ~55ms = 220
-        int paperScore = ClampScore(1000.0 * Math.Pow(6.5 / Math.Max(2.5, paperMs), 0.75));
+        int paperScore = ClampScore(1000.0 * Math.Pow(6.5 / Math.Max(2.2, paperMs), 0.72));
 
-        // Stage 4: Multi-Core CPU Math + .ohib ZIP/JSON Serialization
-        onProgress?.Invoke(new BenchmarkProgress(4, 4, "阶段 4/4：测试多核并行计算与 .ohib 板书压缩速度...", 88));
-        double ohibMs = await Task.Run(() => RunCpuAndOhibBenchmark(ct), ct);
-        // ~15ms = 920+, ~40ms = 650, ~90ms = 400, ~180ms = 210
-        int cpuScore = ClampScore(1000.0 * Math.Pow(18.0 / Math.Max(6.0, ohibMs), 0.72));
+        // Stage 6/6: Multi-Core Compute + 500-Stroke .ohib ZIP Packaging
+        onProgress?.Invoke(new BenchmarkProgress(6, 6, "6/6 多核并行与板书打包...", 92));
+        var (multiCoreMs, ohibMs) = await Task.Run(() => RunCpuAndOhibBenchmark(ct), ct);
+        double mcPart = 520.0 * Math.Pow(10.0 / Math.Max(2.5, multiCoreMs), 0.68);
+        double zipPart = 480.0 * Math.Pow(12.0 / Math.Max(3.5, ohibMs), 0.68);
+        int cpuScore = ClampScore(mcPart + zipPart);
 
-        int total = ClampScore(inkScore * 0.35 + videoScore * 0.30 + paperScore * 0.20 + cpuScore * 0.15);
+        // Weighted total prioritizing Writing Smoothness (Live Ink + Vector + Real GPU = 58%!)
+        int total = ClampScore(
+            liveInkScore * 0.22 +
+            vectorScore * 0.16 +
+            gpuScore * 0.20 +
+            videoScore * 0.18 +
+            paperScore * 0.12 +
+            cpuScore * 0.12);
 
         (string tier, string label) = total switch
         {
-            >= 830 => ("Extreme", "满血旗舰档"),
-            >= 640 => ("HighPerformance", "高性能画质档"),
-            >= 360 => ("Balanced", "主流均衡档"),
-            _ => ("UltraLight", "极简节能档")
+            >= 840 => ("Extreme", "旗舰"),
+            >= 650 => ("HighPerformance", "高性能"),
+            >= 380 => ("Balanced", "均衡"),
+            _ => ("UltraLight", "节能流畅")
         };
 
-        // Guard: if running on Microsoft Basic Software Display Adapter, cap auto-recommended tier at UltraLight
-        if (prof.PrimaryGpu.IsSoftware)
+        if (prof.PrimaryGpu.IsSoftware || gpuTier == 0)
         {
             tier = "UltraLight";
-            label = "极简节能档（检测到软件渲染器）";
+            label = "节能流畅";
         }
 
-        onProgress?.Invoke(new BenchmarkProgress(4, 4, "实测性能检测完成！", 100));
+        onProgress?.Invoke(new BenchmarkProgress(6, 6, "检测完成", 100));
 
         return new BenchmarkResultRecord
         {
             HardwareId = hwId,
             CpuName = prof.CpuName,
             GpuName = prof.PrimaryGpu.Name,
+            DisplaySummary = prof.Display.ShortLabel,
             TotalRamGb = Math.Round(prof.TotalRamGb, 1),
             TestedAt = DateTime.Now,
             TotalScore = total,
-            InkRenderScore = inkScore,
+            LiveInkScore = liveInkScore,
+            VectorEngineScore = vectorScore,
+            GpuRenderScore = gpuScore,
+            InkRenderScore = ClampScore((liveInkScore + vectorScore + gpuScore) / 3.0),
             VideoPipelineScore = videoScore,
             PaperVisionScore = paperScore,
             CpuComputeScore = cpuScore,
-            InkFrameMs = Math.Round(inkMs, 1),
-            VideoBandwidthGbPerSec = Math.Round(videoGbSec, 2),
+            LiveStrokeMs = Math.Round(liveStrokeMs, 2),
+            VectorBuildMs = Math.Round(vectorBuildMs, 1),
+            EraserSweepMs = Math.Round(eraserSweepMs, 2),
+            GpuRenderTier = gpuTier,
+            GpuCompositingFps = Math.Round(gpuFps, 1),
+            GpuFrameMs = Math.Round(gpuFrameMs, 2),
+            InkFrameMs = Math.Round(vectorBuildMs, 1),
+            VideoBandwidthGbPerSec = Math.Round(videoGbSec, 1),
             VideoMotionMs = Math.Round(motionMs, 2),
+            VideoFocusMs = Math.Round(focusMs, 2),
             PaperDetectMs = Math.Round(paperMs, 1),
+            MultiCoreMs = Math.Round(multiCoreMs, 1),
             OhibSaveMs = Math.Round(ohibMs, 1),
             RecommendedTier = tier,
             RecommendedTierLabel = label
         };
     }
 
-    /// <summary>
-    /// Applies optimal granular performance settings derived from a real benchmark score record.
-    /// </summary>
     public static void ApplyRecommendedSettings(AppSettings s, BenchmarkResultRecord rec)
     {
         var prof = SystemPerformanceProfiler.Current;
-        bool hasRealGpu = !prof.PrimaryGpu.IsSoftware;
+        bool hasRealGpu = !prof.PrimaryGpu.IsSoftware && rec.GpuRenderTier > 0;
         bool isLowRes = prof.Display.PhysicalHeight <= 900;
         bool isHighRes = prof.Display.PhysicalHeight >= 1400;
 
@@ -215,64 +259,253 @@ public static class OhiBoardBenchmarkEngine
         }
     }
 
-    private static Task<double> RunInkRasterBenchmarkOnUiAsync()
+    /// <summary>
+    /// Stage 1: Real 1-Euro stabilizer + live StreamGeometry build for 120-pt strokes (direct proxy for pen-to-photon latency).
+    /// </summary>
+    private static Task<double> RunLiveInkHotPathBenchmarkAsync(CancellationToken ct)
     {
-        // Build 480 realistic 20-pt Bezier vector strokes and render them onto a 1920x1080 RenderTargetBitmap
-        var dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher == null) return Task.FromResult(45.0);
-
-        return dispatcher.InvokeAsync(() =>
+        return Task.Run(() =>
         {
-            var penMain = new Pen(Brushes.White, 5.5) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
-            penMain.Freeze();
-            var penHalo = new Pen(new SolidColorBrush(Color.FromArgb(64, 255, 255, 255)), 7.2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
-            penHalo.Freeze();
+            const int iters = 45;
+            const int pts = 120;
+            var rawPts = new Point[pts];
+            for (int i = 0; i < pts; i++)
+                rawPts[i] = new Point(40 + i * 3.8, 120 + Math.Sin(i * 0.22) * 32 + Math.Cos(i * 0.07) * 14);
+
+            // Warmup
+            BuildSingleLiveStrokeGeometry(rawPts);
 
             var sw = Stopwatch.StartNew();
-            var dv = new DrawingVisual();
-            using (var dc = dv.RenderOpen())
+            for (int k = 0; k < iters; k++)
             {
-                dc.DrawRectangle(Brushes.DarkSlateGray, null, new Rect(0, 0, 1920, 1080));
-                for (int s = 0; s < 480; s++)
-                {
-                    double bx = (s % 24) * 76 + 30;
-                    double by = (s / 24) * 50 + 30;
-                    var geom = new StreamGeometry();
-                    using (var ctx = geom.Open())
-                    {
-                        ctx.BeginFigure(new Point(bx, by), false, false);
-                        for (int p = 1; p <= 20; p++)
-                        {
-                            double t = p * 0.35;
-                            double x = bx + p * 3.1;
-                            double y = by + Math.Sin(t + s * 0.2) * 12.0;
-                            ctx.QuadraticBezierTo(new Point(x - 1.5, y + 3.0), new Point(x, y), true, true);
-                        }
-                    }
-                    geom.Freeze();
-                    dc.DrawGeometry(null, penHalo, geom);
-                    dc.DrawGeometry(null, penMain, geom);
-                }
+                ct.ThrowIfCancellationRequested();
+                BuildSingleLiveStrokeGeometry(rawPts);
             }
-
-            var rtb = new RenderTargetBitmap(1920, 1080, 96, 96, PixelFormats.Pbgra32);
-            rtb.Render(dv);
             sw.Stop();
-            return Math.Max(4.0, sw.Elapsed.TotalMilliseconds);
-        }, System.Windows.Threading.DispatcherPriority.Background).Task;
+            return Math.Max(0.04, sw.Elapsed.TotalMilliseconds / iters);
+        }, ct);
     }
 
-    private static (double BandwidthGbPerSec, double MotionMs) RunCameraPipelineBenchmark(CancellationToken ct)
+    private static StreamGeometry BuildSingleLiveStrokeGeometry(Point[] rawPts)
+    {
+        // Realistic 1-Euro adaptive low-pass filtering + quadratic Bezier spline construction
+        double fx = rawPts[0].X, fy = rawPts[0].Y;
+        double dxPrev = 0, dyPrev = 0;
+        const double dt = 1.0 / 120.0;
+        const double minCutoff = 12.0;
+        const double beta = 0.04;
+
+        var geom = new StreamGeometry();
+        using (var ctx = geom.Open())
+        {
+            ctx.BeginFigure(rawPts[0], false, false);
+            Point prev = rawPts[0];
+            for (int i = 1; i < rawPts.Length; i++)
+            {
+                double vx = (rawPts[i].X - fx) / dt;
+                double vy = (rawPts[i].Y - fy) / dt;
+                dxPrev = dxPrev * 0.65 + vx * 0.35;
+                dyPrev = dyPrev * 0.65 + vy * 0.35;
+                double speed = Math.Sqrt(dxPrev * dxPrev + dyPrev * dyPrev);
+                double cutoff = minCutoff + beta * speed;
+                double tau = 1.0 / (2.0 * Math.PI * cutoff);
+                double alpha = 1.0 / (1.0 + tau / dt);
+                fx += alpha * (rawPts[i].X - fx);
+                fy += alpha * (rawPts[i].Y - fy);
+
+                var cur = new Point(fx, fy);
+                var mid = new Point((prev.X + cur.X) * 0.5, (prev.Y + cur.Y) * 0.5);
+                ctx.QuadraticBezierTo(prev, mid, true, true);
+                prev = cur;
+            }
+            ctx.LineTo(prev, true, true);
+        }
+        geom.Freeze();
+        return geom;
+    }
+
+    /// <summary>
+    /// Stage 2: Full-board 500-stroke (10,000-pt) frozen vector construction + 120-step spatial AABB &amp; segment partial-eraser sweep.
+    /// </summary>
+    private static Task<(double BuildMs, double SweepMs)> RunVectorAndEraserBenchmarkAsync(CancellationToken ct)
+    {
+        return Task.Run(() =>
+        {
+            const int strokeCount = 500;
+            const int ptsPerStroke = 20;
+            var strokesPts = new Point[strokeCount][];
+            var bounds = new Rect[strokeCount];
+
+            var swBuild = Stopwatch.StartNew();
+            for (int s = 0; s < strokeCount; s++)
+            {
+                ct.ThrowIfCancellationRequested();
+                double bx = (s % 25) * 74 + 24;
+                double by = (s / 25) * 52 + 24;
+                var arr = new Point[ptsPerStroke];
+                double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+
+                var geom = new StreamGeometry();
+                using (var ctx = geom.Open())
+                {
+                    var p0 = new Point(bx, by);
+                    arr[0] = p0;
+                    minX = maxX = bx;
+                    minY = maxY = by;
+                    ctx.BeginFigure(p0, false, false);
+                    for (int p = 1; p < ptsPerStroke; p++)
+                    {
+                        double x = bx + p * 3.1;
+                        double y = by + Math.Sin(p * 0.35 + s * 0.2) * 12.0;
+                        var pt = new Point(x, y);
+                        arr[p] = pt;
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                        ctx.QuadraticBezierTo(new Point(x - 1.5, y + 3.0), pt, true, true);
+                    }
+                }
+                geom.Freeze();
+                strokesPts[s] = arr;
+                bounds[s] = new Rect(minX - 6, minY - 6, maxX - minX + 12, maxY - minY + 12);
+            }
+            swBuild.Stop();
+
+            // Simulate 120 partial-eraser steps sweeping diagonally across the full 500-stroke board
+            const int steps = 120;
+            const double radiusSq = 28.0 * 28.0;
+            int hits = 0;
+            var swErase = Stopwatch.StartNew();
+            for (int step = 0; step < steps; step++)
+            {
+                double ex = 40 + step * 15.0;
+                double ey = 40 + step * 8.2;
+                for (int s = 0; s < strokeCount; s++)
+                {
+                    var r = bounds[s];
+                    if (ex < r.Left - 28 || ex > r.Right + 28 || ey < r.Top - 28 || ey > r.Bottom + 28)
+                        continue;
+                    var pts = strokesPts[s];
+                    for (int p = 0; p < pts.Length; p++)
+                    {
+                        double dx = pts[p].X - ex;
+                        double dy = pts[p].Y - ey;
+                        if (dx * dx + dy * dy <= radiusSq) { hits++; break; }
+                    }
+                }
+            }
+            swErase.Stop();
+            if (hits < 0) return (999.0, 99.0);
+            return (Math.Max(1.0, swBuild.Elapsed.TotalMilliseconds), Math.Max(0.02, swErase.Elapsed.TotalMilliseconds / steps));
+        }, ct);
+    }
+
+    /// <summary>
+    /// Stage 3: REAL DirectX GPU hardware compositing test!
+    /// Measures WPF RenderCapability.Tier + real live CompositionTarget GPU frame pacing + DXGI hardware capability.
+    /// </summary>
+    private static async Task<(int RenderTier, double Fps, double FrameMs, int Score)> RunRealGpuCompositingBenchmarkAsync(
+        SystemHardwareProfile prof,
+        CancellationToken ct)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher == null) return (0, 60.0, 16.7, 200);
+
+        int renderTier = await dispatcher.InvokeAsync(() => RenderCapability.Tier >> 16);
+
+        // Measure 18 consecutive real DirectX GPU-composited frames via CompositionTarget.Rendering
+        var tcs = new TaskCompletionSource<(double Fps, double AvgMs)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await dispatcher.InvokeAsync(() =>
+        {
+            const int targetFrames = 18;
+            int count = 0;
+            long startTicks = 0;
+            EventHandler? handler = null;
+            handler = (_, _) =>
+            {
+                if (ct.IsCancellationRequested)
+                {
+                    CompositionTarget.Rendering -= handler;
+                    tcs.TrySetCanceled(ct);
+                    return;
+                }
+                if (count == 0)
+                {
+                    startTicks = Stopwatch.GetTimestamp();
+                    count = 1;
+                    return;
+                }
+                count++;
+                if (count >= targetFrames)
+                {
+                    long endTicks = Stopwatch.GetTimestamp();
+                    CompositionTarget.Rendering -= handler;
+                    double elapsedMs = (endTicks - startTicks) * 1000.0 / Stopwatch.Frequency;
+                    double avgMs = elapsedMs / Math.Max(1, targetFrames - 1);
+                    double fps = avgMs > 0.1 ? 1000.0 / avgMs : 60.0;
+                    tcs.TrySetResult((fps, avgMs));
+                }
+            };
+            CompositionTarget.Rendering += handler;
+        });
+
+        // Safety timeout in case window is minimized/occluded
+        var completed = await Task.WhenAny(tcs.Task, Task.Delay(1200, ct));
+        double fps = prof.Display.RefreshRateHz;
+        double frameMs = 1000.0 / Math.Max(60, prof.Display.RefreshRateHz);
+        if (completed == tcs.Task && tcs.Task.IsCompletedSuccessfully)
+        {
+            (fps, frameMs) = tcs.Task.Result;
+        }
+
+        // Compute realistic GPU score from:
+        // 1. Hardware acceleration tier (Tier 2 = full D3D GPU, Tier 1 = partial, Tier 0 = software)
+        // 2. Real DirectX frame stability vs monitor's native refresh rate (no penalty for 60Hz monitors hitting solid 60fps!)
+        // 3. Real DXGI adapter class & VRAM headroom (dGPU / modern iGPU / legacy iGPU / software)
+        var gpu = prof.PrimaryGpu;
+        double nativeHz = Math.Max(60.0, prof.Display.RefreshRateHz);
+        double pacingRatio = Math.Clamp(fps / nativeHz, 0.2, 1.15);
+
+        double baseGpuPoints;
+        if (gpu.IsSoftware || renderTier == 0)
+        {
+            baseGpuPoints = 150.0;
+        }
+        else if (gpu.IsDiscrete)
+        {
+            baseGpuPoints = gpu.DedicatedVramMb >= 7500 ? 780.0
+                : (gpu.DedicatedVramMb >= 3500 ? 690.0 : 560.0);
+        }
+        else
+        {
+            // Integrated GPUs: modern Iris Xe / Radeon 680M/780M/Arc iGPU vs classic UHD/HD
+            bool modernIgpu = gpu.Name.Contains("780M", StringComparison.OrdinalIgnoreCase)
+                           || gpu.Name.Contains("880M", StringComparison.OrdinalIgnoreCase)
+                           || gpu.Name.Contains("680M", StringComparison.OrdinalIgnoreCase)
+                           || gpu.Name.Contains("Iris", StringComparison.OrdinalIgnoreCase)
+                           || gpu.Name.Contains("Arc", StringComparison.OrdinalIgnoreCase);
+            baseGpuPoints = modernIgpu ? 540.0 : 390.0;
+        }
+
+        double tierBonus = renderTier >= 2 ? 180.0 : (renderTier == 1 ? 80.0 : 0.0);
+        double highHzBonus = (renderTier >= 2 && fps >= 100.0) ? Math.Min(180.0, (fps - 60.0) * 1.4) : 0.0;
+        double pacingPart = pacingRatio * 140.0;
+
+        int score = ClampScore(baseGpuPoints + tierBonus + pacingPart + highHzBonus);
+        return (renderTier, fps, frameMs, score);
+    }
+
+    private static (double BandwidthGbPerSec, double MotionMs, double FocusMs) RunCameraPipelineBenchmark(CancellationToken ct)
     {
         const int w = 1600;
         const int h = 1200;
         const int stride = w * 4;
-        int len = stride * h; // ~7.68 MB/frame
+        int len = stride * h;
         byte[] src = new byte[len];
         byte[] dst = new byte[len];
         Random.Shared.NextBytes(src.AsSpan(0, Math.Min(len, 65536)));
 
-        // Measure 32 full 1600x1200 frame copies (real camera double/triple buffer bandwidth)
         const int copyIters = 32;
         var swCopy = Stopwatch.StartNew();
         for (int i = 0; i < copyIters; i++)
@@ -284,7 +517,6 @@ public static class OhiBoardBenchmarkEngine
         double totalGb = (double)len * copyIters / (1024.0 * 1024.0 * 1024.0);
         double gbPerSec = totalGb / Math.Max(0.001, swCopy.Elapsed.TotalSeconds);
 
-        // Measure 60 iterations of 48x36 sparse motion + focus sharpness
         byte[] g1 = new byte[48 * 36];
         byte[] g2 = new byte[48 * 36];
         var swMot = Stopwatch.StartNew();
@@ -316,12 +548,20 @@ public static class OhiBoardBenchmarkEngine
         }
         swMot.Stop();
         double avgMotMs = swMot.Elapsed.TotalMilliseconds / motIters;
-        return (gbPerSec, avgMotMs);
+
+        var swFocus = Stopwatch.StartNew();
+        const int focusIters = 20;
+        double sink = 0;
+        for (int k = 0; k < focusIters; k++)
+            sink += PaperAutoFitDetector.ComputeFocusSharpness(src, w, h, stride);
+        swFocus.Stop();
+        double avgFocusMs = sink < -1 ? 99 : swFocus.Elapsed.TotalMilliseconds / focusIters;
+
+        return (gbPerSec, avgMotMs, avgFocusMs);
     }
 
     private static double RunPaperVisionBenchmark(CancellationToken ct)
     {
-        // Build a synthetic 1600x1200 dark desk + slightly rotated white A4 sheet with printed dark text lines!
         const int w = 1600;
         const int h = 1200;
         const int stride = w * 4;
@@ -355,7 +595,6 @@ public static class OhiBoardBenchmarkEngine
             }
         }
 
-        // Warmup 1 pass, then time 6 full runs of PaperAutoFitDetector.DetectAndComputeTransform
         PaperAutoFitDetector.DetectAndComputeTransform(frame, w, h, stride, 1920, 1080, 0, false, 220);
         var sw = Stopwatch.StartNew();
         const int runs = 6;
@@ -368,11 +607,9 @@ public static class OhiBoardBenchmarkEngine
         return sw.Elapsed.TotalMilliseconds / runs;
     }
 
-    private static double RunCpuAndOhibBenchmark(CancellationToken ct)
+    private static (double MultiCoreMs, double OhibSaveMs) RunCpuAndOhibBenchmark(CancellationToken ct)
     {
-        var sw = Stopwatch.StartNew();
-
-        // 1. Multi-core spline/pressure math (exercises all Intel/AMD logical cores)
+        var swMc = Stopwatch.StartNew();
         double[] sink = new double[Environment.ProcessorCount];
         Parallel.For(0, Environment.ProcessorCount, core =>
         {
@@ -384,8 +621,8 @@ public static class OhiBoardBenchmarkEngine
             }
             sink[core] = acc;
         });
+        swMc.Stop();
 
-        // 2. Realistic 500-stroke JSON + ZIP .ohib save workload in memory
         var payload = new List<double[]>(500);
         for (int s = 0; s < 500; s++)
         {
@@ -395,6 +632,7 @@ public static class OhiBoardBenchmarkEngine
         }
 
         ct.ThrowIfCancellationRequested();
+        var swZip = Stopwatch.StartNew();
         using (var ms = new MemoryStream(65536))
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
@@ -402,10 +640,10 @@ public static class OhiBoardBenchmarkEngine
             using var es = entry.Open();
             JsonSerializer.Serialize(es, payload);
         }
+        swZip.Stop();
 
-        sw.Stop();
-        if (sink[0] < 0) return 999;
-        return Math.Max(3.0, sw.Elapsed.TotalMilliseconds);
+        if (sink[0] < 0) return (999, 999);
+        return (Math.Max(1.0, swMc.Elapsed.TotalMilliseconds), Math.Max(2.0, swZip.Elapsed.TotalMilliseconds));
     }
 
     private static int ClampScore(double raw) => Math.Clamp((int)Math.Round(raw), 50, 1200);
