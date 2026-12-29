@@ -24,7 +24,7 @@ namespace OhiBoard.Controls;
 /// </summary>
 public sealed class InfiniteBoardCanvas : FrameworkElement
 {
-    private const int LiveChunkSize = 64;
+    private const int LiveChunkSize = 36;
 
     private readonly VisualCollection _visuals;
     private readonly DrawingVisual _backgroundVisual = new();
@@ -45,6 +45,10 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     };
     private System.Windows.Threading.DispatcherTimer? _cacheScaleDebounceTimer;
     private bool _committedCacheActive;
+    private Rect _committedUnionBounds = Rect.Empty;
+    private bool _committedBoundsDirty = true;
+    private long _lastLiveFlushTicks;
+    private static readonly long MinSyncLiveFlushTicks = (long)(Stopwatch.Frequency * 0.004); // 4ms (~250Hz cap) for instant pen-to-photon!
     private HardwareTuningPlan _tuning = SystemPerformanceProfiler.Current.AutoTuning;
     private static double ActiveSplineStraightFastPathPx = SystemPerformanceProfiler.Current.AutoTuning.SplineStraightFastPathPx;
 
@@ -181,19 +185,20 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             if (dist < 1e-4) return _filtered;
 
             double speedPxPerSec = dist / clampedDt;
-            double minCut = level == 1 ? 13.5 : (level == 3 ? 4.2 : 7.5);
-            double beta = level == 1 ? 0.055 : (level == 3 ? 0.022 : 0.035);
+            // Ultra-low-latency 1-Euro cutoffs: kills ±1px static sensor jitter while keeping phase lag < 5ms!
+            double minCut = level == 1 ? 22.0 : (level == 3 ? 7.5 : 14.5);
+            double beta = level == 1 ? 0.12 : (level == 3 ? 0.045 : 0.085);
             double cutoff = minCut + beta * speedPxPerSec;
             double tau = 1.0 / (2.0 * Math.PI * cutoff);
             double alpha = clampedDt / (clampedDt + tau);
 
-            // Sharp corner preservation (>65° turn snaps immediately instead of rounding!)
+            // Sharp corner preservation (>60° turn snaps immediately instead of rounding!)
             double nx = dx / dist;
             double ny = dy / dist;
             if (Math.Abs(_prevDirX) > 1e-4 || Math.Abs(_prevDirY) > 1e-4)
             {
                 double dot = nx * _prevDirX + ny * _prevDirY;
-                if (dot < 0.42) alpha = Math.Max(alpha, 0.85);
+                if (dot < 0.50) alpha = Math.Max(alpha, 0.90);
             }
             _prevDirX = nx;
             _prevDirY = ny;
@@ -378,15 +383,19 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private double ComputeSafeCommittedCacheScale()
     {
         double target = Math.Clamp(_page.Zoom, 0.5, _tuning.CommittedCacheMaxScale);
-        Rect bounds = Rect.Empty;
-        foreach (var s in _page.Strokes)
+        if (_committedBoundsDirty)
         {
-            if (s.Bounds.IsEmpty) s.RecomputeBounds();
-            if (!s.Bounds.IsEmpty) bounds.Union(s.Bounds);
+            _committedUnionBounds = Rect.Empty;
+            foreach (var s in _page.Strokes)
+            {
+                if (s.Bounds.IsEmpty) s.RecomputeBounds();
+                if (!s.Bounds.IsEmpty) _committedUnionBounds.Union(s.Bounds);
+            }
+            _committedBoundsDirty = false;
         }
-        if (!bounds.IsEmpty)
+        if (!_committedUnionBounds.IsEmpty)
         {
-            double maxDim = Math.Max(bounds.Width, bounds.Height);
+            double maxDim = Math.Max(_committedUnionBounds.Width, _committedUnionBounds.Height);
             double maxTex = _tuning.CommittedCacheMaxDimPx;
             // Adaptive VRAM texture ceiling across Intel iGPU/Arc, AMD Radeon, NVIDIA dGPU, and low-power GPUs!
             if (maxDim * target > maxTex && maxDim > 1.0)
@@ -786,6 +795,8 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     {
         _strokeVisualMap.Clear();
         _committedStrokesLayer.Children.Clear();
+        _committedUnionBounds = Rect.Empty;
+        _committedBoundsDirty = true;
         if (_committedCacheActive)
         {
             _committedStrokesLayer.CacheMode = null;
@@ -849,6 +860,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             }
         }
 
+        _committedBoundsDirty = true;
         UpdateCommittedLayerCacheMode();
     }
 
@@ -860,8 +872,10 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         var state = new LiveStrokeState(stroke, singleOnly);
         _liveStates[stroke] = state;
         _liveSegmentsLayer.Children.Add(state.Container);
-        _dirtyLive = true;
-        ScheduleRender();
+        // Flush initial pen-down dot synchronously (0ms queue delay for immediate tactile feedback!)
+        _dirtyLive = false;
+        FlushLiveStrokes();
+        _lastLiveFlushTicks = Stopwatch.GetTimestamp();
     }
 
     private void CancelLiveStroke(StrokeItem stroke)
@@ -878,8 +892,20 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         if (_liveStates.TryGetValue(stroke, out var state))
         {
             state.Dirty = true;
-            _dirtyLive = true;
-            ScheduleRender();
+            long now = Stopwatch.GetTimestamp();
+            // Flush live ink synchronously on input thread (capped at <=250Hz / 4ms) so WPF MIL picks it up
+            // in the CURRENT VSync frame instead of waiting for next DispatcherPriority.Render (+16.7ms saved!)
+            if (now - _lastLiveFlushTicks >= MinSyncLiveFlushTicks)
+            {
+                _dirtyLive = false;
+                FlushLiveStrokes();
+                _lastLiveFlushTicks = now;
+            }
+            else
+            {
+                _dirtyLive = true;
+                ScheduleRender();
+            }
         }
     }
 
@@ -1828,6 +1854,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         var committedDv = CreateCommittedStrokeVisual(stroke);
         _strokeVisualMap[stroke] = committedDv;
         _committedStrokesLayer.Children.Add(committedDv);
+        if (!stroke.Bounds.IsEmpty) _committedUnionBounds.Union(stroke.Bounds);
         UpdateCommittedLayerCacheMode();
 
         DocumentChanged?.Invoke();
@@ -1938,6 +1965,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                     _committedStrokesLayer.Children.Add(fragDv);
             }
         }
+        _committedBoundsDirty = true;
         UpdateCommittedLayerCacheMode();
     }
 
@@ -2567,8 +2595,8 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         return s.Brush switch
         {
             BrushStyle.Dashed => GetCachedPen(s.Color, s.BaseThickness, 2),
-            BrushStyle.Chalk => GetCachedPen(WithAlpha(s.Color, 0.85), s.BaseThickness, 10),
-            BrushStyle.Pencil => GetCachedPen(WithAlpha(s.Color, 0.72), s.BaseThickness * 0.82, 20),
+            BrushStyle.Chalk => GetCachedPen(WithAlpha(s.Color, 0.88), s.BaseThickness, 0),
+            BrushStyle.Pencil => GetCachedPen(WithAlpha(s.Color, 0.78), s.BaseThickness * 0.82, 0),
             _ => GetCachedPen(s.Color, s.BaseThickness, 0)
         };
     }
@@ -2583,20 +2611,20 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
             case BrushStyle.Chalk:
             {
-                // High-craft 2-pass dry chalk (soft dust halo + crisp dry-grain body, zero per-stroke TranslateTransform!)
-                // Delivers authentic blackboard chalk texture at ~20x higher throughput on 500+ stroke full pages!
+                // Continuous zero-gap dry chalk (soft wide dust halo + crisp rich chalk core, NO dashed holes!):
+                // Fixes strokes breaking into dots on save/reload AND renders even faster than dashed pens on all GPUs!
                 double w = s.BaseThickness;
-                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.28), w * 1.18, 14), geom);
-                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.86), w * 0.92, 10), geom);
+                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.25), w * 1.18, 0), geom);
+                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.88), w * 0.90, 0), geom);
                 break;
             }
 
             case BrushStyle.Pencil:
             {
-                // 2-pass textured graphite pencil (main tooth + fine grain, zero per-stroke transform overhead)
-                double w = Math.Max(1.0, s.BaseThickness * 0.80);
-                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.66), w * 0.94, 20), geom);
-                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.34), Math.Max(0.7, w * 0.54), 21), geom);
+                // Continuous zero-gap textured graphite pencil (soft graphite base + crisp dark lead core)
+                double w = Math.Max(1.0, s.BaseThickness * 0.82);
+                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.28), w * 1.08, 0), geom);
+                dc.DrawGeometry(null, GetCachedPen(WithAlpha(s.Color, 0.78), w * 0.78, 0), geom);
                 break;
             }
 

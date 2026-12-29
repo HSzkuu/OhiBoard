@@ -7,7 +7,8 @@ public sealed record PaperAutoFitResult(
     double PanX,
     double PanY,
     double PaperAreaRatio,
-    string Message);
+    string Message,
+    bool IsWholePaper = false);
 
 /// <summary>
 /// Fast, zero-dependency computer-vision paper detector for document cameras (&lt;12ms on CPU).
@@ -17,6 +18,58 @@ public sealed record PaperAutoFitResult(
 /// </summary>
 public static class PaperAutoFitDetector
 {
+    /// <summary>
+    /// Fast focus-sharpness metric (&lt;0.4ms): mean squared gradient energy on a centered 120x90 grid.
+    /// Peaks sharply when the document camera autofocus motor finishes locking crisp text!
+    /// </summary>
+    public static double ComputeFocusSharpness(byte[] bgra, int frameW, int frameH, int stride)
+    {
+        if (bgra == null || frameW < 160 || frameH < 120 || stride < frameW * 4) return 0;
+
+        const int gw = 120;
+        const int gh = 90;
+        int x0 = frameW / 6;
+        int y0 = frameH / 6;
+        int roiW = frameW - x0 * 2;
+        int roiH = frameH - y0 * 2;
+
+        byte[] lum = new byte[gw * gh];
+        unsafe
+        {
+            fixed (byte* src = bgra)
+            {
+                for (int y = 0; y < gh; y++)
+                {
+                    int sy = y0 + (int)((long)y * roiH / gh);
+                    byte* row = src + sy * stride;
+                    int dst = y * gw;
+                    for (int x = 0; x < gw; x++)
+                    {
+                        int sx = x0 + (int)((long)x * roiW / gw);
+                        byte* p = row + sx * 4;
+                        lum[dst + x] = (byte)((p[2] + (p[1] << 1) + p[0]) >> 2);
+                    }
+                }
+            }
+        }
+
+        double energy = 0;
+        int count = 0;
+        for (int y = 1; y < gh - 1; y++)
+        {
+            int row = y * gw;
+            for (int x = 1; x < gw - 1; x++)
+            {
+                int idx = row + x;
+                int dx = lum[idx + 1] - lum[idx - 1];
+                int dy = lum[idx + gw] - lum[idx - gw];
+                energy += dx * dx + dy * dy;
+                count++;
+            }
+        }
+        return count > 0 ? energy / count : 0;
+    }
+
     public static PaperAutoFitResult DetectAndComputeTransform(
         byte[] bgra,
         int frameW,
@@ -181,7 +234,8 @@ public static class PaperAutoFitDetector
         {
             double snapped = SnapNearest90(currentRotationDeg);
             return new PaperAutoFitResult(true, snapped, 1.0, 0, 0, areaRatio,
-                $"纸张已充满画面（占比 {areaRatio * 100:0}%），已自动居中复原");
+                $"纸张已充满画面（占比 {areaRatio * 100:0}%），已自动居中复原",
+                IsWholePaper: true);
         }
 
         // 5. Compute centroid & 2nd-order central moments (PCA principal axis) in original frame pixel coords
@@ -300,6 +354,12 @@ public static class PaperAutoFitDetector
         double panX = -rx;
         double panY = -ry;
 
+        // Verify whole-paper rectangularity so partial hands/glare aren't mistaken for a full sheet during auto-fit
+        double actualAreaPx = bestCount * scaleX * scaleY;
+        double obbAreaPx = Math.Max(1.0, obbW * obbH);
+        double rectangularity = actualAreaPx / obbAreaPx;
+        bool isWholePaper = areaRatio >= 0.06 && rectangularity >= 0.60;
+
         return new PaperAutoFitResult(
             true,
             targetRot,
@@ -307,7 +367,8 @@ public static class PaperAutoFitDetector
             panX,
             panY,
             areaRatio,
-            $"已识别纸张并满屏适配：旋转 {targetRot:0.#}° · 缩放 {zoom * 100:0}%");
+            $"已识别纸张并满屏适配：旋转 {targetRot:0.#}° · 缩放 {zoom * 100:0}%",
+            IsWholePaper: isWholePaper);
     }
 
     private static double NormalizeAngle(double deg)

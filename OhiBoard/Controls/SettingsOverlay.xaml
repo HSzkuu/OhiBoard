@@ -466,7 +466,7 @@
                                             <CheckBox x:Name="ChkCamMirror" Content="启动时默认水平镜像" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                             <CheckBox x:Name="ChkCamAutoExp" Content="自动曝光" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                             <CheckBox x:Name="ChkCamAutoFocus" Content="自动对焦" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                            <CheckBox x:Name="ChkAutoFitPaper" Content="开启展台时自动识纸满屏" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                            <CheckBox x:Name="ChkAutoFitPaper" Content="对焦完成并识别到整张纸后自动满屏缩放" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                         </WrapPanel>
 
                                         <Rectangle Height="1" Fill="#E2E8F0" Margin="0,4,0,8"/>
