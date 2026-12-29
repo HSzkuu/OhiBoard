@@ -585,16 +585,26 @@ namespace OhiBoardInstaller
 
             // Create Shortcuts
             UpdateProgress(88, "正在创建快捷方式...");
+            string desktopCompanionExe = Path.Combine(targetDir, "OhiDesktop.exe");
             if (makeDesktop)
             {
                 string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "OhiBoard.lnk");
                 CreateShortcut(desktopLnk, mainExe, "", targetDir, "OhiBoard 教室无限白板与展台");
+                if (File.Exists(desktopCompanionExe))
+                {
+                    string odLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "OhiDesktop.lnk");
+                    CreateShortcut(odLnk, desktopCompanionExe, "", targetDir, "OhiDesktop 教室桌面快捷栏（自定义应用 / 白板开关 / U盘检测）");
+                }
             }
             if (makeStartMenu)
             {
                 string smDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu), "Programs", Program.AppName);
                 Directory.CreateDirectory(smDir);
                 CreateShortcut(Path.Combine(smDir, "OhiBoard.lnk"), mainExe, "", targetDir, "OhiBoard 教室无限白板与展台");
+                if (File.Exists(desktopCompanionExe))
+                {
+                    CreateShortcut(Path.Combine(smDir, "OhiDesktop.lnk"), desktopCompanionExe, "", targetDir, "OhiDesktop 教室桌面快捷栏");
+                }
                 CreateShortcut(Path.Combine(smDir, "卸载 OhiBoard.lnk"), uninstallExe, "--uninstall", targetDir, "卸载 OhiBoard");
             }
 

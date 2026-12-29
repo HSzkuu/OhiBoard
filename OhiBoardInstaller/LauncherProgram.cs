@@ -13,7 +13,9 @@ namespace OhiBoardLauncher
         {
             string root = AppDomain.CurrentDomain.BaseDirectory;
             string runtimeDir = Path.Combine(root, "runtime");
-            string targetExe = Path.Combine(runtimeDir, "OhiBoard.exe");
+            string selfExe = Path.GetFileName(Process.GetCurrentProcess().MainModule.FileName);
+            if (string.IsNullOrEmpty(selfExe)) selfExe = "OhiBoard.exe";
+            string targetExe = Path.Combine(runtimeDir, selfExe);
 
             if (!File.Exists(targetExe))
             {

@@ -19,9 +19,9 @@ function Find-DotNet10Root {
     throw "Could not locate .NET 10 WindowsDesktop runtime (shared\Microsoft.WindowsDesktop.App\10.0.*)"
 }
 
-function Patch-AppHostPath([string]$srcExe, [string]$dstExe, [string]$newRelPath) {
+function Patch-AppHostPath([string]$srcExe, [string]$dstExe, [string]$oldDllName, [string]$newRelPath) {
     $bytes = [IO.File]::ReadAllBytes($srcExe)
-    $oldBytes = [Text.Encoding]::UTF8.GetBytes("OhiBoard.dll")
+    $oldBytes = [Text.Encoding]::UTF8.GetBytes($oldDllName)
     $newBytes = [Text.Encoding]::UTF8.GetBytes($newRelPath)
     $found = -1
     for ($i = 0; $i -le $bytes.Length - $oldBytes.Length - 1; $i++) {
@@ -34,8 +34,7 @@ function Patch-AppHostPath([string]$srcExe, [string]$dstExe, [string]$newRelPath
             break
         }
     }
-    if ($found -lt 0) { throw "Could not find embedded 'OhiBoard.dll' path inside apphost $srcExe" }
-    # Verify null-padded placeholder room
+    if ($found -lt 0) { throw "Could not find embedded '$oldDllName' path inside apphost $srcExe" }
     for ($k = 0; $k -lt $newBytes.Length; $k++) { $bytes[$found + $k] = $newBytes[$k] }
     $bytes[$found + $newBytes.Length] = 0
     [IO.File]::WriteAllBytes($dstExe, $bytes)
@@ -77,7 +76,17 @@ Get-ChildItem $srcFdd -Filter '*.dll' | Where-Object { $_.Name -ne 'OhiBoard.dll
 }
 
 # 4. runtime\ -> Official .NET 10 shared runtime + patched apphost (ZERO DLLs next to OhiBoard.exe!)
-Patch-AppHostPath (Join-Path $srcFdd 'OhiBoard.exe') (Join-Path $rtDir 'OhiBoard.exe') '../core/OhiBoard.dll'
+Patch-AppHostPath (Join-Path $srcFdd 'OhiBoard.exe') (Join-Path $rtDir 'OhiBoard.exe') 'OhiBoard.dll' '../core/OhiBoard.dll'
+
+# Optional companion: OhiDesktop floating classroom dock (shares the exact same .NET 10 runtime!)
+$srcDesktop = Join-Path $PSScriptRoot '..\OhiDesktop\dist-net10-win-x64'
+if (Test-Path (Join-Path $srcDesktop 'OhiDesktop.exe')) {
+    Copy-Item $launcherExe (Join-Path $stage 'OhiDesktop.exe') -Force
+    Copy-Item (Join-Path $srcDesktop 'OhiDesktop.dll') $coreDir -Force
+    Copy-Item (Join-Path $srcDesktop 'OhiDesktop.deps.json') $coreDir -Force
+    Copy-Item (Join-Path $srcDesktop 'OhiDesktop.runtimeconfig.json') $coreDir -Force
+    Patch-AppHostPath (Join-Path $srcDesktop 'OhiDesktop.exe') (Join-Path $rtDir 'OhiDesktop.exe') 'OhiDesktop.dll' '../core/OhiDesktop.dll'
+}
 
 $fxrVer = (Get-ChildItem (Join-Path $dotnetRoot 'host\fxr') -Directory -Filter '10.0.*' | Sort-Object Name -Descending | Select-Object -First 1).Name
 $fxrDst = Join-Path $rtDir "host\fxr\$fxrVer"

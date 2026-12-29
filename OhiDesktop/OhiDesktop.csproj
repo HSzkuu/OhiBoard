@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>OhiDesktop</AssemblyName>
+    <RootNamespace>OhiDesktop</RootNamespace>
+    <Version>1.0.0</Version>
+    <ApplicationIcon>..\OhiBoard\Assets\OhiBoard.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="..\OhiBoard\Assets\OhiBoard_256.png" Link="Assets\OhiBoard_256.png" />
+    <Resource Include="..\OhiBoard\Assets\OhiBoard.ico" Link="Assets\OhiBoard.ico" />
+  </ItemGroup>
+
+</Project>
