@@ -518,55 +518,106 @@ public static class UpdateService
     }
 
     /// <summary>
-    /// Launches the edition-appropriate installer / updater script so OhiBoard updates cleanly while preserving data\ and plugins\.
-    /// Returns true if the update handoff started and the caller should immediately close the app.
+    /// Pre-stages a downloaded update silently in the background (e.g., extracts Portable ZIP ahead of time)
+    /// so applying on restart is near-instant and requires ZERO external install wizard!
     /// </summary>
-    public static bool LaunchUpdateHandoff(string downloadedFilePath, OhiBoardEdition edition, out string? error)
+    public static async Task<(bool Success, string? StagedPath, string? ErrorMessage)> PrepareStagedUpdateAsync(
+        string downloadedFilePath,
+        OhiBoardEdition edition,
+        IProgress<UpdateDownloadProgress>? progress,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            if (!File.Exists(downloadedFilePath))
+                return (false, null, "未找到已下载的更新文件");
+
+            if (edition == OhiBoardEdition.Portable && downloadedFilePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                progress?.Report(new UpdateDownloadProgress(1, 1, 0, "", "正在静默准备更新文件..."));
+                string stageDir = Path.Combine(UpdatesCacheDir, $"staged_{DateTime.Now:yyyyMMdd_HHmmss}");
+                await Task.Run(() =>
+                {
+                    if (Directory.Exists(stageDir)) Directory.Delete(stageDir, true);
+                    System.IO.Compression.ZipFile.ExtractToDirectory(downloadedFilePath, stageDir);
+                }, ct);
+                try { File.Delete(downloadedFilePath); } catch { }
+                return (true, stageDir, null);
+            }
+
+            return (true, downloadedFilePath, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, null, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Launches a 100% silent background updater (ZERO install wizard UI!) that waits for OhiBoard to exit,
+    /// swaps program files while preserving data\ &amp; plugins\, and relaunches OhiBoard only if relaunchAfter=true.
+    /// </summary>
+    public static bool LaunchSilentUpdateHandoff(string stagedPath, OhiBoardEdition edition, bool relaunchAfter, out string? error)
     {
         error = null;
         try
         {
-            if (!File.Exists(downloadedFilePath))
-            {
-                error = "未找到已下载的更新文件";
-                return false;
-            }
+            int pid = Environment.ProcessId;
+            string rootDir = AppSettings.InstallRootDir.TrimEnd('\\', '/');
+            string currentExe = Environment.ProcessPath ?? Path.Combine(rootDir, "OhiBoard.exe");
 
-            if (edition == OhiBoardEdition.Installed || downloadedFilePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && edition != OhiBoardEdition.SingleFile)
+            if (edition == OhiBoardEdition.Installed)
             {
+                if (!File.Exists(stagedPath))
+                {
+                    error = "未找到更新包";
+                    return false;
+                }
+                string relaunchFlag = relaunchAfter ? " --relaunch" : "";
                 Process.Start(new ProcessStartInfo
                 {
-                    FileName = downloadedFilePath,
+                    FileName = stagedPath,
+                    Arguments = $"--silent-update --target \"{rootDir}\" --wait-pid {pid}{relaunchFlag}",
                     UseShellExecute = true
                 });
                 return true;
             }
 
-            int pid = Environment.ProcessId;
-            string rootDir = AppSettings.InstallRootDir.TrimEnd('\\', '/');
-            string currentExe = Environment.ProcessPath ?? Path.Combine(rootDir, "OhiBoard.exe");
-
-            if (edition == OhiBoardEdition.Portable && downloadedFilePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            if (edition == OhiBoardEdition.Portable)
             {
+                bool isDir = Directory.Exists(stagedPath);
+                if (!isDir && !File.Exists(stagedPath))
+                {
+                    error = "未找到已准备的更新目录";
+                    return false;
+                }
+
                 string scriptPath = Path.Combine(UpdatesCacheDir, "apply_portable_update.ps1");
-                string stageDir = Path.Combine(UpdatesCacheDir, $"stage_{DateTime.Now:yyyyMMdd_HHmmss}");
+                string stageDir = isDir ? stagedPath : Path.Combine(UpdatesCacheDir, $"stage_{DateTime.Now:yyyyMMdd_HHmmss}");
+                string extractBlock = isDir ? "" : $@"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+if (Test-Path '{EscapePs(stageDir)}') {{ Remove-Item '{EscapePs(stageDir)}' -Recurse -Force }}
+[System.IO.Compression.ZipFile]::ExtractToDirectory('{EscapePs(stagedPath)}', '{EscapePs(stageDir)}')
+Remove-Item '{EscapePs(stagedPath)}' -Force
+";
+                string relaunchLine = relaunchAfter
+                    ? "Start-Process -FilePath (Join-Path $dstRoot 'OhiBoard.exe')"
+                    : "";
+
                 string ps = $@"
 $ErrorActionPreference = 'SilentlyContinue'
 $pidToWait = {pid}
-for ($i = 0; $i -lt 60; $i++) {{
+for ($i = 0; $i -lt 80; $i++) {{
     if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
     Start-Sleep -Milliseconds 250
 }}
 Stop-Process -Name 'OhiBoard','OhiDesktop' -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 400
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-if (Test-Path '{EscapePs(stageDir)}') {{ Remove-Item '{EscapePs(stageDir)}' -Recurse -Force }}
-[System.IO.Compression.ZipFile]::ExtractToDirectory('{EscapePs(downloadedFilePath)}', '{EscapePs(stageDir)}')
+Start-Sleep -Milliseconds 350
+{extractBlock}
 $srcRoot = '{EscapePs(stageDir)}'
 $sub = Get-ChildItem $srcRoot -Directory | Select-Object -First 1
 if ($sub -and (Test-Path (Join-Path $sub.FullName 'OhiBoard.exe'))) {{ $srcRoot = $sub.FullName }}
 $dstRoot = '{EscapePs(rootDir)}'
-# Replace ONLY program directories/executables — preserve data\ and user plugins\ 100%!
 foreach ($d in @('core','libs','runtime','docs','service')) {{
     $s = Join-Path $srcRoot $d
     $t = Join-Path $dstRoot $d
@@ -580,8 +631,7 @@ foreach ($f in @('OhiBoard.exe','OhiDesktop.exe','使用说明-绿色便携版.t
     if (Test-Path $s) {{ Copy-Item $s (Join-Path $dstRoot $f) -Force }}
 }}
 Remove-Item '{EscapePs(stageDir)}' -Recurse -Force
-Remove-Item '{EscapePs(downloadedFilePath)}' -Force
-Start-Process -FilePath (Join-Path $dstRoot 'OhiBoard.exe')
+{relaunchLine}
 ";
                 File.WriteAllText(scriptPath, ps, new UTF8Encoding(true));
                 Process.Start(new ProcessStartInfo
@@ -594,19 +644,25 @@ Start-Process -FilePath (Join-Path $dstRoot 'OhiBoard.exe')
                 return true;
             }
 
-            // Single-File EXE atomic self-replacement
+            // Single-File EXE silent atomic replacement
+            if (!File.Exists(stagedPath))
+            {
+                error = "未找到已下载的新版本程序";
+                return false;
+            }
             string sfScript = Path.Combine(UpdatesCacheDir, "apply_singlefile_update.ps1");
+            string sfRelaunch = relaunchAfter ? $"Start-Process -FilePath '{EscapePs(currentExe)}'" : "";
             string sfPs = $@"
 $ErrorActionPreference = 'SilentlyContinue'
 $pidToWait = {pid}
-for ($i = 0; $i -lt 60; $i++) {{
+for ($i = 0; $i -lt 80; $i++) {{
     if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
     Start-Sleep -Milliseconds 250
 }}
-Start-Sleep -Milliseconds 400
-Copy-Item '{EscapePs(downloadedFilePath)}' '{EscapePs(currentExe)}' -Force
-Remove-Item '{EscapePs(downloadedFilePath)}' -Force
-Start-Process -FilePath '{EscapePs(currentExe)}'
+Start-Sleep -Milliseconds 350
+Copy-Item '{EscapePs(stagedPath)}' '{EscapePs(currentExe)}' -Force
+Remove-Item '{EscapePs(stagedPath)}' -Force
+{sfRelaunch}
 ";
             File.WriteAllText(sfScript, sfPs, new UTF8Encoding(true));
             Process.Start(new ProcessStartInfo

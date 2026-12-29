@@ -4,7 +4,7 @@
              xmlns:local="clr-namespace:OhiBoard.Controls"
              Visibility="Collapsed">
     <Grid Background="#780F172A">
-        <Border Width="540"
+        <Border Width="520"
                 Background="#FFFFFFFF"
                 BorderBrush="#220F172A"
                 BorderThickness="1"
@@ -21,7 +21,7 @@
                         </Border>
                         <StackPanel VerticalAlignment="Center">
                             <TextBlock x:Name="TxtTitle" Text="发现新版本" Foreground="#0F172A" FontSize="15.5" FontWeight="SemiBold"/>
-                            <TextBlock x:Name="TxtSub" Text="支持国内镜像加速下载" Foreground="#64748B" FontSize="11" Margin="0,2,0,0"/>
+                            <TextBlock x:Name="TxtSub" Text="" Foreground="#64748B" FontSize="11" Margin="0,2,0,0"/>
                         </StackPanel>
                     </StackPanel>
                     <Button x:Name="BtnCloseTop" Style="{StaticResource DangerPillButtonStyle}" MinWidth="28" Height="28" HorizontalAlignment="Right" VerticalAlignment="Top" Click="Close_Click">
@@ -38,7 +38,7 @@
                             </Border>
                             <TextBlock Text="→" Foreground="#94A3B8" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
                             <Border Background="#DBEAFE" CornerRadius="6" Padding="7,2" Margin="0,0,8,0">
-                                <TextBlock x:Name="TxtNewVer" Text="最新 v1.9.1" Foreground="#1D4ED8" FontSize="11" FontWeight="Bold" FontFamily="Consolas"/>
+                                <TextBlock x:Name="TxtNewVer" Text="最新" Foreground="#1D4ED8" FontSize="11" FontWeight="Bold" FontFamily="Consolas"/>
                             </Border>
                             <Border Background="#ECFDF5" BorderBrush="#A7F3D0" BorderThickness="1" CornerRadius="6" Padding="6,2">
                                 <TextBlock x:Name="TxtEdition" Text="标准安装版" Foreground="#047857" FontSize="10.5" FontWeight="SemiBold"/>
@@ -48,56 +48,69 @@
                     </Grid>
                 </Border>
 
-                <!-- Release Notes -->
-                <TextBlock Text="更新内容" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,5"/>
-                <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Height="156" Padding="10,8" Margin="0,0,0,12">
-                    <ScrollViewer VerticalScrollBarVisibility="Auto">
-                        <TextBlock x:Name="TxtReleaseNotes" Text="" Foreground="#334155" FontSize="11.5" LineHeight="19" TextWrapping="Wrap"/>
-                    </ScrollViewer>
-                </Border>
+                <!-- STATE 1: Notes + Mirror + Silent Download -->
+                <StackPanel x:Name="DownloadViewPanel">
+                    <TextBlock Text="更新内容" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                    <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Height="150" Padding="10,8" Margin="0,0,0,12">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <TextBlock x:Name="TxtReleaseNotes" Text="" Foreground="#334155" FontSize="11.5" LineHeight="19" TextWrapping="Wrap"/>
+                        </ScrollViewer>
+                    </Border>
 
-                <!-- Download Mirror Selection -->
-                <DockPanel Margin="0,0,0,12">
-                    <TextBlock Text="下载线路" Width="62" Foreground="#475569" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    <ComboBox x:Name="CmbModalMirror" Height="28" FontSize="11.5" SelectionChanged="MirrorCombo_SelectionChanged">
-                        <ComboBoxItem Content="自动优选国内镜像" Tag="Auto"/>
-                        <ComboBoxItem Content="ghfast.top" Tag="ghfast"/>
-                        <ComboBoxItem Content="gh-proxy.com" Tag="ghproxy_com"/>
-                        <ComboBoxItem Content="ghproxy.net" Tag="ghproxy_net"/>
-                        <ComboBoxItem Content="mirror.ghproxy.com" Tag="mirror_ghproxy"/>
-                        <ComboBoxItem Content="gh.llkk.cc" Tag="gh_llkk"/>
-                        <ComboBoxItem Content="GitHub 直连" Tag="direct"/>
-                        <ComboBoxItem Content="自定义镜像" Tag="custom"/>
-                    </ComboBox>
-                </DockPanel>
+                    <DockPanel Margin="0,0,0,12">
+                        <TextBlock Text="下载线路" Width="62" Foreground="#475569" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="CmbModalMirror" Height="28" FontSize="11.5" SelectionChanged="MirrorCombo_SelectionChanged">
+                            <ComboBoxItem Content="自动优选国内镜像" Tag="Auto"/>
+                            <ComboBoxItem Content="ghfast.top" Tag="ghfast"/>
+                            <ComboBoxItem Content="gh-proxy.com" Tag="ghproxy_com"/>
+                            <ComboBoxItem Content="ghproxy.net" Tag="ghproxy_net"/>
+                            <ComboBoxItem Content="mirror.ghproxy.com" Tag="mirror_ghproxy"/>
+                            <ComboBoxItem Content="gh.llkk.cc" Tag="gh_llkk"/>
+                            <ComboBoxItem Content="GitHub 直连" Tag="direct"/>
+                            <ComboBoxItem Content="自定义镜像" Tag="custom"/>
+                        </ComboBox>
+                    </DockPanel>
 
-                <!-- Download Progress Area -->
-                <StackPanel x:Name="ProgressPanel" Visibility="Collapsed" Margin="0,0,0,12">
-                    <Grid Margin="0,0,0,5">
-                        <TextBlock x:Name="TxtDownloadStage" Text="准备下载..." Foreground="#1E293B" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock x:Name="TxtDownloadStats" Text="" Foreground="#2563EB" FontSize="11" FontWeight="SemiBold" FontFamily="Consolas" HorizontalAlignment="Right"/>
+                    <StackPanel x:Name="ProgressPanel" Visibility="Collapsed" Margin="0,0,0,12">
+                        <Grid Margin="0,0,0,5">
+                            <TextBlock x:Name="TxtDownloadStage" Text="准备下载..." Foreground="#1E293B" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="TxtDownloadStats" Text="" Foreground="#2563EB" FontSize="11" FontWeight="SemiBold" FontFamily="Consolas" HorizontalAlignment="Right"/>
+                        </Grid>
+                        <ProgressBar x:Name="DownloadBar" Height="8" Minimum="0" Maximum="100" Value="0" Foreground="#2563EB" Background="#E2E8F0"/>
+                    </StackPanel>
+
+                    <TextBlock x:Name="TxtError" Text="" Foreground="#DC2626" FontSize="11" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,0,0,10"/>
+
+                    <Grid>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="BtnSkip" Content="跳过此版本" Style="{StaticResource PillButtonStyle}" Background="Transparent" Foreground="#94A3B8"
+                                    Height="32" FontSize="11.5" Click="Skip_Click"/>
+                            <Button x:Name="BtnOpenWeb" Content="浏览器打开" Style="{StaticResource PillButtonStyle}" Background="Transparent" Foreground="#64748B"
+                                    Height="32" FontSize="11.5" Margin="4,0,0,0" Click="OpenReleasePage_Click"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button x:Name="BtnLater" Content="稍后再说" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#475569"
+                                    Height="34" Padding="14,4" FontSize="12" Margin="0,0,8,0" Click="Later_Click"/>
+                            <Button x:Name="BtnDownload" Content="立即更新" Style="{StaticResource PrimaryPillButtonStyle}"
+                                    Height="34" Padding="18,4" FontSize="12" Click="Download_Click"/>
+                        </StackPanel>
                     </Grid>
-                    <ProgressBar x:Name="DownloadBar" Height="8" Minimum="0" Maximum="100" Value="0" Foreground="#2563EB" Background="#E2E8F0"/>
                 </StackPanel>
 
-                <!-- Status / Error Message -->
-                <TextBlock x:Name="TxtError" Text="" Foreground="#DC2626" FontSize="11" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,0,0,10"/>
-
-                <!-- Footer Action Buttons -->
-                <Grid>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button x:Name="BtnSkip" Content="跳过此版本" Style="{StaticResource PillButtonStyle}" Background="Transparent" Foreground="#94A3B8"
-                                Height="32" FontSize="11.5" Click="Skip_Click"/>
-                        <Button x:Name="BtnOpenWeb" Content="浏览器打开" Style="{StaticResource PillButtonStyle}" Background="Transparent" Foreground="#64748B"
-                                Height="32" FontSize="11.5" Margin="4,0,0,0" Click="OpenReleasePage_Click"/>
-                    </StackPanel>
+                <!-- STATE 2: Silent Update Staged -> Ask Whether to Restart -->
+                <StackPanel x:Name="RestartPromptPanel" Visibility="Collapsed">
+                    <Border Background="#ECFDF5" BorderBrush="#A7F3D0" BorderThickness="1" CornerRadius="10" Padding="14,12" Margin="0,2,0,16">
+                        <TextBlock x:Name="TxtReadyMessage"
+                                   Text="新版本已静默准备完成，是否立即重启 OhiBoard 以完成更新？"
+                                   Foreground="#065F46" FontSize="12.5" FontWeight="SemiBold" LineHeight="20" TextWrapping="Wrap"/>
+                    </Border>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button x:Name="BtnLater" Content="稍后提醒" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#475569"
-                                Height="34" Padding="14,4" FontSize="12" Margin="0,0,8,0" Click="Later_Click"/>
-                        <Button x:Name="BtnDownload" Content="立即下载并更新" Style="{StaticResource PrimaryPillButtonStyle}"
-                                Height="34" Padding="18,4" FontSize="12" Click="Download_Click"/>
+                        <Button Content="稍后重启" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#475569"
+                                Height="34" Padding="16,4" FontSize="12" Margin="0,0,8,0" Click="RestartLater_Click"/>
+                        <Button Content="立即重启" Style="{StaticResource PrimaryPillButtonStyle}"
+                                Height="34" Padding="20,4" FontSize="12" Click="RestartNow_Click"/>
                     </StackPanel>
-                </Grid>
+                </StackPanel>
             </StackPanel>
         </Border>
     </Grid>

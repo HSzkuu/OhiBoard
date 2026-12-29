@@ -28,12 +28,35 @@ namespace OhiBoardInstaller
             Application.SetCompatibleTextRenderingDefault(false);
 
             bool uninstallMode = false;
-            foreach (string a in args)
+            bool silentUpdateMode = false;
+            bool relaunchAfter = false;
+            string silentTargetDir = null;
+            int waitPid = 0;
+
+            for (int i = 0; i < args.Length; i++)
             {
+                string a = args[i];
                 if (string.Equals(a, "--uninstall", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(a, "/uninstall", StringComparison.OrdinalIgnoreCase))
                 {
                     uninstallMode = true;
+                }
+                else if (string.Equals(a, "--silent-update", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(a, "/S", StringComparison.OrdinalIgnoreCase))
+                {
+                    silentUpdateMode = true;
+                }
+                else if (string.Equals(a, "--relaunch", StringComparison.OrdinalIgnoreCase))
+                {
+                    relaunchAfter = true;
+                }
+                else if (string.Equals(a, "--target", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    silentTargetDir = args[++i];
+                }
+                else if (string.Equals(a, "--wait-pid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    int.TryParse(args[++i], out waitPid);
                 }
             }
 
@@ -41,9 +64,166 @@ namespace OhiBoardInstaller
             {
                 RunUninstall();
             }
+            else if (silentUpdateMode)
+            {
+                RunSilentUpdate(silentTargetDir, waitPid, relaunchAfter);
+            }
             else
             {
                 Application.Run(new SetupForm());
+            }
+        }
+
+        /// <summary>
+        /// Completely headless silent update: zero wizard window, zero MessageBoxes.
+        /// Waits for running OhiBoard to exit, updates core/libs/runtime/docs/service/exes while 100% preserving data\ &amp; plugins\.
+        /// </summary>
+        private static void RunSilentUpdate(string targetDir, int waitPid, bool relaunchAfter)
+        {
+            try
+            {
+                // 1. Wait for caller OhiBoard process to exit cleanly (up to 15s)
+                if (waitPid > 0)
+                {
+                    try
+                    {
+                        using (Process p = Process.GetProcessById(waitPid))
+                        {
+                            p.WaitForExit(15000);
+                        }
+                    }
+                    catch { }
+                }
+
+                KillProcessByName("OhiBoard");
+                KillProcessByName("OhiDesktop");
+
+                bool hadService = RunHidden("sc.exe", "query " + ServiceName) == 0;
+                if (hadService)
+                {
+                    RunHidden("sc.exe", "stop " + ServiceName);
+                }
+                Thread.Sleep(500);
+
+                // 2. Resolve install directory
+                if (string.IsNullOrWhiteSpace(targetDir))
+                {
+                    try
+                    {
+                        using (RegistryKey key = Registry.LocalMachine.OpenSubKey(UninstallRegPath))
+                        {
+                            if (key != null) targetDir = key.GetValue("InstallLocation") as string;
+                        }
+                    }
+                    catch { }
+                }
+                if (string.IsNullOrWhiteSpace(targetDir))
+                {
+                    targetDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "OhiBoard");
+                }
+                Directory.CreateDirectory(targetDir);
+
+                bool keepOhiDesktop = File.Exists(Path.Combine(targetDir, "OhiDesktop.exe"));
+
+                // 3. Extract payload.zip silently (NEVER overwrite user files inside data\ or user plugins!)
+                using (Stream zipStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
+                {
+                    if (zipStream == null) return;
+                    using (ZipArchive archive = new ZipArchive(zipStream, ZipArchiveMode.Read))
+                    {
+                        foreach (ZipArchiveEntry entry in archive.Entries)
+                        {
+                            string rel = entry.FullName.Replace('/', '\\').TrimStart('\\');
+                            if (string.IsNullOrEmpty(rel)) continue;
+                            if (!keepOhiDesktop && rel.IndexOf("OhiDesktop", StringComparison.OrdinalIgnoreCase) >= 0)
+                                continue;
+
+                            string fullPath = Path.Combine(targetDir, rel);
+                            if (entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\"))
+                            {
+                                Directory.CreateDirectory(fullPath);
+                                continue;
+                            }
+
+                            // Preserve existing user data\ and plugins\ files untouched
+                            if ((rel.StartsWith("data\\", StringComparison.OrdinalIgnoreCase) ||
+                                 rel.StartsWith("plugins\\", StringComparison.OrdinalIgnoreCase)) &&
+                                File.Exists(fullPath))
+                            {
+                                continue;
+                            }
+
+                            string parent = Path.GetDirectoryName(fullPath);
+                            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                            using (Stream es = entry.Open())
+                            using (FileStream fs = new FileStream(fullPath, FileMode.Create, FileAccess.Write))
+                            {
+                                es.CopyTo(fs);
+                            }
+                        }
+                    }
+                }
+
+                // 4. Refresh Uninstall.exe, DisplayVersion, and data\ ACLs
+                string mainExe = Path.Combine(targetDir, "OhiBoard.exe");
+                string uninstallExe = Path.Combine(targetDir, "Uninstall.exe");
+                try
+                {
+                    string selfExe = Assembly.GetExecutingAssembly().Location;
+                    if (!string.Equals(selfExe, uninstallExe, StringComparison.OrdinalIgnoreCase))
+                        File.Copy(selfExe, uninstallExe, true);
+                }
+                catch { }
+
+                try
+                {
+                    using (RegistryKey key = Registry.LocalMachine.CreateSubKey(UninstallRegPath))
+                    {
+                        if (key != null)
+                        {
+                            key.SetValue("DisplayVersion", AppVersion);
+                            key.SetValue("InstallLocation", targetDir);
+                        }
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    string dataDir = Path.Combine(targetDir, "data");
+                    string pluginsDir = Path.Combine(targetDir, "plugins");
+                    Directory.CreateDirectory(Path.Combine(dataDir, "config"));
+                    Directory.CreateDirectory(Path.Combine(dataDir, "logs"));
+                    Directory.CreateDirectory(Path.Combine(dataDir, "plugins"));
+                    Directory.CreateDirectory(Path.Combine(dataDir, "plugin-configs"));
+                    Directory.CreateDirectory(pluginsDir);
+                    RunHidden("icacls.exe", string.Format("\"{0}\" /grant *S-1-5-32-545:(OI)(CI)M /T /Q", dataDir));
+                    RunHidden("icacls.exe", string.Format("\"{0}\" /grant *S-1-5-32-545:(OI)(CI)M /T /Q", pluginsDir));
+                }
+                catch { }
+
+                if (hadService)
+                {
+                    RunHidden("sc.exe", "start " + ServiceName);
+                }
+
+                // 5. Relaunch de-elevated via explorer.exe ONLY when requested
+                if (relaunchAfter && File.Exists(mainExe))
+                {
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = "explorer.exe",
+                            Arguments = "\"" + mainExe + "\"",
+                            UseShellExecute = true
+                        });
+                    }
+                    catch { }
+                }
+            }
+            catch
+            {
             }
         }
 

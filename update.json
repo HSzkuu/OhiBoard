@@ -1,25 +1,25 @@
 ﻿{
     "version":  "1.10.00-20261219",
     "tag":  "v1.10.00-20261219",
-    "publishedAt":  "2026-12-29T21:20:10+08:00",
+    "publishedAt":  "2026-12-29T21:26:03+08:00",
     "releasePageUrl":  "https://github.com/HSzkuu/OhiBoard/releases/tag/v1.10.00-20261219",
     "notes":  "• 书写流畅度第一优先级：GPU 笔迹缓存、4ms/2.5ms 高刷低延迟直刷、连续无断点粉笔/铅笔\n• 全配置自适应：自动探测 CPU/GPU/屏幕分辨率与原生刷新率（60–240Hz+），过渡动画不再锁定 60FPS\n• 实测性能引擎：6 项 OhiBoard 真实算法与 GPU 合成跑分向导 + 11 项精细性能调节 + 左下角可调大小实时 FPS 状态栏\n• 统一 data\\ 目录（与 core\\ 同级，告别 AppData）+ 无锁后台全量 Debug 日志\n• 全幅高分辨率展台拍照相册、贴图 360° 旋转与图层上下置顶、凸包识纸满屏、静止智能节能\n• 新增国内多镜像自动更新（jsDelivr CDN + ghfast/gh-proxy/ghproxy 测速优选 + SHA-256 校验 + 自定义校园镜像源）",
     "setup":  {
                   "fileName":  "OhiBoard-Setup-1.10.00-20261219.exe",
                   "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.10.00-20261219/OhiBoard-Setup-1.10.00-20261219.exe",
-                  "sizeBytes":  78231552,
-                  "sha256":  "73defe5f635d45cc6930b89e3cee2123d3b1b49f6773a15e46fbfa4ab034f7a7"
+                  "sizeBytes":  78238720,
+                  "sha256":  "2d09efb8c4bd88caadb69a740ec47885a02e59beea6402a62c9bc96c89ad8370"
               },
     "portable":  {
                      "fileName":  "OhiBoard-Portable-1.10.00-20261219-win-x64.zip",
                      "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.10.00-20261219/OhiBoard-Portable-1.10.00-20261219-win-x64.zip",
-                     "sizeBytes":  74910277,
-                     "sha256":  "2736eeb9f5cebd26559b179d1bd5f1afe37704441c80d1e0ddd18b28fb6b82ce"
+                     "sizeBytes":  74915625,
+                     "sha256":  "5a028abdb7725ab3d16cbe1eba8531a5eac9a8df5d33d17ee2cb5775c93f14a7"
                  },
     "singleFile":  {
                        "fileName":  "OhiBoard-SingleFile-1.10.00-20261219-win-x64.exe",
                        "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.10.00-20261219/OhiBoard-SingleFile-1.10.00-20261219-win-x64.exe",
-                       "sizeBytes":  65660752,
-                       "sha256":  "42b71a4c8dea15071fe6161db3ebc34792d1bb9db5ceef5f2f39ab3d3400f971"
+                       "sizeBytes":  65662229,
+                       "sha256":  "84f035cb8eac40d2e426b660217b56cebc32344610e71267aacf1febd64acc6a"
                    }
 }

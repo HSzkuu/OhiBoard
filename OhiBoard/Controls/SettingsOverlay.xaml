@@ -733,7 +733,7 @@
                                             </StackPanel>
                                         </Grid>
 
-                                        <CheckBox x:Name="ChkAutoCheckUpdates" Content="启动时自动检查更新" FontSize="11.5" Foreground="#1E293B" Margin="0,0,0,7" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                        <CheckBox x:Name="ChkAutoCheckUpdates" Content="启动时提醒新版本" FontSize="11.5" Foreground="#1E293B" Margin="0,0,0,7" Checked="SettingChanged" Unchecked="SettingChanged"/>
 
                                         <DockPanel Margin="0,0,0,6">
                                             <TextBlock Text="下载镜像" Width="74" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>

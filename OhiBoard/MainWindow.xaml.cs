@@ -29,8 +29,13 @@ public partial class MainWindow : Window
     private double _ciTimeOffsetSeconds;
     private readonly PluginManager _pluginManager;
     private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromSeconds(2.6) };
+    private readonly DispatcherTimer _updateNoticeTimer = new() { Interval = TimeSpan.FromSeconds(5.0) };
     private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _autoSaveTimer = new() { Interval = TimeSpan.FromMinutes(2) };
+    private UpdateCheckResult? _latestUpdateCheckResult;
+    private string? _pendingSilentUpdatePath;
+    private OhiBoardEdition _pendingSilentUpdateEdition;
+    private bool _silentUpdateLaunched;
 
     private bool _cameraVisible = false;
     private bool _cameraDocked = false;
@@ -231,13 +236,34 @@ public partial class MainWindow : Window
         };
         BenchmarkModal.BenchmarkApplied += ApplyAllSettingsLive;
         BenchmarkModal.ToastMessage += ShowToast;
+        _updateNoticeTimer.Tick += (_, _) =>
+        {
+            _updateNoticeTimer.Stop();
+            if (UpdateCornerToast != null) UpdateCornerToast.Visibility = Visibility.Collapsed;
+        };
+
         SettingsModal.CheckUpdatesRequested += () => _ = CheckForUpdatesFlowAsync(userInitiated: true);
         UpdateModal.ToastMessage += ShowToast;
         UpdateModal.MirrorSettingChanged += ApplyAllSettingsLive;
-        UpdateModal.RequestAppShutdownForUpdate += () =>
+        UpdateModal.UpdateReadyForExitApply += (stagedPath, edition) =>
         {
-            Close();
-            Application.Current?.Shutdown();
+            _pendingSilentUpdatePath = stagedPath;
+            _pendingSilentUpdateEdition = edition;
+        };
+        UpdateModal.RestartNowForUpdateRequested += (stagedPath, edition) =>
+        {
+            _pendingSilentUpdatePath = null;
+            if (UpdateService.LaunchSilentUpdateHandoff(stagedPath, edition, relaunchAfter: true, out string? err))
+            {
+                _silentUpdateLaunched = true;
+                ShowToast("正在静默更新并重启...");
+                Close();
+                Application.Current?.Shutdown();
+            }
+            else
+            {
+                ShowToast("启动静默更新失败: " + err);
+            }
         };
         SettingsModal.OpenOhibLibraryRequested += () =>
         {
@@ -513,15 +539,14 @@ public partial class MainWindow : Window
 
                 if (result.HasUpdate && result.Manifest != null)
                 {
-                    SettingsModal.SetUpdateStatusText($"发现新版本 v{result.LatestVersion}（检测源：{result.SourceMirrorName}）");
-                    if (!userInitiated &&
-                        string.Equals(_settings.SkippedUpdateVersion, result.LatestVersion, StringComparison.OrdinalIgnoreCase))
+                    _latestUpdateCheckResult = result;
+                    SettingsModal.SetUpdateStatusText($"发现新版本 v{result.LatestVersion}");
+                    if (!userInitiated)
                     {
-                        return;
-                    }
-                    if (!userInitiated && (_cameraVisible || BenchmarkModal.Visibility == Visibility.Visible || SettingsModal.Visibility == Visibility.Visible))
-                    {
-                        ShowToast($"发现新版本 OhiBoard v{result.LatestVersion}，可在「设置 → 性能与调试」一键加速更新");
+                        if (string.Equals(_settings.SkippedUpdateVersion, result.LatestVersion, StringComparison.OrdinalIgnoreCase))
+                            return;
+                        // Startup check NEVER auto-updates and NEVER pops a center modal: show 5s top-right corner reminder only!
+                        ShowUpdateCornerReminder(result);
                         return;
                     }
                     SettingsModal.Close();
@@ -529,7 +554,7 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    string okMsg = $"当前已是最新版本 v{result.CurrentVersion}（检测源：{result.SourceMirrorName}）";
+                    string okMsg = $"当前已是最新版本 v{result.CurrentVersion}";
                     SettingsModal.SetUpdateStatusText(okMsg);
                     if (userInitiated)
                         ShowToast(okMsg);
@@ -540,6 +565,32 @@ public partial class MainWindow : Window
         {
             OhiBoardDebugLogger.LogError("UPDATE", "CheckForUpdatesFlowAsync exception", ex);
         }
+    }
+
+    private void ShowUpdateCornerReminder(UpdateCheckResult result)
+    {
+        if (UpdateCornerToast == null || UpdateCornerText == null) return;
+        UpdateCornerText.Text = $"发现新版本 v{result.LatestVersion}";
+        UpdateCornerToast.Visibility = Visibility.Visible;
+        _updateNoticeTimer.Stop();
+        _updateNoticeTimer.Start();
+    }
+
+    private void UpdateCornerOpen_Click(object sender, RoutedEventArgs e)
+    {
+        _updateNoticeTimer.Stop();
+        if (UpdateCornerToast != null) UpdateCornerToast.Visibility = Visibility.Collapsed;
+        if (_latestUpdateCheckResult != null)
+        {
+            SettingsModal.Close();
+            UpdateModal.ShowUpdate(_settings, _latestUpdateCheckResult);
+        }
+    }
+
+    private void UpdateCornerDismiss_Click(object sender, RoutedEventArgs e)
+    {
+        _updateNoticeTimer.Stop();
+        if (UpdateCornerToast != null) UpdateCornerToast.Visibility = Visibility.Collapsed;
     }
 
     private void RebuildPluginExtensionsUi()
@@ -2627,6 +2678,11 @@ public partial class MainWindow : Window
         OhiBoardDebugLogger.Log("SHUTDOWN", "OhiBoard closing cleanly.");
         ConfigurePerfStatusHud(false);
         OhiBoardDebugLogger.FlushAndStop();
+        if (!_silentUpdateLaunched && !string.IsNullOrEmpty(_pendingSilentUpdatePath))
+        {
+            UpdateService.LaunchSilentUpdateHandoff(_pendingSilentUpdatePath, _pendingSilentUpdateEdition, relaunchAfter: false, out _);
+            _silentUpdateLaunched = true;
+        }
         _ciBridge.Dispose();
         _uvcMonitor.Dispose();
         CameraStage.Dispose();

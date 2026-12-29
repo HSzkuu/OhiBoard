@@ -613,6 +613,27 @@
             <TextBlock x:Name="DebugPerfText" Text="FPS --" Foreground="#E2E8F0" FontSize="11" FontFamily="Consolas, Microsoft YaHei UI"/>
         </Border>
 
+        <!-- Non-blocking 5-second Top-Right Corner Update Notification (never in center!) -->
+        <Border x:Name="UpdateCornerToast"
+                Visibility="Collapsed"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Top"
+                Margin="0,58,16,0"
+                Background="#F50F172A"
+                BorderBrush="#5538BDF8"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="12,8">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <ctrl:LucideIcon Kind="Download" Width="15" Height="15" Foreground="#38BDF8" Margin="0,0,8,0"/>
+                <TextBlock x:Name="UpdateCornerText" Text="发现新版本" Foreground="White" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <Button Content="查看更新" Style="{StaticResource PrimaryPillButtonStyle}" Height="25" Padding="10,2" FontSize="11" Margin="0,0,4,0" Click="UpdateCornerOpen_Click"/>
+                <Button Style="{StaticResource DangerPillButtonStyle}" MinWidth="24" Height="24" Padding="2" Click="UpdateCornerDismiss_Click">
+                    <ctrl:LucideIcon Kind="X" Width="12" Height="12" Foreground="#94A3B8"/>
+                </Button>
+            </StackPanel>
+        </Border>
+
         <!-- Clean Flat Toast Notification Pill -->
         <Border x:Name="ToastBanner"
                 Visibility="Collapsed"
