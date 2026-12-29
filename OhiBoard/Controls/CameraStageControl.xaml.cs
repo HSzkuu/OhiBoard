@@ -101,7 +101,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         CamInkCanvas.PenColor = Colors.White;
         CamInkCanvas.PenThickness = 6.0;
         CamInkCanvas.HighlighterThickness = 24.0;
-        CamInkCanvas.EraserRadius = 28.0;
+        CamInkCanvas.EraserRadius = 16.0;
         CamInkCanvas.PalmEraserThresholdPx = 32.0;
         CamInkCanvas.RedrawAll();
 
@@ -171,7 +171,7 @@ public partial class CameraStageControl : UserControl, IDisposable
             CamInkCanvas.PenColor = ParseCamColor(Settings.DefaultPenColor, Colors.White);
             CamInkCanvas.PenThickness = Math.Clamp(Settings.DefaultPenThickness, 1.0, 28.0);
             CamInkCanvas.HighlighterThickness = Math.Clamp(Settings.DefaultHighlighterThickness, 10.0, 50.0);
-            CamInkCanvas.EraserRadius = Math.Clamp(Settings.DefaultEraserRadius, 12.0, 90.0);
+            CamInkCanvas.EraserRadius = Math.Clamp(Settings.DefaultEraserRadius, 10.0, 90.0);
             CamInkCanvas.PalmEraserThresholdPx = Settings.PalmEraserThresholdPx;
 
             if (Settings.RecentPenColors is { Count: > 0 })

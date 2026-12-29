@@ -25,13 +25,24 @@ public static class OhibDocumentService
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
+    public sealed class OhibWorkspaceConfig
+    {
+        public string PenColor { get; set; } = "#FFFFFF";
+        public int BrushStyle { get; set; } = (int)Models.BrushStyle.Monoline;
+        public double PenThickness { get; set; } = 6.0;
+        public double HighlighterThickness { get; set; } = 24.0;
+        public double EraserRadius { get; set; } = 16.0;
+        public List<string> RecentPenColors { get; set; } = ["#FFFFFF", "#EF4444", "#2563EB"];
+    }
+
     private sealed class OhibManifest
     {
         public string Format { get; set; } = "ohiboard";
         public int FormatVersion { get; set; } = CurrentFormatVersion;
-        public string AppVersion { get; set; } = "1.6.0";
+        public string AppVersion { get; set; } = "1.6.2";
         public DateTime SavedAt { get; set; } = DateTime.Now;
         public int CurrentPageIndex { get; set; }
+        public OhibWorkspaceConfig? Workspace { get; set; }
         public List<OhibPageDto> Pages { get; set; } = new();
     }
 
@@ -68,7 +79,7 @@ public static class OhibDocumentService
         public double RotationDegrees { get; set; }
     }
 
-    public static void Save(string filePath, IReadOnlyList<BoardPage> pages, int currentPageIndex, BitmapSource? previewThumbnail = null)
+    public static void Save(string filePath, IReadOnlyList<BoardPage> pages, int currentPageIndex, BitmapSource? previewThumbnail = null, OhibWorkspaceConfig? workspaceConfig = null)
     {
         if (string.IsNullOrWhiteSpace(filePath)) throw new ArgumentException("文件路径不能为空", nameof(filePath));
         string? dir = Path.GetDirectoryName(filePath);
@@ -80,7 +91,8 @@ public static class OhibDocumentService
         var manifest = new OhibManifest
         {
             CurrentPageIndex = Math.Clamp(currentPageIndex, 0, Math.Max(0, pages.Count - 1)),
-            SavedAt = DateTime.Now
+            SavedAt = DateTime.Now,
+            Workspace = workspaceConfig
         };
 
         int imgCounter = 0;
@@ -165,7 +177,7 @@ public static class OhibDocumentService
         File.Move(tmpPath, filePath, overwrite: true);
     }
 
-    public static (List<BoardPage> Pages, int CurrentPageIndex) Load(string filePath)
+    public static (List<BoardPage> Pages, int CurrentPageIndex, OhibWorkspaceConfig? Workspace) Load(string filePath)
     {
         if (!File.Exists(filePath)) throw new FileNotFoundException("找不到指定的 .ohib 白板文件", filePath);
 
@@ -258,7 +270,7 @@ public static class OhibDocumentService
         }
 
         int idx = Math.Clamp(manifest.CurrentPageIndex, 0, pages.Count - 1);
-        return (pages, idx);
+        return (pages, idx, manifest.Workspace);
     }
 
     private static void EncodePng(BitmapSource bmp, Stream dest)

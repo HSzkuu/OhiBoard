@@ -11,7 +11,7 @@ public sealed class AppSettings
     public BrushStyle DefaultBrushStyle { get; set; } = BrushStyle.Monoline;
     public double DefaultPenThickness { get; set; } = 6.0;
     public double DefaultHighlighterThickness { get; set; } = 24.0;
-    public double DefaultEraserRadius { get; set; } = 28.0;
+    public double DefaultEraserRadius { get; set; } = 16.0;
     public List<string> RecentPenColors { get; set; } = ["#FFFFFF", "#EF4444", "#2563EB"];
     public double PalmEraserThresholdPx { get; set; } = 32.0;
     public bool EnableTwoFingerPanZoom { get; set; } = true;

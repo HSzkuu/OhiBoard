@@ -60,6 +60,11 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         _settings = AppSettings.Load();
+        // Default configuration takes precedence on fresh startup:
+        // White pen (#FFFFFF), thickness 6, Monoline brush, 16px eraser, White/Red/Blue quick colors!
+        // (Loading a .ohib document restores the document's saved configuration.)
+        ApplyFreshStartupInkDefaults(_settings);
+
         _suppressInkSync = true;
         InitializeComponent();
         _suppressInkSync = false;
@@ -774,7 +779,7 @@ public partial class MainWindow : Window
             BoardCanvas.PenColor = ParseColor(_settings.DefaultPenColor, Colors.White);
             BoardCanvas.PenThickness = Math.Clamp(_settings.DefaultPenThickness, 1.0, 28.0);
             BoardCanvas.HighlighterThickness = Math.Clamp(_settings.DefaultHighlighterThickness, 10.0, 50.0);
-            BoardCanvas.EraserRadius = Math.Clamp(_settings.DefaultEraserRadius, 12.0, 90.0);
+            BoardCanvas.EraserRadius = Math.Clamp(_settings.DefaultEraserRadius, 10.0, 90.0);
 
             if (_settings.RecentPenColors is { Count: > 0 })
             {
@@ -1496,16 +1501,55 @@ public partial class MainWindow : Window
         }
     }
 
+    private static void ApplyFreshStartupInkDefaults(AppSettings s)
+    {
+        s.DefaultPenColor = "#FFFFFF";
+        s.DefaultPenThickness = 6.0;
+        s.DefaultBrushStyle = BrushStyle.Monoline;
+        s.DefaultHighlighterThickness = 24.0;
+        s.DefaultEraserRadius = 16.0;
+        s.RecentPenColors = ["#FFFFFF", "#EF4444", "#2563EB"];
+    }
+
     private void LoadOhibFile(string filePath)
     {
         try
         {
-            var (loadedPages, pageIdx) = OhibDocumentService.Load(filePath);
+            var (loadedPages, pageIdx, workspace) = OhibDocumentService.Load(filePath);
             _pages.Clear();
             _pages.AddRange(loadedPages);
             _currentDocumentPath = filePath;
+
+            // Restore workspace ink configuration stored inside .ohib (or fallback to saved settings.json config)
+            if (workspace != null)
+            {
+                _settings.DefaultPenColor = string.IsNullOrWhiteSpace(workspace.PenColor) ? "#FFFFFF" : workspace.PenColor;
+                _settings.DefaultBrushStyle = Enum.IsDefined(typeof(BrushStyle), workspace.BrushStyle)
+                    ? (BrushStyle)workspace.BrushStyle
+                    : BrushStyle.Monoline;
+                _settings.DefaultPenThickness = Math.Clamp(workspace.PenThickness, 1.0, 28.0);
+                _settings.DefaultHighlighterThickness = Math.Clamp(workspace.HighlighterThickness, 10.0, 50.0);
+                _settings.DefaultEraserRadius = Math.Clamp(workspace.EraserRadius, 10.0, 90.0);
+                if (workspace.RecentPenColors is { Count: > 0 })
+                {
+                    _settings.RecentPenColors = workspace.RecentPenColors.Take(3).ToList();
+                }
+            }
+            else
+            {
+                var saved = AppSettings.Load();
+                _settings.DefaultPenColor = saved.DefaultPenColor;
+                _settings.DefaultBrushStyle = saved.DefaultBrushStyle;
+                _settings.DefaultPenThickness = saved.DefaultPenThickness;
+                _settings.DefaultHighlighterThickness = saved.DefaultHighlighterThickness;
+                _settings.DefaultEraserRadius = saved.DefaultEraserRadius;
+                _settings.RecentPenColors = saved.RecentPenColors;
+            }
+            SyncInkFromSettings();
+            CameraStage.SyncInkFromSettings();
+
             SwitchToPage(pageIdx);
-            ShowToast($"已打开板书：{Path.GetFileName(filePath)}（共 {_pages.Count} 页）");
+            ShowToast($"已打开板书：{Path.GetFileName(filePath)}（共 {_pages.Count} 页，已还原画笔配置）");
         }
         catch (Exception ex)
         {
@@ -1534,7 +1578,16 @@ public partial class MainWindow : Window
             }
 
             BitmapSource? cover = _pages.Count > 0 ? BoardCanvas.RenderPageThumbnail(_pages[0], 320, 180) : null;
-            OhibDocumentService.Save(targetPath, _pages, _currentPageIndex, cover);
+            var wsConfig = new OhibDocumentService.OhibWorkspaceConfig
+            {
+                PenColor = _settings.DefaultPenColor,
+                BrushStyle = (int)_settings.DefaultBrushStyle,
+                PenThickness = _settings.DefaultPenThickness,
+                HighlighterThickness = _settings.DefaultHighlighterThickness,
+                EraserRadius = _settings.DefaultEraserRadius,
+                RecentPenColors = _recentPenColors.Select(c => $"#{c.R:X2}{c.G:X2}{c.B:X2}").ToList()
+            };
+            OhibDocumentService.Save(targetPath, _pages, _currentPageIndex, cover, wsConfig);
             _currentDocumentPath = targetPath;
             ShowToast($"已保存板书：{Path.GetFileName(targetPath)}（共 {_pages.Count} 页）");
         }

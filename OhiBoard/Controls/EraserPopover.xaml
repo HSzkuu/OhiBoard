@@ -9,7 +9,7 @@
             <Grid Margin="0,0,0,8">
                 <TextBlock Text="橡皮大小" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                    <TextBlock x:Name="SizeValText" Text="28 px" Foreground="#64748B" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBlock x:Name="SizeValText" Text="16 px" Foreground="#64748B" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,0"/>
                     <Grid Width="28" Height="28">
                         <Ellipse x:Name="SizePreviewDot" Width="16" Height="16" Fill="#1E2563EB" Stroke="#2563EB" StrokeThickness="1.5"
                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -45,7 +45,7 @@
             </Grid>
 
             <!-- Fine size slider -->
-            <Slider x:Name="SizeSlider" Minimum="10" Maximum="90" Value="28" ValueChanged="SizeSlider_ValueChanged" Margin="0,0,0,10"/>
+            <Slider x:Name="SizeSlider" Minimum="10" Maximum="90" Value="16" ValueChanged="SizeSlider_ValueChanged" Margin="0,0,0,10"/>
 
             <Rectangle Height="1" Fill="#E2E8F0" Margin="0,0,0,10"/>
 

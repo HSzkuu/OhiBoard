@@ -95,7 +95,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     public Color PenColor { get; set; } = Colors.White;
     public double PenThickness { get; set; } = 6.0;
     public double HighlighterThickness { get; set; } = 24.0;
-    public double EraserRadius { get; set; } = 28.0;
+    public double EraserRadius { get; set; } = 16.0;
     public double PalmEraserThresholdPx { get; set; } = 32.0;
     public bool EnableTwoFingerPanZoom { get; set; } = true;
 
