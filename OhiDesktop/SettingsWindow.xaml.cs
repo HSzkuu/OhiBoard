@@ -29,9 +29,11 @@ public partial class SettingsWindow : Window
 
     private void LoadUi()
     {
+        UpdateLayoutModeButtons();
         SelectComboByTag(CmbPosition, _settings.DockPosition, 0);
         SldScale.Value = Math.Clamp(_settings.DockScale, 0.80, 1.30);
         TxtScale.Text = $"{SldScale.Value * 100:0}%";
+        ChkLockPos.IsChecked = _settings.LockPosition;
         ChkDarkTheme.IsChecked = _settings.DarkTheme;
         ChkTopmost.IsChecked = _settings.Topmost;
         ChkShowLabels.IsChecked = _settings.ShowAppLabels;
@@ -254,6 +256,7 @@ public partial class SettingsWindow : Window
         if (_suppress) return;
         if (CmbPosition.SelectedItem is ComboBoxItem ci && ci.Tag is string pos)
             _settings.DockPosition = pos;
+        _settings.LockPosition = ChkLockPos.IsChecked == true;
         _settings.DockScale = SldScale.Value;
         _settings.DarkTheme = ChkDarkTheme.IsChecked == true;
         _settings.Topmost = ChkTopmost.IsChecked == true;
@@ -268,6 +271,45 @@ public partial class SettingsWindow : Window
         }
         _settings.Save();
         SettingsChanged?.Invoke();
+    }
+
+    private void UpdateLayoutModeButtons()
+    {
+        Button[] btns = [BtnModeHoriz, BtnModeVert, BtnModeSquare];
+        string[] modes = ["Horizontal", "Vertical", "SquareCard"];
+        for (int i = 0; i < btns.Length; i++)
+        {
+            bool active = string.Equals(_settings.LayoutMode, modes[i], StringComparison.OrdinalIgnoreCase);
+            btns[i].Background = active ? new SolidColorBrush(Color.FromRgb(235, 243, 255)) : Brushes.White;
+            btns[i].Foreground = active ? new SolidColorBrush(Color.FromRgb(37, 99, 235)) : new SolidColorBrush(Color.FromRgb(51, 65, 85));
+            btns[i].FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+    }
+
+    private void LayoutMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string mode) return;
+        _settings.LayoutMode = mode;
+        // Automatically suggest the most natural anchor when switching widget shape
+        _suppress = true;
+        if (mode == "Vertical" && _settings.DockPosition is not ("LeftCenter" or "RightCenter" or "FreeDrag"))
+        {
+            _settings.DockPosition = "RightCenter";
+            SelectComboByTag(CmbPosition, "RightCenter", 3);
+        }
+        else if (mode == "SquareCard" && _settings.DockPosition is not ("BottomRight" or "BottomLeft" or "TopRight" or "TopLeft" or "FreeDrag"))
+        {
+            _settings.DockPosition = "BottomRight";
+            SelectComboByTag(CmbPosition, "BottomRight", 4);
+        }
+        else if (mode == "Horizontal" && _settings.DockPosition is not ("BottomCenter" or "TopCenter" or "FreeDrag"))
+        {
+            _settings.DockPosition = "BottomCenter";
+            SelectComboByTag(CmbPosition, "BottomCenter", 0);
+        }
+        UpdateLayoutModeButtons();
+        _suppress = false;
+        SaveAndNotify();
     }
 
     private void ControlChanged(object sender, SelectionChangedEventArgs e) => SaveAndNotify();

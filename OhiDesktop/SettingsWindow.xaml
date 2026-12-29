@@ -81,11 +81,24 @@
 
                     <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
                         <StackPanel>
+                            <TextBlock Text="小组件形态" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                            <UniformGrid Columns="3" Margin="0,0,0,10">
+                                <Button x:Name="BtnModeHoriz" Content="横条栏（底部/顶部）" Style="{StaticResource PillButtonStyle}" Height="32" FontSize="11" Margin="0,0,3,0" Click="LayoutMode_Click" Tag="Horizontal"/>
+                                <Button x:Name="BtnModeVert" Content="竖条栏（左右两侧）" Style="{StaticResource PillButtonStyle}" Height="32" FontSize="11" Margin="3,0" Click="LayoutMode_Click" Tag="Vertical"/>
+                                <Button x:Name="BtnModeSquare" Content="方形卡片（屏幕角落）" Style="{StaticResource PillButtonStyle}" Height="32" FontSize="11" Margin="3,0,0,0" Click="LayoutMode_Click" Tag="SquareCard"/>
+                            </UniformGrid>
+
                             <DockPanel Margin="0,0,0,10">
-                                <TextBlock Text="桌面栏停靠位置" Width="110" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <TextBlock Text="停靠位置" Width="110" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <ComboBox x:Name="CmbPosition" Height="30" FontSize="11.5" SelectionChanged="ControlChanged">
-                                    <ComboBoxItem Content="屏幕底部居中（推荐）" Tag="BottomCenter"/>
+                                    <ComboBoxItem Content="屏幕底部居中" Tag="BottomCenter"/>
                                     <ComboBoxItem Content="屏幕顶部居中" Tag="TopCenter"/>
+                                    <ComboBoxItem Content="屏幕左侧居中（竖条推荐）" Tag="LeftCenter"/>
+                                    <ComboBoxItem Content="屏幕右侧居中（竖条推荐）" Tag="RightCenter"/>
+                                    <ComboBoxItem Content="屏幕右下角（方卡推荐）" Tag="BottomRight"/>
+                                    <ComboBoxItem Content="屏幕左下角" Tag="BottomLeft"/>
+                                    <ComboBoxItem Content="屏幕右上角" Tag="TopRight"/>
+                                    <ComboBoxItem Content="屏幕左上角" Tag="TopLeft"/>
                                     <ComboBoxItem Content="自由拖动位置" Tag="FreeDrag"/>
                                 </ComboBox>
                             </DockPanel>
@@ -103,6 +116,7 @@
                         </StackPanel>
                     </Border>
 
+                    <CheckBox x:Name="ChkLockPos" Content="固定锁定位置（隐藏拖动手柄，防止上课时误触移动）" FontSize="12" Margin="0,5" Checked="CheckChanged" Unchecked="CheckChanged"/>
                     <CheckBox x:Name="ChkDarkTheme" Content="深色夜间黑板风格（默认浅色扁平白）" FontSize="12" Margin="0,5" Checked="CheckChanged" Unchecked="CheckChanged"/>
                     <CheckBox x:Name="ChkTopmost" Content="悬浮置顶显示（关闭时作为桌面小组件仅留在桌面层，不遮挡其他窗口）" FontSize="12" Margin="0,5" Checked="CheckChanged" Unchecked="CheckChanged"/>
                     <CheckBox x:Name="ChkShowLabels" Content="在图标下方显示应用名称文字" FontSize="12" Margin="0,5" Checked="CheckChanged" Unchecked="CheckChanged"/>

@@ -169,34 +169,107 @@ public partial class MainWindow : Window
     {
         ApplyDesktopWidgetLayer();
         double s = Math.Clamp(_settings.DockScale, 0.80, 1.30);
-        DockScaleTransform.ScaleX = s;
-        DockScaleTransform.ScaleY = s;
+        DockScaleTransform.ScaleX = DockScaleTransform.ScaleY = s;
+        CardScaleTransform.ScaleX = CardScaleTransform.ScaleY = s;
+
+        bool isSquare = string.Equals(_settings.LayoutMode, "SquareCard", StringComparison.OrdinalIgnoreCase);
+        bool isVert = string.Equals(_settings.LayoutMode, "Vertical", StringComparison.OrdinalIgnoreCase);
+
+        if (!_isCollapsed)
+        {
+            DockBar.Visibility = isSquare ? Visibility.Collapsed : Visibility.Visible;
+            SquareCardBar.Visibility = isSquare ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        // Lock position: hide drag handle when locked so classroom touches never accidentally drag the widget!
+        DragHandle.Visibility = _settings.LockPosition ? Visibility.Collapsed : Visibility.Visible;
+        CardDragHeader.Cursor = _settings.LockPosition ? Cursors.Arrow : Cursors.SizeAll;
+        CardLockGlyph.Kind = _settings.LockPosition ? "Lock" : "Unlock";
+        CardLockGlyph.Foreground = _settings.LockPosition
+            ? new SolidColorBrush(Color.FromRgb(37, 99, 235))
+            : new SolidColorBrush(Color.FromRgb(100, 116, 139));
+
+        // Switch DockBar between Horizontal and Vertical side-dock orientation
+        Orientation orient = isVert ? Orientation.Vertical : Orientation.Horizontal;
+        DockContentStack.Orientation = orient;
+        AppsPanel.Orientation = orient;
+        CenterBoardStack.Orientation = orient;
+        WbBtnInnerStack.Orientation = orient;
+
+        if (isVert)
+        {
+            DockBar.Padding = new Thickness(6, 8, 6, 8);
+            DragHandle.Width = 36; DragHandle.Height = 16;
+            WhiteboardToggleBtn.Height = double.NaN;
+            WhiteboardToggleBtn.MinWidth = 48;
+            WhiteboardToggleBtn.Padding = new Thickness(5, 7, 5, 7);
+            CameraLaunchBtn.Margin = new Thickness(0, 4, 0, 0);
+            CameraLaunchBtn.Height = 42;
+            SetDividerHorizontal(ClockDivider, true);
+            SetDividerHorizontal(CenterLeftDivider, true);
+            SetDividerHorizontal(CenterRightDivider, true);
+            SetDividerHorizontal(RightUtilDivider, true);
+        }
+        else
+        {
+            DockBar.Padding = new Thickness(8, 6, 8, 6);
+            DragHandle.Width = 16; DragHandle.Height = 36;
+            WhiteboardToggleBtn.Height = 44;
+            WhiteboardToggleBtn.MinWidth = 0;
+            WhiteboardToggleBtn.Padding = new Thickness(10, 4, 10, 4);
+            CameraLaunchBtn.Margin = new Thickness(4, 0, 0, 0);
+            CameraLaunchBtn.Height = 44;
+            SetDividerHorizontal(ClockDivider, false);
+            SetDividerHorizontal(CenterLeftDivider, false);
+            SetDividerHorizontal(CenterRightDivider, false);
+            SetDividerHorizontal(RightUtilDivider, false);
+        }
 
         ClockPanel.Visibility = _settings.ShowClock ? Visibility.Visible : Visibility.Collapsed;
         ClockDivider.Visibility = _settings.ShowClock ? Visibility.Visible : Visibility.Collapsed;
+        CardClockTimeTxt.Visibility = _settings.ShowClock ? Visibility.Visible : Visibility.Collapsed;
+        CardClockDateTxt.Visibility = _settings.ShowClock ? Visibility.Visible : Visibility.Collapsed;
 
         bool dark = _settings.DarkTheme;
-        DockBar.Background = new SolidColorBrush(dark ? Color.FromArgb(236, 15, 23, 42) : Color.FromArgb(247, 255, 255, 255));
-        DockBar.BorderBrush = new SolidColorBrush(dark ? Color.FromArgb(65, 255, 255, 255) : Color.FromArgb(46, 15, 23, 42));
-        CollapsedPill.Background = DockBar.Background;
-        CollapsedPill.BorderBrush = DockBar.BorderBrush;
+        var surfBg = new SolidColorBrush(dark ? Color.FromArgb(236, 15, 23, 42) : Color.FromArgb(247, 255, 255, 255));
+        var surfBorder = new SolidColorBrush(dark ? Color.FromArgb(65, 255, 255, 255) : Color.FromArgb(46, 15, 23, 42));
+        DockBar.Background = surfBg;
+        DockBar.BorderBrush = surfBorder;
+        SquareCardBar.Background = surfBg;
+        SquareCardBar.BorderBrush = surfBorder;
+        CollapsedPill.Background = surfBg;
+        CollapsedPill.BorderBrush = surfBorder;
 
         var primaryFg = new SolidColorBrush(dark ? Colors.White : Color.FromRgb(15, 23, 42));
         var mutedFg = new SolidColorBrush(dark ? Color.FromRgb(203, 213, 225) : Color.FromRgb(71, 85, 105));
         var dividerBg = new SolidColorBrush(dark ? Color.FromArgb(45, 255, 255, 255) : Color.FromRgb(226, 232, 240));
+        var tileBg = new SolidColorBrush(dark ? Color.FromArgb(42, 255, 255, 255) : Color.FromRgb(241, 245, 249));
 
+        CollapsedTitleTxt.Foreground = primaryFg;
         ClockTimeTxt.Foreground = primaryFg;
         ClockDateTxt.Foreground = mutedFg;
+        CardClockTimeTxt.Foreground = primaryFg;
+        CardClockDateTxt.Foreground = mutedFg;
         ClockDivider.Fill = dividerBg;
         CenterLeftDivider.Fill = dividerBg;
         CenterRightDivider.Fill = dividerBg;
         RightUtilDivider.Fill = dividerBg;
+        CardDivider.Fill = dividerBg;
         ThisPcLabel.Foreground = mutedFg;
         UsbLabel.Foreground = mutedFg;
         SettingsLabel.Foreground = mutedFg;
         SettingsGlyph.Foreground = mutedFg;
         AddAppLabel.Foreground = mutedFg;
         CollapseGlyph.Foreground = mutedFg;
+        CardSettingsGlyph.Foreground = mutedFg;
+        CardCollapseGlyph.Foreground = mutedFg;
+        CardThisPcBtn.Background = tileBg;
+        CardThisPcTxt.Foreground = primaryFg;
+        if (_currentUsbDrives.Count == 0)
+        {
+            CardUsbBtn.Background = tileBg;
+            CardUsbTxt.Foreground = mutedFg;
+        }
 
         CenterBoardPill.Background = new SolidColorBrush(dark ? Color.FromArgb(70, 37, 99, 235) : Color.FromRgb(239, 246, 255));
         CenterBoardPill.BorderBrush = new SolidColorBrush(dark ? Color.FromArgb(110, 96, 165, 250) : Color.FromRgb(191, 219, 254));
@@ -211,78 +284,128 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, RepositionDock);
     }
 
+    private static void SetDividerHorizontal(System.Windows.Shapes.Rectangle r, bool horizontal)
+    {
+        if (horizontal)
+        {
+            r.Width = 34;
+            r.Height = 1;
+            r.Margin = new Thickness(0, 5, 0, 5);
+        }
+        else
+        {
+            r.Width = 1;
+            r.Height = 28;
+            r.Margin = new Thickness(4, 0, 4, 0);
+        }
+    }
+
     private void RebuildAppShortcuts()
     {
         AppsPanel.Children.Clear();
+        CardAppsGrid.Children.Clear();
         var textBrush = new SolidColorBrush(_settings.DarkTheme ? Color.FromRgb(226, 232, 240) : Color.FromRgb(30, 41, 59));
 
         foreach (var app in _settings.Apps)
         {
-            var iconSrc = ShellIconHelper.ExtractIcon(app.TargetPath);
-            UIElement iconVisual;
-            if (iconSrc != null)
-            {
-                iconVisual = new Image
-                {
-                    Source = iconSrc,
-                    Width = 26,
-                    Height = 26,
-                    Stretch = Stretch.Uniform
-                };
-                RenderOptions.SetBitmapScalingMode(iconVisual, BitmapScalingMode.HighQuality);
-            }
-            else
-            {
-                iconVisual = new Border
-                {
-                    Width = 26,
-                    Height = 26,
-                    CornerRadius = new CornerRadius(7),
-                    Background = new SolidColorBrush(Color.FromRgb(239, 246, 255)),
-                    Child = new LucideIcon { Kind = "AppWindow", Width = 15, Height = 15, Foreground = new SolidColorBrush(Color.FromRgb(37, 99, 235)) }
-                };
-            }
-
-            var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
-            stack.Children.Add(iconVisual);
-            if (_settings.ShowAppLabels)
-            {
-                stack.Children.Add(new TextBlock
-                {
-                    Text = app.Name,
-                    Foreground = textBrush,
-                    FontSize = 9.5,
-                    MaxWidth = 56,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    Margin = new Thickness(0, 3, 0, 0)
-                });
-            }
-
-            var btn = new Button
-            {
-                Style = (Style)Application.Current.FindResource("DockItemBtnStyle"),
-                Content = stack,
-                ToolTip = $"{app.Name}\n{app.TargetPath}"
-            };
-
-            string path = app.TargetPath;
-            string args = app.Arguments;
-            string name = app.Name;
-            btn.Click += (_, _) =>
-            {
-                try
-                {
-                    ShellIconHelper.LaunchApp(path, args);
-                }
-                catch (Exception ex)
-                {
-                    ShowToast($"无法打开 {name}: {ex.Message}");
-                }
-            };
-
-            AppsPanel.Children.Add(btn);
+            AppsPanel.Children.Add(CreateAppTileButton(app, textBrush, compactCard: false));
+            CardAppsGrid.Children.Add(CreateAppTileButton(app, textBrush, compactCard: true));
         }
+
+        // "+" customize tile inside Square Card grid
+        var addStack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+        addStack.Children.Add(new Border
+        {
+            Width = 26,
+            Height = 26,
+            CornerRadius = new CornerRadius(7),
+            Background = new SolidColorBrush(_settings.DarkTheme ? Color.FromArgb(40, 255, 255, 255) : Color.FromRgb(241, 245, 249)),
+            Child = new LucideIcon { Kind = "Plus", Width = 14, Height = 14, Foreground = new SolidColorBrush(_settings.DarkTheme ? Colors.White : Color.FromRgb(71, 85, 105)) }
+        });
+        if (_settings.ShowAppLabels)
+        {
+            addStack.Children.Add(new TextBlock
+            {
+                Text = "定制",
+                Foreground = textBrush,
+                FontSize = 9.5,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+        }
+        var addTile = new Button
+        {
+            Style = (Style)Application.Current.FindResource("DockItemBtnStyle"),
+            Height = 52,
+            Margin = new Thickness(2),
+            Content = addStack,
+            ToolTip = "添加或管理桌面应用（支持拖拽添加）"
+        };
+        addTile.Click += OpenAppSettings_Click;
+        CardAppsGrid.Children.Add(addTile);
+    }
+
+    private Button CreateAppTileButton(PinnedAppItem app, Brush textBrush, bool compactCard)
+    {
+        var iconSrc = ShellIconHelper.ExtractIcon(app.TargetPath);
+        UIElement iconVisual;
+        if (iconSrc != null)
+        {
+            iconVisual = new Image
+            {
+                Source = iconSrc,
+                Width = 26,
+                Height = 26,
+                Stretch = Stretch.Uniform
+            };
+            RenderOptions.SetBitmapScalingMode(iconVisual, BitmapScalingMode.HighQuality);
+        }
+        else
+        {
+            iconVisual = new Border
+            {
+                Width = 26,
+                Height = 26,
+                CornerRadius = new CornerRadius(7),
+                Background = new SolidColorBrush(Color.FromRgb(239, 246, 255)),
+                Child = new LucideIcon { Kind = "AppWindow", Width = 15, Height = 15, Foreground = new SolidColorBrush(Color.FromRgb(37, 99, 235)) }
+            };
+        }
+
+        var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+        stack.Children.Add(iconVisual);
+        if (_settings.ShowAppLabels)
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = app.Name,
+                Foreground = textBrush,
+                FontSize = 9.5,
+                MaxWidth = compactCard ? 54 : 56,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+        }
+
+        var btn = new Button
+        {
+            Style = (Style)Application.Current.FindResource("DockItemBtnStyle"),
+            Height = compactCard ? 52 : 52,
+            Margin = compactCard ? new Thickness(2) : new Thickness(2, 1, 2, 1),
+            Content = stack,
+            ToolTip = $"{app.Name}\n{app.TargetPath}"
+        };
+
+        string path = app.TargetPath;
+        string args = app.Arguments;
+        string name = app.Name;
+        btn.Click += (_, _) =>
+        {
+            try { ShellIconHelper.LaunchApp(path, args); }
+            catch (Exception ex) { ShowToast($"无法打开 {name}: {ex.Message}"); }
+        };
+        return btn;
     }
 
     private void RepositionDock()
@@ -293,48 +416,68 @@ public partial class MainWindow : Window
         double h = ActualHeight;
         if (w <= 0 || h <= 0) return;
 
-        if (_settings.DockPosition == "FreeDrag" && !double.IsNaN(_settings.FreeLeft) && !double.IsNaN(_settings.FreeTop))
+        const double pad = 10;
+        switch (_settings.DockPosition)
         {
-            Left = Math.Clamp(_settings.FreeLeft, work.Left, Math.Max(work.Left, work.Right - w));
-            Top = Math.Clamp(_settings.FreeTop, work.Top, Math.Max(work.Top, work.Bottom - h));
-            return;
-        }
-
-        Left = work.Left + (work.Width - w) * 0.5;
-        if (_settings.DockPosition == "TopCenter")
-        {
-            Top = work.Top + 6;
-        }
-        else
-        {
-            Top = work.Bottom - h - 6;
+            case "FreeDrag" when !double.IsNaN(_settings.FreeLeft) && !double.IsNaN(_settings.FreeTop):
+                Left = Math.Clamp(_settings.FreeLeft, work.Left, Math.Max(work.Left, work.Right - w));
+                Top = Math.Clamp(_settings.FreeTop, work.Top, Math.Max(work.Top, work.Bottom - h));
+                break;
+            case "TopCenter":
+                Left = work.Left + (work.Width - w) * 0.5;
+                Top = work.Top + pad;
+                break;
+            case "LeftCenter":
+                Left = work.Left + pad;
+                Top = work.Top + (work.Height - h) * 0.5;
+                break;
+            case "RightCenter":
+                Left = work.Right - w - pad;
+                Top = work.Top + (work.Height - h) * 0.5;
+                break;
+            case "TopLeft":
+                Left = work.Left + pad;
+                Top = work.Top + pad;
+                break;
+            case "TopRight":
+                Left = work.Right - w - pad;
+                Top = work.Top + pad;
+                break;
+            case "BottomLeft":
+                Left = work.Left + pad;
+                Top = work.Bottom - h - pad;
+                break;
+            case "BottomRight":
+                Left = work.Right - w - pad;
+                Top = work.Bottom - h - pad;
+                break;
+            default: // BottomCenter
+                Left = work.Left + (work.Width - w) * 0.5;
+                Top = work.Bottom - h - pad;
+                break;
         }
     }
 
     private void UpdateClock()
     {
         DateTime now = DateTime.Now;
-        ClockTimeTxt.Text = now.ToString("HH:mm");
+        string t = now.ToString("HH:mm");
         string[] wk = ["日", "一", "二", "三", "四", "五", "六"];
-        ClockDateTxt.Text = $"{now:M/d} 周{wk[(int)now.DayOfWeek]}";
+        string d = $"{now:M/d} 周{wk[(int)now.DayOfWeek]}";
+        ClockTimeTxt.Text = t;
+        ClockDateTxt.Text = d;
+        CardClockTimeTxt.Text = t;
+        CardClockDateTxt.Text = d;
     }
 
     private void UpdateWhiteboardStatus()
     {
         bool running = OhiBoardController.IsOhiBoardRunning(out IntPtr hwnd);
         WbRunningDot.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
-        if (!running)
-        {
-            WbSubTxt.Text = "点击开启";
-        }
-        else if (OhiBoardController.IsOhiBoardForeground(hwnd))
-        {
-            WbSubTxt.Text = "点此收起";
-        }
-        else
-        {
-            WbSubTxt.Text = "切回白板";
-        }
+        CardWbDot.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        string sub = !running ? "点击开启" : (OhiBoardController.IsOhiBoardForeground(hwnd) ? "点此收起" : "切回白板");
+        WbSubTxt.Text = sub;
+        CardWbSubTxt.Text = sub;
     }
 
     #region Real-Time USB Drive Detection & Popover
@@ -359,6 +502,11 @@ public partial class MainWindow : Window
             UsbCountTxt.Text = count.ToString();
             UsbLabel.Text = count == 1 ? drives[0].DriveLetter : $"{count}个U盘";
             CollapsedUsbDot.Visibility = Visibility.Visible;
+
+            CardUsbBtn.Background = new SolidColorBrush(Color.FromRgb(236, 253, 245));
+            CardUsbGlyph.Foreground = new SolidColorBrush(Color.FromRgb(5, 150, 105));
+            CardUsbTxt.Foreground = new SolidColorBrush(Color.FromRgb(5, 150, 105));
+            CardUsbTxt.Text = count == 1 ? $"U盘 {drives[0].DriveLetter}" : $"{count} 个U盘";
         }
         else
         {
@@ -367,6 +515,11 @@ public partial class MainWindow : Window
             UsbCountPill.Visibility = Visibility.Collapsed;
             UsbLabel.Text = "U盘";
             CollapsedUsbDot.Visibility = Visibility.Collapsed;
+
+            CardUsbBtn.Background = new SolidColorBrush(_settings.DarkTheme ? Color.FromArgb(42, 255, 255, 255) : Color.FromRgb(241, 245, 249));
+            CardUsbGlyph.Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139));
+            CardUsbTxt.Foreground = new SolidColorBrush(_settings.DarkTheme ? Color.FromRgb(203, 213, 225) : Color.FromRgb(71, 85, 105));
+            CardUsbTxt.Text = "未插U盘";
         }
 
         RebuildUsbPopupCards();
@@ -588,11 +741,20 @@ public partial class MainWindow : Window
         ApplyAllSettings();
     }
 
+    private void ToggleLockQuick_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.LockPosition = !_settings.LockPosition;
+        _settings.Save();
+        ApplyAllSettings();
+        ShowToast(_settings.LockPosition ? "已固定小组件位置（防误拖）" : "已解锁位置，可拖动调整");
+    }
+
     private void CollapseDock_Click(object sender, RoutedEventArgs e)
     {
         _isCollapsed = true;
         UsbPopupCard.Visibility = Visibility.Collapsed;
         DockBar.Visibility = Visibility.Collapsed;
+        SquareCardBar.Visibility = Visibility.Collapsed;
         CollapsedPill.Visibility = Visibility.Visible;
         RepositionDock();
     }
@@ -603,13 +765,15 @@ public partial class MainWindow : Window
     {
         _isCollapsed = false;
         CollapsedPill.Visibility = Visibility.Collapsed;
-        DockBar.Visibility = Visibility.Visible;
+        bool isSquare = string.Equals(_settings.LayoutMode, "SquareCard", StringComparison.OrdinalIgnoreCase);
+        DockBar.Visibility = isSquare ? Visibility.Collapsed : Visibility.Visible;
+        SquareCardBar.Visibility = isSquare ? Visibility.Visible : Visibility.Collapsed;
         RepositionDock();
     }
 
     private void DragHandle_MouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (e.LeftButton != MouseButtonState.Pressed) return;
+        if (e.LeftButton != MouseButtonState.Pressed || _settings.LockPosition) return;
         try
         {
             DragMove();

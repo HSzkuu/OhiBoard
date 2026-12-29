@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ctrl="clr-namespace:OhiDesktop.Controls"
-        Title="OhiDesktop - 教室桌面快捷栏"
+        Title="OhiDesktop - 教室桌面小组件"
         Icon="Assets/OhiBoard.ico"
         WindowStyle="None"
         AllowsTransparency="True"
@@ -29,10 +29,10 @@
             <TextBlock x:Name="ToastText" Text="" Foreground="White" FontSize="11.5" FontWeight="SemiBold"/>
         </Border>
 
-        <!-- Real-Time USB Drive Popover Card (auto-pops when USB inserted or clicked) -->
+        <!-- Real-Time USB Drive Popover Card -->
         <Border x:Name="UsbPopupCard"
                 Visibility="Collapsed"
-                Width="372"
+                Width="360"
                 HorizontalAlignment="Center"
                 Background="#FCFFFFFF"
                 BorderBrush="#2C0F172A"
@@ -59,13 +59,13 @@
                 <StackPanel x:Name="UsbDrivesList"/>
 
                 <Border x:Name="UsbEmptyState" Visibility="Collapsed" Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="9" Padding="12,14">
-                    <TextBlock Text="当前未检测到可移动 U 盘&#x0a;插入 U 盘后将自动识别并显示快捷打开与安全弹出"
+                    <TextBlock Text="当前未检测到移动 U 盘或外置存储&#x0a;插入后将自动识别并显示快捷打开与安全弹出"
                                Foreground="#64748B" FontSize="11" TextAlignment="Center" LineHeight="18"/>
                 </Border>
             </StackPanel>
         </Border>
 
-        <!-- Collapsed Mini Pill (shown when teacher collapses the dock) -->
+        <!-- Collapsed Mini Pill -->
         <Button x:Name="CollapsedPill"
                 Visibility="Collapsed"
                 HorizontalAlignment="Center"
@@ -75,7 +75,7 @@
                 BorderBrush="#2C0F172A"
                 BorderThickness="1.2"
                 Cursor="Hand"
-                ToolTip="点击展开 OhiDesktop 桌面栏"
+                ToolTip="点击展开 OhiDesktop 桌面小组件"
                 Click="ExpandDock_Click">
             <Button.Template>
                 <ControlTemplate TargetType="Button">
@@ -90,12 +90,12 @@
             </Button.Template>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Image Source="Assets/OhiBoard_256.png" Width="18" Height="18" Margin="0,0,6,0"/>
-                <TextBlock Text="OhiDesktop" Foreground="#0F172A" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <TextBlock x:Name="CollapsedTitleTxt" Text="OhiDesktop" Foreground="#0F172A" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                 <Ellipse x:Name="CollapsedUsbDot" Visibility="Collapsed" Width="7" Height="7" Fill="#10B981" Margin="6,0,0,0" VerticalAlignment="Center"/>
             </StackPanel>
         </Button>
 
-        <!-- Main Floating OhiDesktop Smart Classroom Dock -->
+        <!-- ==================== MODE 1 & 2: HORIZONTAL / VERTICAL DOCK BAR ==================== -->
         <Border x:Name="DockBar"
                 HorizontalAlignment="Center"
                 Background="#F7FFFFFF"
@@ -107,31 +107,31 @@
                 <ScaleTransform x:Name="DockScaleTransform" ScaleX="1" ScaleY="1"/>
             </Border.LayoutTransform>
 
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <StackPanel x:Name="DockContentStack" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
 
-                <!-- Drag Handle -->
+                <!-- Drag Handle (hidden when position is locked) -->
                 <Border x:Name="DragHandle"
                         Width="16"
-                        Height="42"
+                        Height="36"
                         Background="Transparent"
                         Cursor="SizeAll"
-                        ToolTip="按住可自由拖动桌面栏位置"
+                        ToolTip="按住自由拖动位置（可在设置中固定锁定）"
                         MouseLeftButtonDown="DragHandle_MouseDown">
                     <ctrl:LucideIcon x:Name="DragHandleIcon" Kind="GripVertical" Width="13" Height="13" Foreground="#94A3B8"/>
                 </Border>
 
                 <!-- Mini Live Clock -->
-                <StackPanel x:Name="ClockPanel" VerticalAlignment="Center" Margin="2,0,8,0">
-                    <TextBlock x:Name="ClockTimeTxt" Text="09:30" Foreground="#0F172A" FontSize="15" FontWeight="Bold" FontFamily="Consolas, Segoe UI" HorizontalAlignment="Center"/>
+                <StackPanel x:Name="ClockPanel" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="2,2,6,2">
+                    <TextBlock x:Name="ClockTimeTxt" Text="09:30" Foreground="#0F172A" FontSize="14.5" FontWeight="Bold" FontFamily="Consolas, Segoe UI" HorizontalAlignment="Center"/>
                     <TextBlock x:Name="ClockDateTxt" Text="12/29" Foreground="#64748B" FontSize="9.5" HorizontalAlignment="Center"/>
                 </StackPanel>
 
-                <Rectangle x:Name="ClockDivider" Width="1" Height="28" Fill="#E2E8F0" Margin="0,0,6,0"/>
+                <Rectangle x:Name="ClockDivider" Width="1" Height="28" Fill="#E2E8F0" Margin="2"/>
 
-                <!-- Left Section: Customizable App Shortcuts -->
-                <StackPanel x:Name="AppsPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
+                <!-- Customizable App Shortcuts -->
+                <StackPanel x:Name="AppsPanel" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center"/>
 
-                <Button x:Name="AddAppQuickBtn" Style="{StaticResource DockItemBtnStyle}" MinWidth="36" Height="46" ToolTip="自定义应用（也可直接拖入 exe / 快捷方式到本栏）" Click="OpenAppSettings_Click">
+                <Button x:Name="AddAppQuickBtn" Style="{StaticResource DockItemBtnStyle}" MinWidth="38" Height="46" ToolTip="自定义应用（也可直接拖入程序或文件夹）" Click="OpenAppSettings_Click">
                     <StackPanel HorizontalAlignment="Center">
                         <Border Width="24" Height="24" CornerRadius="7" Background="#F1F5F9">
                             <ctrl:LucideIcon Kind="Plus" Width="13" Height="13" Foreground="#475569"/>
@@ -140,20 +140,19 @@
                     </StackPanel>
                 </Button>
 
-                <Rectangle x:Name="CenterLeftDivider" Width="1" Height="30" Fill="#E2E8F0" Margin="5,0,7,0"/>
+                <Rectangle x:Name="CenterLeftDivider" Width="1" Height="30" Fill="#E2E8F0" Margin="5,3"/>
 
-                <!-- ==================== CENTER HERO: OhiBoard Whiteboard Toggle & Camera ==================== -->
+                <!-- CENTER HERO: OhiBoard Whiteboard Switch & Camera -->
                 <Border x:Name="CenterBoardPill"
                         Background="#EFF6FF"
                         BorderBrush="#BFDBFE"
                         BorderThickness="1"
                         CornerRadius="12"
-                        Padding="4,3">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <!-- Main Whiteboard On/Off Switch -->
+                        Padding="4">
+                    <StackPanel x:Name="CenterBoardStack" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
                         <Button x:Name="WhiteboardToggleBtn"
                                 Height="44"
-                                Padding="11,0"
+                                Padding="10,4"
                                 Background="#2563EB"
                                 Foreground="White"
                                 Cursor="Hand"
@@ -174,24 +173,23 @@
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
                             </Button.Template>
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Image Source="Assets/OhiBoard_256.png" Width="22" Height="22" Margin="0,0,7,0"/>
-                                <StackPanel VerticalAlignment="Center">
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <TextBlock x:Name="WbTitleTxt" Text="白板" Foreground="White" FontSize="12.5" FontWeight="Bold" VerticalAlignment="Center"/>
-                                        <Ellipse x:Name="WbRunningDot" Width="7" Height="7" Fill="#4ADE80" Margin="5,0,0,0" Visibility="Collapsed" VerticalAlignment="Center"/>
+                            <StackPanel x:Name="WbBtnInnerStack" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                <Image Source="Assets/OhiBoard_256.png" Width="22" Height="22" Margin="0,0,6,0"/>
+                                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <TextBlock x:Name="WbTitleTxt" Text="白板" Foreground="White" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <Ellipse x:Name="WbRunningDot" Width="7" Height="7" Fill="#4ADE80" Margin="4,0,0,0" Visibility="Collapsed" VerticalAlignment="Center"/>
                                     </StackPanel>
-                                    <TextBlock x:Name="WbSubTxt" Text="点击开启" Foreground="#DBEAFE" FontSize="9.5"/>
+                                    <TextBlock x:Name="WbSubTxt" Text="点击开启" Foreground="#DBEAFE" FontSize="9" HorizontalAlignment="Center"/>
                                 </StackPanel>
                             </StackPanel>
                         </Button>
 
-                        <!-- Companion Document Camera Button -->
                         <Button x:Name="CameraLaunchBtn"
                                 Height="44"
                                 MinWidth="46"
                                 Margin="4,0,0,0"
-                                Padding="7,0"
+                                Padding="6,2"
                                 Background="White"
                                 Foreground="#1E293B"
                                 Cursor="Hand"
@@ -217,10 +215,10 @@
                     </StackPanel>
                 </Border>
 
-                <Rectangle x:Name="CenterRightDivider" Width="1" Height="30" Fill="#E2E8F0" Margin="7,0,5,0"/>
+                <Rectangle x:Name="CenterRightDivider" Width="1" Height="30" Fill="#E2E8F0" Margin="5,3"/>
 
-                <!-- Right Section: This PC + Live USB Detector + Settings + Collapse -->
-                <Button x:Name="ThisPcBtn" Style="{StaticResource DockItemBtnStyle}" ToolTip="打开「此电脑」文件资源管理器" Click="OpenThisPc_Click">
+                <!-- System Tools: This PC + USB + Lock + Settings + Collapse -->
+                <Button x:Name="ThisPcBtn" Style="{StaticResource DockItemBtnStyle}" ToolTip="打开「此电脑」" Click="OpenThisPc_Click">
                     <StackPanel HorizontalAlignment="Center">
                         <Border Width="28" Height="28" CornerRadius="8" Background="#EFF6FF">
                             <ctrl:LucideIcon Kind="Monitor" Width="16" Height="16" Foreground="#2563EB"/>
@@ -229,7 +227,7 @@
                     </StackPanel>
                 </Button>
 
-                <Button x:Name="UsbBtn" Style="{StaticResource DockItemBtnStyle}" ToolTip="实时 U 盘检测（点击查看、打开或安全弹出）" Click="ToggleUsbPopup_Click">
+                <Button x:Name="UsbBtn" Style="{StaticResource DockItemBtnStyle}" ToolTip="实时 U 盘检测（查看 / 打开 / 安全弹出）" Click="ToggleUsbPopup_Click">
                     <StackPanel HorizontalAlignment="Center">
                         <Grid Width="28" Height="28">
                             <Border x:Name="UsbIconBadge" Width="28" Height="28" CornerRadius="8" Background="#F1F5F9">
@@ -252,18 +250,135 @@
                     </StackPanel>
                 </Button>
 
-                <Rectangle x:Name="RightUtilDivider" Width="1" Height="28" Fill="#E2E8F0" Margin="3,0,4,0"/>
+                <Rectangle x:Name="RightUtilDivider" Width="1" Height="28" Fill="#E2E8F0" Margin="3"/>
 
-                <Button x:Name="SettingsBtn" Style="{StaticResource DockItemBtnStyle}" MinWidth="36" Height="46" ToolTip="OhiDesktop 设置与自定义应用" Click="OpenGeneralSettings_Click">
+                <Button x:Name="SettingsBtn" Style="{StaticResource DockItemBtnStyle}" MinWidth="36" Height="46" ToolTip="桌面小组件设置与自定义应用" Click="OpenGeneralSettings_Click">
                     <StackPanel HorizontalAlignment="Center">
                         <ctrl:LucideIcon x:Name="SettingsGlyph" Kind="Settings" Width="16" Height="16" Foreground="#475569"/>
                         <TextBlock x:Name="SettingsLabel" Text="设置" FontSize="9.5" Margin="0,3,0,0" HorizontalAlignment="Center"/>
                     </StackPanel>
                 </Button>
 
-                <Button x:Name="CollapseBtn" Style="{StaticResource DockItemBtnStyle}" MinWidth="32" Height="46" ToolTip="收起为迷你浮标" Click="CollapseDock_Click">
+                <Button x:Name="CollapseBtn" Style="{StaticResource DockItemBtnStyle}" MinWidth="32" Height="40" ToolTip="收起为迷你浮标" Click="CollapseDock_Click">
                     <ctrl:LucideIcon x:Name="CollapseGlyph" Kind="ChevronDown" Width="15" Height="15" Foreground="#64748B"/>
                 </Button>
+            </StackPanel>
+        </Border>
+
+        <!-- ==================== MODE 3: SQUARE CORNER DESKTOP WIDGET CARD ==================== -->
+        <Border x:Name="SquareCardBar"
+                Visibility="Collapsed"
+                Width="278"
+                HorizontalAlignment="Center"
+                Background="#F7FFFFFF"
+                BorderBrush="#2E0F172A"
+                BorderThickness="1.2"
+                CornerRadius="18"
+                Padding="13,11">
+            <Border.LayoutTransform>
+                <ScaleTransform x:Name="CardScaleTransform" ScaleX="1" ScaleY="1"/>
+            </Border.LayoutTransform>
+
+            <StackPanel>
+                <!-- Card Top Header: Clock + Lock + Settings + Collapse (drag here if unlocked!) -->
+                <Grid x:Name="CardDragHeader" Background="Transparent" Margin="0,0,0,10" MouseLeftButtonDown="DragHandle_MouseDown">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock x:Name="CardClockTimeTxt" Text="09:30" Foreground="#0F172A" FontSize="19" FontWeight="Bold" FontFamily="Consolas, Segoe UI" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="CardClockDateTxt" Text="12/29 周二" Foreground="#64748B" FontSize="10.5" Margin="7,3,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button x:Name="CardLockBtn" Style="{StaticResource PillButtonStyle}" MinWidth="26" Height="26" Padding="4" ToolTip="固定 / 解锁小组件位置" Click="ToggleLockQuick_Click">
+                            <ctrl:LucideIcon x:Name="CardLockGlyph" Kind="Unlock" Width="13" Height="13" Foreground="#64748B"/>
+                        </Button>
+                        <Button Style="{StaticResource PillButtonStyle}" MinWidth="26" Height="26" Padding="4" Margin="2,0" ToolTip="桌面小组件设置" Click="OpenGeneralSettings_Click">
+                            <ctrl:LucideIcon x:Name="CardSettingsGlyph" Kind="Settings" Width="13" Height="13" Foreground="#64748B"/>
+                        </Button>
+                        <Button Style="{StaticResource PillButtonStyle}" MinWidth="26" Height="26" Padding="4" ToolTip="收起为迷你浮标" Click="CollapseDock_Click">
+                            <ctrl:LucideIcon x:Name="CardCollapseGlyph" Kind="Minus" Width="13" Height="13" Foreground="#64748B"/>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Card Hero Row: Big Whiteboard Switch + Camera Tile -->
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.45*"/>
+                        <ColumnDefinition Width="8"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <Button Grid.Column="0" Height="56" Background="#2563EB" Foreground="White" Cursor="Hand" Click="ToggleWhiteboard_Click">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="12" Padding="11,6">
+                                    <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Bd" Property="Background" Value="#1D4ED8"/>
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Image Source="Assets/OhiBoard_256.png" Width="28" Height="28" Margin="0,0,9,0"/>
+                            <StackPanel VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="白板" Foreground="White" FontSize="13.5" FontWeight="Bold"/>
+                                    <Ellipse x:Name="CardWbDot" Width="7" Height="7" Fill="#4ADE80" Margin="5,0,0,0" Visibility="Collapsed"/>
+                                </StackPanel>
+                                <TextBlock x:Name="CardWbSubTxt" Text="点击开启" Foreground="#DBEAFE" FontSize="10" Margin="0,1,0,0"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Button>
+
+                    <Button x:Name="CardCamBtn" Grid.Column="2" Height="56" Background="#EFF6FF" Foreground="#1E293B" Cursor="Hand" Click="OpenCamera_Click">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="#BFDBFE" BorderThickness="1" CornerRadius="12" Padding="8,6">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Bd" Property="Background" Value="#DBEAFE"/>
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <ctrl:LucideIcon Kind="Camera" Width="19" Height="19" Foreground="#2563EB"/>
+                            <TextBlock Text="高拍展台" FontSize="10.5" FontWeight="SemiBold" Foreground="#1E293B" Margin="0,3,0,0"/>
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <!-- Card Quick System Row: This PC + Live USB Detector -->
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="8"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <Button x:Name="CardThisPcBtn" Grid.Column="0" Style="{StaticResource PillButtonStyle}" Height="36" Background="#F1F5F9" Click="OpenThisPc_Click">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <ctrl:LucideIcon Kind="Monitor" Width="15" Height="15" Foreground="#2563EB" Margin="0,0,6,0"/>
+                            <TextBlock x:Name="CardThisPcTxt" Text="此电脑" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+
+                    <Button x:Name="CardUsbBtn" Grid.Column="2" Style="{StaticResource PillButtonStyle}" Height="36" Background="#F1F5F9" Click="ToggleUsbPopup_Click">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <ctrl:LucideIcon x:Name="CardUsbGlyph" Kind="Usb" Width="15" Height="15" Foreground="#64748B" Margin="0,0,6,0"/>
+                            <TextBlock x:Name="CardUsbTxt" Text="未插U盘" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <Rectangle x:Name="CardDivider" Height="1" Fill="#E2E8F0" Margin="0,0,0,8"/>
+
+                <!-- Card Custom Apps 4-Column Grid -->
+                <UniformGrid x:Name="CardAppsGrid" Columns="4"/>
             </StackPanel>
         </Border>
     </StackPanel>

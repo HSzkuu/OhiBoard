@@ -16,7 +16,11 @@ public sealed class DesktopSettings
     public int ConfigVersion { get; set; } = 2;
     public List<PinnedAppItem> Apps { get; set; } = new();
     public string OhiBoardPath { get; set; } = "";
-    public string DockPosition { get; set; } = "BottomCenter"; // BottomCenter | TopCenter | FreeDrag
+    /// <summary>Horizontal | Vertical | SquareCard</summary>
+    public string LayoutMode { get; set; } = "Horizontal";
+    /// <summary>BottomCenter | TopCenter | LeftCenter | RightCenter | BottomRight | BottomLeft | TopRight | TopLeft | FreeDrag</summary>
+    public string DockPosition { get; set; } = "BottomCenter";
+    public bool LockPosition { get; set; } = false;
     public double DockScale { get; set; } = 1.0;               // 0.80..1.30
     public double FreeLeft { get; set; } = double.NaN;
     public double FreeTop { get; set; } = double.NaN;
