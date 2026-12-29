@@ -1910,19 +1910,24 @@ public partial class MainWindow : Window
         try
         {
             string? targetPath = forceSaveAs ? null : _currentDocumentPath;
-            if (string.IsNullOrWhiteSpace(targetPath))
+            if (forceSaveAs)
             {
                 var dlg = new Microsoft.Win32.SaveFileDialog
                 {
-                    Title = "保存 OhiBoard 板书文件",
+                    Title = "另存为 OhiBoard 板书文件",
                     Filter = "OhiBoard 板书文件 (*.ohib)|*.ohib",
                     DefaultExt = ".ohib",
                     AddExtension = true,
-                    InitialDirectory = _settings.ResolveExportDirectory(),
-                    FileName = $"OhiBoard_{DateTime.Now:yyyyMMdd_HHmm}.ohib"
+                    InitialDirectory = _settings.ResolveSaveDirectory(),
+                    FileName = $"OhiBoard_{DateTime.Now:yyyyMMdd_HHmmss}.ohib"
                 };
                 if (dlg.ShowDialog() != true) return;
                 targetPath = dlg.FileName;
+            }
+            else if (string.IsNullOrWhiteSpace(targetPath))
+            {
+                // Direct silent save to default save directory (Documents\OhiBoard or configured folder) — no dialog!
+                targetPath = Path.Combine(_settings.ResolveSaveDirectory(), $"OhiBoard_{DateTime.Now:yyyyMMdd_HHmmss}.ohib");
             }
 
             BitmapSource? cover = _pages.Count > 0 ? BoardCanvas.RenderPageThumbnail(_pages[0], 320, 180) : null;
