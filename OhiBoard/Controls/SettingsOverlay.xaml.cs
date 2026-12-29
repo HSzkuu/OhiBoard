@@ -186,7 +186,7 @@ public partial class SettingsOverlay : UserControl
         UpdateStartupSizePreviews();
 
         // Tab 2: Camera Startup Params & Gestures
-        SelectComboByTag(CmbCamRes, $"{s.PreferredCameraWidth}x{s.PreferredCameraHeight}", 1);
+        SelectComboByTag(CmbCamRes, $"{s.PreferredCameraWidth}x{s.PreferredCameraHeight}", 0);
         SldCamStartupRot.Value = Math.Clamp(((s.DefaultCameraRotation % 360) + 360) % 360, 0, 360);
         TxtCamStartupRot.Text = $"{SldCamStartupRot.Value:0}°";
         ChkCamMirror.IsChecked = s.CameraMirrorH;
@@ -362,7 +362,7 @@ public partial class SettingsOverlay : UserControl
         _settings.PalmEraserThresholdPx = PalmThreshSlider.Value;
 
         // Tab 2: Camera Startup Params & Gestures
-        string[] resParts = GetSelectedTag(CmbCamRes, "1920x1080").Split('x');
+        string[] resParts = GetSelectedTag(CmbCamRes, "1600x1200").Split('x');
         if (resParts.Length == 2 && int.TryParse(resParts[0], out int cw) && int.TryParse(resParts[1], out int ch))
         {
             _settings.PreferredCameraWidth = cw;

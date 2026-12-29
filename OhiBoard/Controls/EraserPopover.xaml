@@ -6,10 +6,17 @@
     <Border Background="#FCFFFFFF" BorderBrush="#2E0F172A" BorderThickness="1.2" CornerRadius="14" Padding="12">
         <StackPanel>
             <!-- Visual Size Header + Large Live Proportional Ring Preview -->
-            <Grid Margin="0,0,0,8">
-                <StackPanel VerticalAlignment="Center">
-                    <TextBlock Text="橡皮大小" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold"/>
-                    <TextBlock x:Name="SizeValText" Text="16 px" Foreground="#2563EB" FontSize="11.5" FontWeight="SemiBold" Margin="0,2,0,0"/>
+            <Grid Margin="0,0,0,9">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="26" Height="26" CornerRadius="7" Background="#EFF6FF" Margin="0,0,8,0" VerticalAlignment="Center">
+                        <local:LucideIcon Kind="Eraser" Width="14" Height="14" Foreground="#2563EB"/>
+                    </Border>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="橡皮大小" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold"/>
+                        <Border Background="#EFF6FF" CornerRadius="5" Padding="6,1" HorizontalAlignment="Left" Margin="0,3,0,0">
+                            <TextBlock x:Name="SizeValText" Text="16 px" Foreground="#2563EB" FontSize="11" FontWeight="SemiBold"/>
+                        </Border>
+                    </StackPanel>
                 </StackPanel>
                 <Border Width="48" Height="48" CornerRadius="11" Background="#F1F5F9" BorderBrush="#E2E8F0" BorderThickness="1" HorizontalAlignment="Right">
                     <Ellipse x:Name="SizePreviewDot" Width="12" Height="12" Fill="#262563EB" Stroke="#2563EB" StrokeThickness="1.6"

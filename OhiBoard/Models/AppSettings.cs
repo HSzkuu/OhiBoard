@@ -30,10 +30,10 @@ public sealed class AppSettings
     /// <summary>0=关闭, 1=轻微, 2=标准(默认), 3=强力</summary>
     public int MicroStabilizerLevel { get; set; } = 2;
 
-    // Camera & Hardware Startup Defaults
+    // Camera & Hardware Startup Defaults (4:3 native aspect ratio for A4 document cameras!)
     public string PreferredCameraName { get; set; } = "";
-    public int PreferredCameraWidth { get; set; } = 1920;
-    public int PreferredCameraHeight { get; set; } = 1080;
+    public int PreferredCameraWidth { get; set; } = 1600;
+    public int PreferredCameraHeight { get; set; } = 1200;
     public double DefaultCameraRotation { get; set; } = 0.0;
     public bool CameraMirrorH { get; set; } = false;
     public bool CameraStartupAutoExposure { get; set; } = true;

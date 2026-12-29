@@ -21,9 +21,24 @@ public sealed class CameraResolutionOption
     public int Height { get; set; }
     public double Fps { get; set; }
     public string NativeFormat { get; set; } = "";
+
+    public string AspectTag
+    {
+        get
+        {
+            if (Height <= 0) return "";
+            double r = (double)Width / Height;
+            if (Math.Abs(r - 4.0 / 3.0) < 0.06) return "4:3";
+            if (Math.Abs(r - 16.0 / 9.0) < 0.06) return "16:9";
+            if (Math.Abs(r - 16.0 / 10.0) < 0.06) return "16:10";
+            if (Math.Abs(r - 5.0 / 4.0) < 0.06) return "5:4";
+            return $"{r:0.##}:1";
+        }
+    }
+
     public override string ToString() => string.IsNullOrEmpty(NativeFormat)
-        ? $"{Width} × {Height} ({Fps:0}fps)"
-        : $"{Width} × {Height} ({Fps:0}fps · {NativeFormat})";
+        ? $"{Width} × {Height} [{AspectTag}] ({Fps:0}fps)"
+        : $"{Width} × {Height} [{AspectTag}] ({Fps:0}fps · {NativeFormat})";
 }
 
 public sealed class CameraPropRange
@@ -175,7 +190,7 @@ public sealed class MediaFoundationCamera : IDisposable
             .ToList();
     }
 
-    public bool Start(string symbolicLink, int preferredWidth = 1920, int preferredHeight = 1080)
+    public bool Start(string symbolicLink, int preferredWidth = 1600, int preferredHeight = 1200)
     {
         Stop();
 
@@ -465,7 +480,29 @@ public sealed class MediaFoundationCamera : IDisposable
         var exact = list.FirstOrDefault(r => r.Width == prefW && r.Height == prefH);
         if (exact != null) return exact;
 
-        // Prefer smooth >=24fps Full-HD (<=1920px) first so USB 2.0 doc cams never default to sluggish 5fps 8MP!
+        // 1. Respect requested aspect ratio first (default 4:3 for A4 classroom document cameras!)
+        //    so 4:3 sensors NEVER accidentally crop to 16:9 when their native 4:3 mode is available.
+        double targetRatio = prefH > 0 ? (double)prefW / prefH : (4.0 / 3.0);
+        long targetArea = Math.Max(1, (long)prefW * prefH);
+
+        var sameRatioSmooth = list
+            .Where(r => r.Height > 0 &&
+                        Math.Abs((double)r.Width / r.Height - targetRatio) < 0.08 &&
+                        r.Fps >= 20 &&
+                        r.Width <= Math.Max(2592, prefW))
+            .OrderBy(r => Math.Abs((long)r.Width * r.Height - targetArea))
+            .ThenByDescending(r => r.Fps)
+            .FirstOrDefault();
+        if (sameRatioSmooth != null) return sameRatioSmooth;
+
+        var sameRatioAny = list
+            .Where(r => r.Height > 0 && Math.Abs((double)r.Width / r.Height - targetRatio) < 0.08)
+            .OrderByDescending(r => r.Fps)
+            .ThenBy(r => Math.Abs((long)r.Width * r.Height - targetArea))
+            .FirstOrDefault();
+        if (sameRatioAny != null) return sameRatioAny;
+
+        // 2. Fallback for 16:9-only webcams: smooth >=24fps Full-HD
         var smoothHd = list.Where(r => r.Fps >= 24 && r.Width <= 1920)
             .OrderByDescending(r => r.Width * r.Height)
             .ThenByDescending(r => r.Fps)

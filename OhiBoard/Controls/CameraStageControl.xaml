@@ -141,46 +141,58 @@
             <!-- Free 360° Camera Rotation Popover (Video + Ink rotate locked together!) -->
             <Border x:Name="CamRotatePopover"
                     Visibility="Collapsed"
-                    Width="276"
+                    Width="284"
                     Background="#FCFFFFFF"
-                    BorderBrush="#2E0F172A"
+                    BorderBrush="#260F172A"
                     BorderThickness="1.2"
                     CornerRadius="14"
-                    Padding="12,10">
+                    Padding="12,11">
                 <StackPanel>
-                    <Grid Margin="0,0,0,6">
-                        <TextBlock Text="自由旋转展台（笔迹随动）" Foreground="#0F172A" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="CamAngleLabel" Text="0°" Foreground="#2563EB" FontSize="12" FontWeight="Bold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    <Grid Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="22" Height="22" CornerRadius="6" Background="#EFF6FF" Margin="0,0,7,0">
+                                <local:LucideIcon Kind="RotateCw" Width="12" Height="12" Foreground="#2563EB"/>
+                            </Border>
+                            <TextBlock Text="自由旋转（笔迹随动）" Foreground="#0F172A" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <Border Background="#EFF6FF" CornerRadius="6" Padding="7,2" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <TextBlock x:Name="CamAngleLabel" Text="0°" Foreground="#2563EB" FontSize="11.5" FontWeight="Bold"/>
+                        </Border>
                     </Grid>
-                    <Slider x:Name="CamAngleSlider" Minimum="0" Maximum="360" Value="0" ValueChanged="CamAngleSlider_ValueChanged" Margin="0,2,0,8"/>
+                    <Slider x:Name="CamAngleSlider" Minimum="0" Maximum="360" Value="0" ValueChanged="CamAngleSlider_ValueChanged" Margin="0,2,0,9"/>
                     <UniformGrid Columns="5">
-                        <Button Content="-15°" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Margin="1.5,0" Click="RotateMinus15_Click"/>
-                        <Button Content="+15°" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Margin="1.5,0" Click="RotatePlus15_Click"/>
-                        <Button Content="+90°" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold" Height="26" FontSize="11" Margin="1.5,0" Click="Rotate90_Click"/>
-                        <Button Content="180°" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Margin="1.5,0" Click="Rotate180_Click"/>
-                        <Button Content="归零" Style="{StaticResource PillButtonStyle}" Background="#FEF2F2" Foreground="#DC2626" Height="26" FontSize="11" Margin="1.5,0" Click="RotateZero_Click"/>
+                        <Button Content="-15°" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="28" FontSize="11" Margin="1.5,0" Click="RotateMinus15_Click"/>
+                        <Button Content="+15°" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="28" FontSize="11" Margin="1.5,0" Click="RotatePlus15_Click"/>
+                        <Button Content="+90°" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold" Height="28" FontSize="11" Margin="1.5,0" Click="Rotate90_Click"/>
+                        <Button Content="180°" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="28" FontSize="11" Margin="1.5,0" Click="Rotate180_Click"/>
+                        <Button Content="归零" Style="{StaticResource PillButtonStyle}" Background="#FEF2F2" Foreground="#DC2626" Height="28" FontSize="11" Margin="1.5,0" Click="RotateZero_Click"/>
                     </UniformGrid>
-                    <TextBlock Text="提示：漫游模式下也可用双指直接扭转任意角度" Foreground="#94A3B8" FontSize="10" Margin="2,6,0,0"/>
+                    <TextBlock Text="提示：漫游模式下也可用双指直接扭转任意角度" Foreground="#94A3B8" FontSize="10" Margin="2,7,0,0"/>
                 </StackPanel>
             </Border>
 
             <!-- Unified Camera Settings & Transform Popover -->
             <Border x:Name="CameraAdjustPopup"
                     Visibility="Collapsed"
-                    Width="308"
+                    Width="334"
                     Background="#FCFFFFFF"
-                    BorderBrush="#2E0F172A"
+                    BorderBrush="#260F172A"
                     BorderThickness="1.2"
                     CornerRadius="14"
-                    Padding="12">
+                    Padding="13,11">
                 <StackPanel>
-                    <Grid Margin="0,0,0,8">
-                        <StackPanel VerticalAlignment="Center">
-                            <TextBlock Text="展台设备与画面设置" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold"/>
-                            <TextBlock x:Name="FpsLabel" Text="" Foreground="#64748B" FontSize="10" Margin="0,1,0,0"/>
+                    <Grid Margin="0,0,0,10">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="24" Height="24" CornerRadius="7" Background="#EFF6FF" Margin="0,0,8,0">
+                                <local:LucideIcon Kind="Camera" Width="13" Height="13" Foreground="#2563EB"/>
+                            </Border>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="展台设备与画质" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="FpsLabel" Text="" Foreground="#64748B" FontSize="10" Margin="0,1,0,0"/>
+                            </StackPanel>
                         </StackPanel>
                         <Button Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB"
-                                Height="26" Padding="8,2" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center" Click="OpenSystemSettings_Click">
+                                Height="28" Padding="9,2" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center" Click="OpenSystemSettings_Click">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <local:LucideIcon Kind="Settings" Width="13" Height="13" Margin="0,0,4,0"/>
                                 <TextBlock Text="系统设置" VerticalAlignment="Center"/>
@@ -189,51 +201,79 @@
                     </Grid>
 
                     <DockPanel Margin="0,0,0,6">
-                        <TextBlock Text="设备" Width="38" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                        <TextBlock Text="设备" Width="40" Foreground="#475569" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
                         <Button DockPanel.Dock="Right" Content="刷新" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9"
-                                Height="28" Margin="5,0,0,0" Click="RefreshCameras_Click"/>
-                        <ComboBox x:Name="CameraCombo" Height="28" FontSize="11.5" VerticalContentAlignment="Center"
+                                Height="30" Margin="5,0,0,0" Click="RefreshCameras_Click"/>
+                        <ComboBox x:Name="CameraCombo" Height="30" FontSize="11.5" VerticalContentAlignment="Center"
                                   SelectionChanged="CameraCombo_SelectionChanged"/>
                     </DockPanel>
 
-                    <DockPanel Margin="0,0,0,8">
-                        <TextBlock Text="分辨率" Width="38" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
-                        <ComboBox x:Name="ResCombo" Height="28" FontSize="11" VerticalContentAlignment="Center"
+                    <DockPanel Margin="0,0,0,9">
+                        <TextBlock Text="分辨率" Width="40" Foreground="#475569" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="ResCombo" Height="30" FontSize="11" VerticalContentAlignment="Center"
                                   SelectionChanged="ResCombo_SelectionChanged"/>
                     </DockPanel>
 
-                    <!-- Quick Transform & Export Actions -->
-                    <WrapPanel Margin="0,0,0,8">
-                        <Button Content="镜像" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Margin="0,2,4,2" Click="MirrorH_Click"/>
-                        <Button Content="放大 +" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Margin="0,2,4,2" Click="ZoomIn_Click"/>
-                        <Button Content="缩小 -" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Margin="0,2,4,2" Click="ZoomOut_Click"/>
-                        <Button Content="复原" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Margin="0,2,4,2" Click="ResetTransform_Click"/>
-                        <Button Content="存PNG" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" Height="26" FontSize="11" Margin="0,2,0,2" Click="ExportCamera_Click"/>
-                    </WrapPanel>
+                    <!-- Quick Transform & Export Actions Strip -->
+                    <UniformGrid Columns="5" Margin="0,0,0,9">
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="2,0" Click="MirrorH_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <local:LucideIcon Kind="FlipHorizontal" Width="13" Height="13" Foreground="#334155"/>
+                                <TextBlock Text="镜像" FontSize="10" Margin="0,3,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="2,0" Click="ZoomIn_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <local:LucideIcon Kind="ZoomIn" Width="13" Height="13" Foreground="#334155"/>
+                                <TextBlock Text="放大" FontSize="10" Margin="0,3,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="2,0" Click="ZoomOut_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <local:LucideIcon Kind="ZoomOut" Width="13" Height="13" Foreground="#334155"/>
+                                <TextBlock Text="缩小" FontSize="10" Margin="0,3,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="2,0" Click="ResetTransform_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <local:LucideIcon Kind="RotateCcw" Width="13" Height="13" Foreground="#334155"/>
+                                <TextBlock Text="复原" FontSize="10" Margin="0,3,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="2,0" Background="#EFF6FF" BorderBrush="#BFDBFE" Foreground="#2563EB" Click="ExportCamera_Click">
+                            <StackPanel HorizontalAlignment="Center">
+                                <local:LucideIcon Kind="Download" Width="13" Height="13" Foreground="#2563EB"/>
+                                <TextBlock Text="存PNG" FontSize="10" FontWeight="SemiBold" Margin="0,3,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                    </UniformGrid>
 
-                    <Rectangle Height="1" Fill="#E2E8F0" Margin="0,0,0,8"/>
-
-                    <DockPanel Margin="0,2">
-                        <TextBlock Text="亮度" Width="38" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
-                        <Slider x:Name="BrightnessSlider" VerticalAlignment="Center" ValueChanged="BrightnessSlider_ValueChanged"/>
-                    </DockPanel>
-                    <DockPanel Margin="0,2">
-                        <TextBlock Text="对比度" Width="38" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
-                        <Slider x:Name="ContrastSlider" VerticalAlignment="Center" ValueChanged="ContrastSlider_ValueChanged"/>
-                    </DockPanel>
-                    <DockPanel Margin="0,2">
-                        <TextBlock Text="曝光" Width="38" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
-                        <CheckBox x:Name="AutoExposureBox" Content="自动" Foreground="#475569" FontSize="11" DockPanel.Dock="Right" Margin="6,0,0,0" VerticalAlignment="Center" Checked="AutoExposure_Changed" Unchecked="AutoExposure_Changed"/>
-                        <Slider x:Name="ExposureSlider" VerticalAlignment="Center" ValueChanged="ExposureSlider_ValueChanged"/>
-                    </DockPanel>
-                    <DockPanel Margin="0,2">
-                        <TextBlock Text="对焦" Width="38" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
-                        <CheckBox x:Name="AutoFocusBox" Content="自动" Foreground="#475569" FontSize="11" DockPanel.Dock="Right" Margin="6,0,0,0" VerticalAlignment="Center" Checked="AutoFocus_Changed" Unchecked="AutoFocus_Changed"/>
-                        <Slider x:Name="FocusSlider" VerticalAlignment="Center" ValueChanged="FocusSlider_ValueChanged"/>
-                    </DockPanel>
+                    <!-- Clean Card for Hardware Image Controls -->
+                    <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="10,8">
+                        <StackPanel>
+                            <DockPanel Margin="0,2">
+                                <TextBlock Text="亮度" Width="40" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                <Slider x:Name="BrightnessSlider" VerticalAlignment="Center" ValueChanged="BrightnessSlider_ValueChanged"/>
+                            </DockPanel>
+                            <DockPanel Margin="0,2">
+                                <TextBlock Text="对比度" Width="40" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                <Slider x:Name="ContrastSlider" VerticalAlignment="Center" ValueChanged="ContrastSlider_ValueChanged"/>
+                            </DockPanel>
+                            <DockPanel Margin="0,2">
+                                <TextBlock Text="曝光" Width="40" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="AutoExposureBox" Content="自动" Foreground="#475569" FontSize="10.5" DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Center" Checked="AutoExposure_Changed" Unchecked="AutoExposure_Changed"/>
+                                <Slider x:Name="ExposureSlider" VerticalAlignment="Center" ValueChanged="ExposureSlider_ValueChanged"/>
+                            </DockPanel>
+                            <DockPanel Margin="0,2">
+                                <TextBlock Text="对焦" Width="40" Foreground="#475569" FontSize="11" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="AutoFocusBox" Content="自动" Foreground="#475569" FontSize="10.5" DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Center" Checked="AutoFocus_Changed" Unchecked="AutoFocus_Changed"/>
+                                <Slider x:Name="FocusSlider" VerticalAlignment="Center" ValueChanged="FocusSlider_ValueChanged"/>
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
-                        <Button Content="恢复默认画质" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="26" FontSize="11" Click="ResetCameraProps_Click"/>
+                        <Button Content="恢复默认画质" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="27" FontSize="11" Click="ResetCameraProps_Click"/>
                     </StackPanel>
                 </StackPanel>
             </Border>

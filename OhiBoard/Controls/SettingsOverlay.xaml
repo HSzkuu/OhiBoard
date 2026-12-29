@@ -40,14 +40,39 @@
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
 
-                    <!-- Left Category Rail -->
+                    <!-- Left Category Rail (Flat Icon + Label Nav) -->
                     <StackPanel Grid.Column="0" Background="#F8FAFC" VerticalAlignment="Stretch">
                         <StackPanel Margin="8,10,8,8">
-                            <Button x:Name="NavLayoutBtn" Content="界面与工具栏" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="36" Margin="0,2" Click="NavTab_Click" Tag="0"/>
-                            <Button x:Name="NavStartupBtn" Content="启动默认与画笔" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="36" Margin="0,2" Click="NavTab_Click" Tag="1"/>
-                            <Button x:Name="NavCamBtn" Content="展台与摄像头" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="36" Margin="0,2" Click="NavTab_Click" Tag="2"/>
-                            <Button x:Name="NavCiBtn" Content="ClassIsland 互联" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="36" Margin="0,2" Click="NavTab_Click" Tag="3"/>
-                            <Button x:Name="NavSysBtn" Content="全屏与维护" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="36" Margin="0,2" Click="NavTab_Click" Tag="4"/>
+                            <Button x:Name="NavLayoutBtn" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="38" Margin="0,2" Padding="10,0" Click="NavTab_Click" Tag="0">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <local:LucideIcon Kind="LayoutGrid" Width="15" Height="15" Margin="0,0,9,0"/>
+                                    <TextBlock Text="界面与工具栏" FontSize="12" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="NavStartupBtn" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="38" Margin="0,2" Padding="10,0" Click="NavTab_Click" Tag="1">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <local:LucideIcon Kind="Pencil" Width="15" Height="15" Margin="0,0,9,0"/>
+                                    <TextBlock Text="启动默认与画笔" FontSize="12" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="NavCamBtn" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="38" Margin="0,2" Padding="10,0" Click="NavTab_Click" Tag="2">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <local:LucideIcon Kind="Camera" Width="15" Height="15" Margin="0,0,9,0"/>
+                                    <TextBlock Text="展台与摄像头" FontSize="12" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="NavCiBtn" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="38" Margin="0,2" Padding="10,0" Click="NavTab_Click" Tag="3">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <local:LucideIcon Kind="Timer" Width="15" Height="15" Margin="0,0,9,0"/>
+                                    <TextBlock Text="ClassIsland 互联" FontSize="12" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="NavSysBtn" Style="{StaticResource PillButtonStyle}" HorizontalContentAlignment="Left" Height="38" Margin="0,2" Padding="10,0" Click="NavTab_Click" Tag="4">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <local:LucideIcon Kind="Settings" Width="15" Height="15" Margin="0,0,9,0"/>
+                                    <TextBlock Text="全屏与维护" FontSize="12" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
                         </StackPanel>
                     </StackPanel>
 
@@ -393,11 +418,13 @@
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,8">
                                             <TextBlock Text="启动首选分辨率" Width="106" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                            <ComboBox x:Name="CmbCamRes" Height="28" FontSize="11.5" SelectionChanged="CamStartupComboChanged">
-                                                <ComboBoxItem Content="1280 × 720 (720P 极速流畅)" Tag="1280x720"/>
-                                                <ComboBoxItem Content="1920 × 1080 (1080P 推荐均衡)" Tag="1920x1080"/>
-                                                <ComboBoxItem Content="2560 × 1440 (2K 清晰文档)" Tag="2560x1440"/>
-                                                <ComboBoxItem Content="3840 × 2160 (4K 超清细节)" Tag="3840x2160"/>
+                                            <ComboBox x:Name="CmbCamRes" Height="30" FontSize="11.5" SelectionChanged="CamStartupComboChanged">
+                                                <ComboBoxItem Content="1600 × 1200  [4:3]  推荐均衡（A4 展台默认）" Tag="1600x1200"/>
+                                                <ComboBoxItem Content="2048 × 1536  [4:3]  300万高清文档" Tag="2048x1536"/>
+                                                <ComboBoxItem Content="2592 × 1944  [4:3]  500万超清细节" Tag="2592x1944"/>
+                                                <ComboBoxItem Content="3264 × 2448  [4:3]  800万原图画质" Tag="3264x2448"/>
+                                                <ComboBoxItem Content="1920 × 1080  [16:9]  全高清宽屏" Tag="1920x1080"/>
+                                                <ComboBoxItem Content="3840 × 2160  [16:9]  4K 超清宽屏" Tag="3840x2160"/>
                                             </ComboBox>
                                         </DockPanel>
 
