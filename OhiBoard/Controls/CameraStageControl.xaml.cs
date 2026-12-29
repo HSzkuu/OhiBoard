@@ -51,6 +51,7 @@ public partial class CameraStageControl : UserControl, IDisposable
     private bool _pinchRotateUnlocked;
     private bool _suppressAngleSlider;
     private bool _suppressInkSync;
+    private int _editingCamQuickSlotIndex = -1;
 
     // Camera annotation mode & quick pen colors
     private bool _isAnnotating = false;
@@ -296,11 +297,18 @@ public partial class CameraStageControl : UserControl, IDisposable
         Settings.DefaultPenColor = $"#{c.R:X2}{c.G:X2}{c.B:X2}";
         if (recordRecent)
         {
-            bool exists = _recentCamColors.Any(x => x.R == c.R && x.G == c.G && x.B == c.B);
-            if (!exists)
+            if (_editingCamQuickSlotIndex >= 0 && _editingCamQuickSlotIndex < _recentCamColors.Count)
             {
-                _recentCamColors.Insert(0, c);
-                while (_recentCamColors.Count > 3) _recentCamColors.RemoveAt(_recentCamColors.Count - 1);
+                _recentCamColors[_editingCamQuickSlotIndex] = c;
+            }
+            else
+            {
+                bool exists = _recentCamColors.Any(x => x.R == c.R && x.G == c.G && x.B == c.B);
+                if (!exists)
+                {
+                    _recentCamColors.Insert(0, c);
+                    while (_recentCamColors.Count > 3) _recentCamColors.RemoveAt(_recentCamColors.Count - 1);
+                }
             }
             Settings.RecentPenColors = _recentCamColors.Select(x => $"#{x.R:X2}{x.G:X2}{x.B:X2}").ToList();
         }
@@ -315,9 +323,10 @@ public partial class CameraStageControl : UserControl, IDisposable
         CamQuickColorBar.Children.Clear();
         Color active = CamInkCanvas.PenColor;
 
-        foreach (Color c in _recentCamColors)
+        for (int i = 0; i < _recentCamColors.Count; i++)
         {
-            Color col = c;
+            int slotIdx = i;
+            Color col = _recentCamColors[i];
             bool isSelected = _isAnnotating && CamInkCanvas.CurrentTool is BoardTool.Pen or BoardTool.Highlighter
                               && active.R == col.R && active.G == col.G && active.B == col.B;
 
@@ -332,7 +341,7 @@ public partial class CameraStageControl : UserControl, IDisposable
                 BorderBrush = isSelected ? new SolidColorBrush(Color.FromRgb(37, 99, 235)) : Brushes.Transparent,
                 BorderThickness = new Thickness(1.6),
                 Cursor = Cursors.Hand,
-                ToolTip = $"快捷颜色 #{col.R:X2}{col.G:X2}{col.B:X2}"
+                ToolTip = isSelected ? "再次点击可自定义该快捷颜色" : $"快捷颜色 #{col.R:X2}{col.G:X2}{col.B:X2}"
             };
             var dot = new Border
             {
@@ -344,6 +353,28 @@ public partial class CameraStageControl : UserControl, IDisposable
             outer.Child = dot;
             outer.MouseLeftButtonUp += (_, _) =>
             {
+                if (isSelected)
+                {
+                    if (CamPenPopover.Visibility == Visibility.Visible && _editingCamQuickSlotIndex == slotIdx)
+                    {
+                        CloseCamPopovers();
+                    }
+                    else
+                    {
+                        bool isHi = CamInkCanvas.CurrentTool == BoardTool.Highlighter;
+                        CamPenColorPicker.Configure($"自定义快捷颜色 #{slotIdx + 1}", col, CamColorPresets, showPatterns: false);
+                        CamBrushPicker.Visibility = isHi ? Visibility.Collapsed : Visibility.Visible;
+                        if (!isHi) CamBrushPicker.Configure(CamInkCanvas.PenBrush, col);
+                        CamThicknessSlider.Minimum = isHi ? 10 : 1;
+                        CamThicknessSlider.Maximum = isHi ? 50 : 28;
+                        CamThicknessSlider.Value = isHi ? CamInkCanvas.HighlighterThickness : CamInkCanvas.PenThickness;
+                        CamThicknessLabel.Text = isHi ? $"荧光笔宽度: {CamInkCanvas.HighlighterThickness:0}" : $"画笔粗细: {CamInkCanvas.PenThickness:0}";
+                        OpenCamPopover(CamPenPopover, outer);
+                        _editingCamQuickSlotIndex = slotIdx;
+                    }
+                    return;
+                }
+
                 if (!_isAnnotating || CamInkCanvas.CurrentTool is not (BoardTool.Pen or BoardTool.Highlighter))
                 {
                     SelectCamTool(BoardTool.Pen, annotate: true);
@@ -461,6 +492,7 @@ public partial class CameraStageControl : UserControl, IDisposable
 
     private void CloseCamPopovers()
     {
+        _editingCamQuickSlotIndex = -1;
         CamPopoverBackdrop.Visibility = Visibility.Collapsed;
         CamPenPopover.Visibility = Visibility.Collapsed;
         CamEraserPopover.Visibility = Visibility.Collapsed;

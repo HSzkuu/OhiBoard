@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     private bool _lastCameraFromRight = true;
     private bool _isFullscreen = true;
     private bool _suppressInkSync;
+    private int _editingQuickSlotIndex = -1;
     private string? _currentDocumentPath;
 
     // Bottom edge-swipe gesture tracking (right edge is now a click-only button!)
@@ -756,11 +757,18 @@ public partial class MainWindow : Window
 
         if (recordRecent)
         {
-            bool exists = _recentPenColors.Any(x => x.R == c.R && x.G == c.G && x.B == c.B);
-            if (!exists)
+            if (_editingQuickSlotIndex >= 0 && _editingQuickSlotIndex < _recentPenColors.Count)
             {
-                _recentPenColors.Insert(0, c);
-                while (_recentPenColors.Count > 3) _recentPenColors.RemoveAt(_recentPenColors.Count - 1);
+                _recentPenColors[_editingQuickSlotIndex] = c;
+            }
+            else
+            {
+                bool exists = _recentPenColors.Any(x => x.R == c.R && x.G == c.G && x.B == c.B);
+                if (!exists)
+                {
+                    _recentPenColors.Insert(0, c);
+                    while (_recentPenColors.Count > 3) _recentPenColors.RemoveAt(_recentPenColors.Count - 1);
+                }
             }
             _settings.RecentPenColors = _recentPenColors.Select(x => $"#{x.R:X2}{x.G:X2}{x.B:X2}").ToList();
         }
@@ -819,9 +827,10 @@ public partial class MainWindow : Window
         QuickColorBar.Children.Clear();
         Color active = BoardCanvas.PenColor;
 
-        foreach (Color c in _recentPenColors)
+        for (int i = 0; i < _recentPenColors.Count; i++)
         {
-            Color col = c;
+            int slotIdx = i;
+            Color col = _recentPenColors[i];
             bool isSelected = BoardCanvas.CurrentTool is BoardTool.Pen or BoardTool.Highlighter
                               && active.R == col.R && active.G == col.G && active.B == col.B;
 
@@ -836,7 +845,7 @@ public partial class MainWindow : Window
                 BorderBrush = isSelected ? new SolidColorBrush(Color.FromRgb(37, 99, 235)) : Brushes.Transparent,
                 BorderThickness = new Thickness(1.6),
                 Cursor = Cursors.Hand,
-                ToolTip = $"快捷颜色 #{col.R:X2}{col.G:X2}{col.B:X2}"
+                ToolTip = isSelected ? "再次点击可自定义该快捷颜色" : $"快捷颜色 #{col.R:X2}{col.G:X2}{col.B:X2}"
             };
 
             var dot = new Border
@@ -850,6 +859,28 @@ public partial class MainWindow : Window
             outer.Child = dot;
             outer.MouseLeftButtonUp += (_, _) =>
             {
+                if (isSelected)
+                {
+                    if (PenPopover.Visibility == Visibility.Visible && _editingQuickSlotIndex == slotIdx)
+                    {
+                        ClosePopovers();
+                    }
+                    else
+                    {
+                        bool isHi = BoardCanvas.CurrentTool == BoardTool.Highlighter;
+                        PenColorPicker.Configure($"自定义快捷颜色 #{slotIdx + 1}", col, PenColorPresets, showPatterns: false);
+                        PenBrushPicker.Visibility = isHi ? Visibility.Collapsed : Visibility.Visible;
+                        if (!isHi) PenBrushPicker.Configure(BoardCanvas.PenBrush, col);
+                        ThicknessSlider.Minimum = isHi ? 10 : 1;
+                        ThicknessSlider.Maximum = isHi ? 50 : 28;
+                        ThicknessSlider.Value = isHi ? BoardCanvas.HighlighterThickness : BoardCanvas.PenThickness;
+                        ThicknessLabel.Text = isHi ? $"荧光笔宽度: {BoardCanvas.HighlighterThickness:0}" : $"画笔粗细: {BoardCanvas.PenThickness:0}";
+                        OpenPopover(PenPopover, outer);
+                        _editingQuickSlotIndex = slotIdx;
+                    }
+                    return;
+                }
+
                 if (BoardCanvas.CurrentTool != BoardTool.Pen && BoardCanvas.CurrentTool != BoardTool.Highlighter)
                 {
                     SelectTool(BoardTool.Pen);
@@ -999,6 +1030,7 @@ public partial class MainWindow : Window
 
     private void ClosePopovers()
     {
+        _editingQuickSlotIndex = -1;
         PopoverBackdrop.Visibility = Visibility.Collapsed;
         PenPopover.Visibility = Visibility.Collapsed;
         BgColorPicker.Visibility = Visibility.Collapsed;
