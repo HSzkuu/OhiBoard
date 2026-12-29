@@ -40,7 +40,7 @@ public static class OhibDocumentService
     {
         public string Format { get; set; } = "ohiboard";
         public int FormatVersion { get; set; } = CurrentFormatVersion;
-        public string AppVersion { get; set; } = "1.9.0";
+        public string AppVersion { get; set; } = UpdateService.CurrentVersionString;
         public DateTime SavedAt { get; set; } = DateTime.Now;
         public int CurrentPageIndex { get; set; }
         public OhibWorkspaceConfig? Workspace { get; set; }

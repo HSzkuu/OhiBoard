@@ -77,7 +77,19 @@ This document defines mandatory engineering, UX, and architecture rules for all 
 
 ---
 
-## 6. Build & Verification Checklist
+## 6. Versioning Policy (`x.xx.xx-YYYYMMDD`)
+
+- Format: **`MAJOR.MINOR.PATCH-YYYYMMDD`** (2-digit zero-padded `MINOR` and `PATCH`), starting at **`1.10.00-20261219`**:
+  - `MAJOR` (`x`): 整体较大修改（重大架构重写或破坏性升级）
+  - `MINOR` (`xx`): 大功能（如新核心模块、主要引擎升级）
+  - `PATCH` (`xx`): Bugfix 与小功能迭代（日常修复、细节优化）
+  - `-YYYYMMDD`: 发行日期后缀
+- In `OhiBoard.csproj`: keep `<Version>` & `<InformationalVersion>` set to `x.xx.xx-YYYYMMDD` (with `<IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>`), and `<AssemblyVersion>`/`<FileVersion>` set to `MAJOR.MINOR.PATCH.0`.
+- `UpdateService.CurrentVersionString` reads `AssemblyInformationalVersionAttribute` as the single source of truth; `UpdateService.IsNewerVersion` compares `(Major, Minor, Patch, DateStamp)` numerically (backward-compatible with legacy `1.8.0`/`1.9.0`).
+
+---
+
+## 7. Build & Verification Checklist
 
 1. Build all 4 packages via `powershell -ExecutionPolicy Bypass -File OhiBoardInstaller\build_release_all.ps1` (also refreshes `update.json` with SHA-256 hashes).
 2. Always smoke-test `OhiBoard\dist-clean\OhiBoard.exe` after XAML/code edits and verify `Responding=True` and zero `OhiBoard_crash.log` in `dist-clean\data\logs\`.

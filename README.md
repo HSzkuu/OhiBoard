@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://github.com/HSzkuu/OhiBoard/releases/latest">
-      <img src="https://img.shields.io/badge/release-v1.9.0-2563EB?style=flat-square&logo=github" alt="Release v1.9.0" />
+      <img src="https://img.shields.io/badge/release-v1.10.00--20261219-2563EB?style=flat-square&logo=github" alt="Release v1.10.00-20261219" />
     </a>
     <img src="https://img.shields.io/badge/.NET-10.0%20ReadyToRun-512BD4?style=flat-square&logo=dotnet" alt=".NET 10" />
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows" alt="Windows x64" />
@@ -97,7 +97,7 @@ flowchart LR
 
 ## 🧩 插件扩展生态（Plugin SDK v2.0）
 
-OhiBoard 自 v1.9.0 起提供参考 **ClassIsland** 开放理念设计的 **Plugin SDK v2.0**，支持白板完整读写、展台取帧、底部工具栏快捷按钮、顶部 HUD 实时组件、系统设置独立设置页、全局快捷键与命令总线：
+OhiBoard 自 v1.10.00-20261219 起提供参考 **ClassIsland** 开放理念设计的 **Plugin SDK v2.0**，支持白板完整读写、展台取帧、底部工具栏快捷按钮、顶部 HUD 实时组件、系统设置独立设置页、全局快捷键与命令总线：
 
 - **一键安装插件**：在 **系统设置 → 插件扩展** 点击 **「安装插件 (.ohip / .dll)」** 即可直接导入 `.ohip` / `.zip` 插件包或单文件 `.dll` 并热重载生效。
 - **官方示例插件**：参阅 [`samples/OhiBoard.SamplePlugin`](samples/OhiBoard.SamplePlugin)（完整演示 `OhiBoardPluginBase`、底栏按钮、顶栏 HUD、独立设置页与配置持久化），5 分钟即可上手开发自己的课堂插件！

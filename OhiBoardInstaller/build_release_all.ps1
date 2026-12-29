@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.9.0",
+    [string]$Version = "1.10.00-20261219",
     [string]$PluginVersion = "1.2.0",
     [string]$DotnetExe = "C:\Users\HShiz\AppData\Local\Microsoft\dotnet-sdk10\dotnet.exe"
 )
@@ -30,7 +30,7 @@ if (Test-Path $desktopProj) {
     & $DotnetExe publish $desktopProj -c Release -r win-x64 --self-contained false -o (Join-Path $root "OhiDesktop\dist-net10-win-x64")
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
-cmd.exe /c "`"$(Join-Path $PSScriptRoot 'build_installer.bat')`""
+cmd.exe /c "`"$(Join-Path $PSScriptRoot 'build_installer.bat')`" `"$Version`""
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "=== [3/4] Packaging Portable Edition (ZIP) ===" -ForegroundColor Cyan
@@ -105,7 +105,7 @@ $manifest = [ordered]@{
     notes = @"
 • 书写流畅度第一优先级：GPU 笔迹缓存、4ms/2.5ms 高刷低延迟直刷、连续无断点粉笔/铅笔
 • 全配置自适应：自动探测 CPU/GPU/屏幕分辨率与原生刷新率（60–240Hz+），过渡动画不再锁定 60FPS
-• 实测性能引擎：4 项 OhiBoard 真实算法跑分向导 + 11 项精细性能调节 + 左下角可调大小实时 FPS 状态栏
+• 实测性能引擎：6 项 OhiBoard 真实算法与 GPU 合成跑分向导 + 11 项精细性能调节 + 左下角可调大小实时 FPS 状态栏
 • 统一 data\ 目录（与 core\ 同级，告别 AppData）+ 无锁后台全量 Debug 日志
 • 全幅高分辨率展台拍照相册、贴图 360° 旋转与图层上下置顶、凸包识纸满屏、静止智能节能
 • 新增国内多镜像自动更新（jsDelivr CDN + ghfast/gh-proxy/ghproxy 测速优选 + SHA-256 校验 + 自定义校园镜像源）

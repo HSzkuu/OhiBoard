@@ -20,6 +20,14 @@
    - 所有配置、日志、用户插件、插件持久化数据及更新缓存均统一保存在与 `core\` 同级的 `<InstallRoot>\data\` 目录下；仅当程序所在介质只读时回退 `%LOCALAPPDATA%\OhiBoard`。
    - 安装器（`InstallerProgram.cs`）在安装后自动对 `data\` 与 `plugins\` 授予 `BUILTIN\Users` 读写权限（`icacls *S-1-5-32-545:(OI)(CI)M`），确保 `Program Files` 下普通账户无障碍写入。
 
+5. **版本号规范（`x.xx.xx-date`）**
+   - 自 **`1.10.00-20261219`** 起采用 `MAJOR.MINOR.PATCH-YYYYMMDD` 格式（第 2、3 段固定两位补零）：
+     - 第 1 段（`x`）：整体较大修改
+     - 第 2 段（`xx`）：大功能
+     - 第 3 段（`xx`）：Bugfix 与小功能
+     - `-date`：发布日期（`YYYYMMDD`）
+   - `OhiBoard.csproj` 中同时维护 `<Version>`、`<InformationalVersion>` 与 `<IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>`，由 `UpdateService.CurrentVersionString` 作为运行时唯一版本号来源。
+
 ---
 
 ## 2. 环境准备

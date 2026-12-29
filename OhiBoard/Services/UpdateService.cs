@@ -120,9 +120,17 @@ public static class UpdateService
     {
         get
         {
-            var v = Assembly.GetExecutingAssembly().GetName().Version;
-            if (v == null) return "1.9.0";
-            return $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
+            var asm = Assembly.GetExecutingAssembly();
+            string? info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            if (!string.IsNullOrWhiteSpace(info))
+            {
+                int plus = info.IndexOf('+');
+                if (plus > 0) info = info[..plus];
+                return info.Trim().TrimStart('v', 'V');
+            }
+            var v = asm.GetName().Version;
+            if (v == null) return "1.10.00-20261219";
+            return $"{v.Major}.{v.Minor:00}.{Math.Max(0, v.Build):00}";
         }
     }
 
@@ -155,19 +163,43 @@ public static class UpdateService
 
     public static bool IsNewerVersion(string latest, string current)
     {
-        if (!TryParseSemVer(latest, out var lv) || !TryParseSemVer(current, out var cv))
+        if (!TryParseOhiVersion(latest, out var l) || !TryParseOhiVersion(current, out var c))
             return false;
-        return lv > cv;
+        if (l.Major != c.Major) return l.Major > c.Major;
+        if (l.Minor != c.Minor) return l.Minor > c.Minor;
+        if (l.Patch != c.Patch) return l.Patch > c.Patch;
+        return l.DateStamp > c.DateStamp;
     }
 
-    private static bool TryParseSemVer(string? raw, out Version ver)
+    /// <summary>
+    /// Parses OhiBoard version format "x.xx.xx-YYYYMMDD" (as well as legacy "x.y.z").
+    /// Segment 1: Major overhaul | Segment 2: Major feature | Segment 3: Bugfix / minor feature | Suffix: YYYYMMDD date.
+    /// </summary>
+    private static bool TryParseOhiVersion(string? raw, out (int Major, int Minor, int Patch, int DateStamp) ver)
     {
-        ver = new Version(0, 0, 0);
+        ver = (0, 0, 0, 0);
         if (string.IsNullOrWhiteSpace(raw)) return false;
         string clean = raw.Trim().TrimStart('v', 'V');
+        int plus = clean.IndexOf('+');
+        if (plus > 0) clean = clean[..plus];
+
+        int dateStamp = 0;
         int dash = clean.IndexOf('-');
-        if (dash > 0) clean = clean[..dash];
-        return Version.TryParse(clean, out ver!);
+        if (dash > 0)
+        {
+            string suffix = clean[(dash + 1)..].Trim();
+            if (int.TryParse(suffix, out int parsedDate))
+                dateStamp = parsedDate;
+            clean = clean[..dash];
+        }
+
+        string[] parts = clean.Split('.');
+        if (parts.Length < 2) return false;
+        if (!int.TryParse(parts[0], out int major)) return false;
+        if (!int.TryParse(parts[1], out int minor)) return false;
+        int patch = (parts.Length >= 3 && int.TryParse(parts[2], out int p)) ? p : 0;
+        ver = (major, minor, patch, dateStamp);
+        return true;
     }
 
     /// <summary>

@@ -77,7 +77,7 @@ public partial class MainWindow : Window
     {
         _settings = AppSettings.Load();
         OhiBoardDebugLogger.Configure(_settings);
-        OhiBoardDebugLogger.Log("STARTUP", $"OhiBoard v1.9.0 starting | DataRoot={AppSettings.UserDataRoot} | {SystemPerformanceProfiler.Current.SummaryText}");
+        OhiBoardDebugLogger.Log("STARTUP", $"OhiBoard v{UpdateService.CurrentVersionString} starting | DataRoot={AppSettings.UserDataRoot} | {SystemPerformanceProfiler.Current.SummaryText}");
         // Default configuration takes precedence on fresh startup:
         // White pen (#FFFFFF), thickness 6, Monoline brush, 16px eraser, White/Red/Blue quick colors!
         // (Loading a .ohib document restores the document's saved configuration.)
