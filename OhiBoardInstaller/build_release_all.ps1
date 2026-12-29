@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.10.00-20261219",
+    [string]$Version = "1.10.00-20261229",
     [string]$PluginVersion = "1.2.0",
     [string]$DotnetExe = "C:\Users\HShiz\AppData\Local\Microsoft\dotnet-sdk10\dotnet.exe"
 )

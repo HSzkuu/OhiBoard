@@ -1,6 +1,6 @@
 # OhiBoard 插件开发指南（Plugin SDK v2.0）
 
-OhiBoard 自 **v1.10.00-20261219** 起全面升级为参考 **ClassIsland** 开放架构设计的 **Plugin SDK v2.0**：
+OhiBoard 自 **v1.10.00-20261229** 起全面升级为参考 **ClassIsland** 开放架构设计的 **Plugin SDK v2.0**：
 - 支持 **`OhiBoardPluginBase` + `[OhiBoardPlugin]` 声明式入口**（同时 100% 向后兼容 `IOhiBoardPlugin`）；
 - 开放六大核心服务：**`Board`（白板完整读写与矢量绘笔）**、**`Camera`（展台控制与实时取帧）**、**`Ui`（百宝箱/底栏按钮/顶栏 HUD/独立设置页/全局快捷键/命令总线）**、**`ClassIsland`（实时课表与同步时钟）**、**`Hardware`（跨厂商 CPU/GPU 性能画像）**、**`Storage`（插件隔离配置持久化与日志）**；
 - 支持 **`.ohip`（ZIP 插件包）** 与 **`.dll`** 在「设置 → 插件扩展」一键图形化安装与热重载。

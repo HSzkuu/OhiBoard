@@ -21,7 +21,7 @@
    - 安装器（`InstallerProgram.cs`）在安装后自动对 `data\` 与 `plugins\` 授予 `BUILTIN\Users` 读写权限（`icacls *S-1-5-32-545:(OI)(CI)M`），确保 `Program Files` 下普通账户无障碍写入。
 
 5. **版本号规范（`x.xx.xx-date`）**
-   - 自 **`1.10.00-20261219`** 起采用 `MAJOR.MINOR.PATCH-YYYYMMDD` 格式（第 2、3 段固定两位补零）：
+   - 自 **`1.10.00-20261229`** 起采用 `MAJOR.MINOR.PATCH-YYYYMMDD` 格式（第 2、3 段固定两位补零）：
      - 第 1 段（`x`）：整体较大修改
      - 第 2 段（`xx`）：大功能
      - 第 3 段（`xx`）：Bugfix 与小功能

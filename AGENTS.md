@@ -79,7 +79,7 @@ This document defines mandatory engineering, UX, and architecture rules for all 
 
 ## 6. Versioning Policy (`x.xx.xx-YYYYMMDD`)
 
-- Format: **`MAJOR.MINOR.PATCH-YYYYMMDD`** (2-digit zero-padded `MINOR` and `PATCH`), starting at **`1.10.00-20261219`**:
+- Format: **`MAJOR.MINOR.PATCH-YYYYMMDD`** (2-digit zero-padded `MINOR` and `PATCH`), starting at **`1.10.00-20261229`**:
   - `MAJOR` (`x`): 整体较大修改（重大架构重写或破坏性升级）
   - `MINOR` (`xx`): 大功能（如新核心模块、主要引擎升级）
   - `PATCH` (`xx`): Bugfix 与小功能迭代（日常修复、细节优化）

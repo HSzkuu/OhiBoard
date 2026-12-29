@@ -1,25 +1,25 @@
 ﻿{
-    "version":  "1.10.00-20261219",
-    "tag":  "v1.10.00-20261219",
-    "publishedAt":  "2026-12-29T21:26:03+08:00",
-    "releasePageUrl":  "https://github.com/HSzkuu/OhiBoard/releases/tag/v1.10.00-20261219",
+    "version":  "1.10.00-20261229",
+    "tag":  "v1.10.00-20261229",
+    "publishedAt":  "2026-12-29T21:28:52+08:00",
+    "releasePageUrl":  "https://github.com/HSzkuu/OhiBoard/releases/tag/v1.10.00-20261229",
     "notes":  "• 书写流畅度第一优先级：GPU 笔迹缓存、4ms/2.5ms 高刷低延迟直刷、连续无断点粉笔/铅笔\n• 全配置自适应：自动探测 CPU/GPU/屏幕分辨率与原生刷新率（60–240Hz+），过渡动画不再锁定 60FPS\n• 实测性能引擎：6 项 OhiBoard 真实算法与 GPU 合成跑分向导 + 11 项精细性能调节 + 左下角可调大小实时 FPS 状态栏\n• 统一 data\\ 目录（与 core\\ 同级，告别 AppData）+ 无锁后台全量 Debug 日志\n• 全幅高分辨率展台拍照相册、贴图 360° 旋转与图层上下置顶、凸包识纸满屏、静止智能节能\n• 新增国内多镜像自动更新（jsDelivr CDN + ghfast/gh-proxy/ghproxy 测速优选 + SHA-256 校验 + 自定义校园镜像源）",
     "setup":  {
-                  "fileName":  "OhiBoard-Setup-1.10.00-20261219.exe",
-                  "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.10.00-20261219/OhiBoard-Setup-1.10.00-20261219.exe",
+                  "fileName":  "OhiBoard-Setup-1.10.00-20261229.exe",
+                  "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.10.00-20261229/OhiBoard-Setup-1.10.00-20261229.exe",
                   "sizeBytes":  78238720,
-                  "sha256":  "2d09efb8c4bd88caadb69a740ec47885a02e59beea6402a62c9bc96c89ad8370"
+                  "sha256":  "ab817b17f88cdf66ed6f3f040fcac276aa8268e48f8a5f63f31b9836acd3ab25"
               },
     "portable":  {
-                     "fileName":  "OhiBoard-Portable-1.10.00-20261219-win-x64.zip",
-                     "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.10.00-20261219/OhiBoard-Portable-1.10.00-20261219-win-x64.zip",
+                     "fileName":  "OhiBoard-Portable-1.10.00-20261229-win-x64.zip",
+                     "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.10.00-20261229/OhiBoard-Portable-1.10.00-20261229-win-x64.zip",
                      "sizeBytes":  74915625,
-                     "sha256":  "5a028abdb7725ab3d16cbe1eba8531a5eac9a8df5d33d17ee2cb5775c93f14a7"
+                     "sha256":  "f9ec91f9c82018ba42dd0d6dcbb901d1c6a5f9b03168676a30272cc4f66c143c"
                  },
     "singleFile":  {
-                       "fileName":  "OhiBoard-SingleFile-1.10.00-20261219-win-x64.exe",
-                       "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.10.00-20261219/OhiBoard-SingleFile-1.10.00-20261219-win-x64.exe",
-                       "sizeBytes":  65662229,
-                       "sha256":  "84f035cb8eac40d2e426b660217b56cebc32344610e71267aacf1febd64acc6a"
+                       "fileName":  "OhiBoard-SingleFile-1.10.00-20261229-win-x64.exe",
+                       "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.10.00-20261229/OhiBoard-SingleFile-1.10.00-20261229-win-x64.exe",
+                       "sizeBytes":  65662221,
+                       "sha256":  "48605798a540ac2c84b2b24ea814143c59abb8c5a41d9721f6b30d50b7f52395"
                    }
 }
