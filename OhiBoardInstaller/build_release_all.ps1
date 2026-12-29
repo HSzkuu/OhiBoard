@@ -114,10 +114,11 @@ $manifest = [ordered]@{
     singleFile = Build-AssetEntry $singleDst
 }
 $manifestJson = $manifest | ConvertTo-Json -Depth 5
-Set-Content -Path (Join-Path $outDir "update.json") -Value $manifestJson -Encoding UTF8
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText((Join-Path $outDir "update.json"), $manifestJson, $utf8NoBom)
 $repoManifestPath = Join-Path $root "OhiBoard-GitHub\update.json"
 if (Test-Path (Split-Path -Parent $repoManifestPath)) {
-    Set-Content -Path $repoManifestPath -Value $manifestJson -Encoding UTF8
+    [System.IO.File]::WriteAllText($repoManifestPath, $manifestJson, $utf8NoBom)
 }
 
 Write-Host "`n=== All Release Artifacts Ready in $outDir ===" -ForegroundColor Green

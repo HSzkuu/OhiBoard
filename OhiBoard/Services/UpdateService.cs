@@ -89,12 +89,12 @@ public static class UpdateService
 
     private static readonly (string Name, string Url)[] ManifestSources =
     [
-        ("jsDelivr Fastly CDN", $"https://fastly.jsdelivr.net/gh/{RepoOwner}/{RepoName}@main/update.json"),
-        ("jsDelivr Gcore CDN", $"https://gcore.jsdelivr.net/gh/{RepoOwner}/{RepoName}@main/update.json"),
-        ("jsDelivr Cloudflare CDN", $"https://testingcf.jsdelivr.net/gh/{RepoOwner}/{RepoName}@main/update.json"),
         ("ghfast.top 镜像", $"https://ghfast.top/https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json"),
         ("gh-proxy.com 镜像", $"https://gh-proxy.com/https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json"),
         ("ghproxy.net 镜像", $"https://ghproxy.net/https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json"),
+        ("jsDelivr Fastly CDN", $"https://fastly.jsdelivr.net/gh/{RepoOwner}/{RepoName}@main/update.json"),
+        ("jsDelivr Gcore CDN", $"https://gcore.jsdelivr.net/gh/{RepoOwner}/{RepoName}@main/update.json"),
+        ("jsDelivr Cloudflare CDN", $"https://testingcf.jsdelivr.net/gh/{RepoOwner}/{RepoName}@main/update.json"),
         ("GitHub Raw 直连", $"https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json")
     ];
 
@@ -229,15 +229,29 @@ public static class UpdateService
             }
         }
 
-        // 2. If user pinned a specific mirror, prioritize its raw manifest URL first
-        var pinned = BuiltinMirrors.FirstOrDefault(m => string.Equals(m.Id, settings.UpdateMirrorId, StringComparison.OrdinalIgnoreCase));
-        if (pinned != null && !string.IsNullOrEmpty(pinned.PrefixUrl))
+        // 2. If user pinned a specific mirror (including GitHub Direct!), prioritize it FIRST
+        string cacheBust = $"?t={DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30}";
+        if (string.Equals(settings.UpdateMirrorId, "direct", StringComparison.OrdinalIgnoreCase))
         {
-            candidates.Add((pinned.DisplayName, $"{pinned.PrefixUrl}https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json"));
+            candidates.Add(("GitHub Raw 直连", $"https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json{cacheBust}"));
+        }
+        else
+        {
+            var pinned = BuiltinMirrors.FirstOrDefault(m => string.Equals(m.Id, settings.UpdateMirrorId, StringComparison.OrdinalIgnoreCase));
+            if (pinned != null && !string.IsNullOrEmpty(pinned.PrefixUrl))
+            {
+                candidates.Add((pinned.DisplayName, $"{pinned.PrefixUrl}https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json{cacheBust}"));
+            }
         }
 
-        // 3. Built-in China CDN & GitHub proxy manifest sources
-        candidates.AddRange(ManifestSources);
+        // 3. Built-in China proxy & CDN manifest sources (with cache-busting on real-time raw/proxy URLs)
+        foreach (var (name, rawUrl) in ManifestSources)
+        {
+            string urlWithBust = rawUrl.Contains("jsdelivr.net", StringComparison.OrdinalIgnoreCase)
+                ? rawUrl
+                : rawUrl + cacheBust;
+            candidates.Add((name, urlWithBust));
+        }
 
         // Try each manifest endpoint with short 4.5s timeout so blocked sources skip cleanly!
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -251,8 +265,9 @@ public static class UpdateService
                 using var resp = await SharedHttp.GetAsync(url, HttpCompletionOption.ResponseContentRead, cts.Token);
                 if (!resp.IsSuccessStatusCode) continue;
 
-                string body = await resp.Content.ReadAsStringAsync(cts.Token);
-                if (string.IsNullOrWhiteSpace(body) || !body.TrimStart().StartsWith('{')) continue;
+                // Strip UTF-8 BOM (\uFEFF) & whitespace so JSON deserialization never rejects BOM-prefixed manifests!
+                string body = (await resp.Content.ReadAsStringAsync(cts.Token)).TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
+                if (string.IsNullOrWhiteSpace(body) || !body.StartsWith('{')) continue;
 
                 var manifest = JsonSerializer.Deserialize<UpdateManifest>(body, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
                 if (manifest != null && !string.IsNullOrWhiteSpace(manifest.Version))
