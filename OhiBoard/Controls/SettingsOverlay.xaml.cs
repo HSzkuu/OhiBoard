@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using OhiBoard.Hardware;
 using OhiBoard.Models;
 using OhiBoard.Plugins;
 using OhiBoard.Services;
@@ -62,7 +63,13 @@ public partial class SettingsOverlay : UserControl
     public void UpdateClassIslandStatus(ClassIslandSnapshot snap)
     {
         if (CiStatusLabel == null || CiStatusDot == null) return;
-        CiStatusLabel.Text = snap.ConnectionText;
+        string status = snap.ConnectionText;
+        if (snap.IsConnected && Math.Abs(snap.TimeOffsetSeconds) >= 0.5)
+        {
+            string sign = snap.TimeOffsetSeconds > 0 ? "+" : "";
+            status += $" · 时间偏移 {sign}{snap.TimeOffsetSeconds:0.#}秒";
+        }
+        CiStatusLabel.Text = status;
         CiStatusDot.Fill = snap.IsConnected
             ? new SolidColorBrush(Color.FromRgb(34, 197, 94))
             : new SolidColorBrush(Color.FromRgb(148, 163, 184));
@@ -190,12 +197,14 @@ public partial class SettingsOverlay : UserControl
         UpdateStartupSizePreviews();
 
         // Tab 2: Camera Startup Params & Gestures
-        SelectComboByTag(CmbCamRes, $"{s.PreferredCameraWidth}x{s.PreferredCameraHeight}", 0);
+        SelectComboByTag(CmbCamRes, s.AutoSelectCameraResolution ? "auto" : $"{s.PreferredCameraWidth}x{s.PreferredCameraHeight}", 0);
+        if (TxtHardwareCamProfile != null) TxtHardwareCamProfile.Text = SystemPerformanceProfiler.Current.SummaryText;
         SldCamStartupRot.Value = Math.Clamp(((s.DefaultCameraRotation % 360) + 360) % 360, 0, 360);
         TxtCamStartupRot.Text = $"{SldCamStartupRot.Value:0}°";
         ChkCamMirror.IsChecked = s.CameraMirrorH;
         ChkCamAutoExp.IsChecked = s.CameraStartupAutoExposure;
         ChkCamAutoFocus.IsChecked = s.CameraStartupAutoFocus;
+        ChkAutoFitPaper.IsChecked = s.AutoFitPaperOnCameraOpen;
         ChkCamApplyTuning.IsChecked = s.CameraStartupApplyImageTuning;
         SldCamBright.Value = Math.Clamp(s.CameraStartupBrightness, 0, 100);
         TxtCamBright.Text = $"{SldCamBright.Value:0}%";
@@ -366,16 +375,28 @@ public partial class SettingsOverlay : UserControl
         _settings.PalmEraserThresholdPx = PalmThreshSlider.Value;
 
         // Tab 2: Camera Startup Params & Gestures
-        string[] resParts = GetSelectedTag(CmbCamRes, "1600x1200").Split('x');
-        if (resParts.Length == 2 && int.TryParse(resParts[0], out int cw) && int.TryParse(resParts[1], out int ch))
+        string resTag = GetSelectedTag(CmbCamRes, "auto");
+        if (resTag == "auto")
         {
-            _settings.PreferredCameraWidth = cw;
-            _settings.PreferredCameraHeight = ch;
+            _settings.AutoSelectCameraResolution = true;
+            _settings.PreferredCameraWidth = SystemPerformanceProfiler.Current.RecommendedWidth;
+            _settings.PreferredCameraHeight = SystemPerformanceProfiler.Current.RecommendedHeight;
+        }
+        else
+        {
+            _settings.AutoSelectCameraResolution = false;
+            string[] resParts = resTag.Split('x');
+            if (resParts.Length == 2 && int.TryParse(resParts[0], out int cw) && int.TryParse(resParts[1], out int ch))
+            {
+                _settings.PreferredCameraWidth = cw;
+                _settings.PreferredCameraHeight = ch;
+            }
         }
         _settings.DefaultCameraRotation = SldCamStartupRot.Value;
         _settings.CameraMirrorH = ChkCamMirror.IsChecked == true;
         _settings.CameraStartupAutoExposure = ChkCamAutoExp.IsChecked == true;
         _settings.CameraStartupAutoFocus = ChkCamAutoFocus.IsChecked == true;
+        _settings.AutoFitPaperOnCameraOpen = ChkAutoFitPaper.IsChecked == true;
         _settings.CameraStartupApplyImageTuning = ChkCamApplyTuning.IsChecked == true;
         _settings.CameraStartupBrightness = (int)Math.Round(SldCamBright.Value);
         _settings.CameraStartupContrast = (int)Math.Round(SldCamContrast.Value);
@@ -728,6 +749,7 @@ public partial class SettingsOverlay : UserControl
         _settings.DefaultBoardColor = def.DefaultBoardColor;
         _settings.DefaultPattern = def.DefaultPattern;
         _settings.DefaultPenColor = def.DefaultPenColor;
+        _settings.DefaultHighlighterColor = def.DefaultHighlighterColor;
         _settings.DefaultBrushStyle = def.DefaultBrushStyle;
         _settings.DefaultPenThickness = def.DefaultPenThickness;
         _settings.DefaultHighlighterThickness = def.DefaultHighlighterThickness;
@@ -735,6 +757,7 @@ public partial class SettingsOverlay : UserControl
         _settings.RecentPenColors = new List<string>(def.RecentPenColors);
 
         _settings.StartupPenColor = def.StartupPenColor;
+        _settings.StartupHighlighterColor = def.StartupHighlighterColor;
         _settings.StartupBrushStyle = def.StartupBrushStyle;
         _settings.StartupPenThickness = def.StartupPenThickness;
         _settings.StartupHighlighterThickness = def.StartupHighlighterThickness;
@@ -746,8 +769,10 @@ public partial class SettingsOverlay : UserControl
         _settings.EnablePinchPanPriority = def.EnablePinchPanPriority;
         _settings.MicroStabilizerLevel = def.MicroStabilizerLevel;
 
+        _settings.AutoSelectCameraResolution = def.AutoSelectCameraResolution;
         _settings.PreferredCameraWidth = def.PreferredCameraWidth;
         _settings.PreferredCameraHeight = def.PreferredCameraHeight;
+        _settings.AutoFitPaperOnCameraOpen = def.AutoFitPaperOnCameraOpen;
         _settings.DefaultCameraRotation = def.DefaultCameraRotation;
         _settings.CameraMirrorH = def.CameraMirrorH;
         _settings.CameraStartupAutoExposure = def.CameraStartupAutoExposure;

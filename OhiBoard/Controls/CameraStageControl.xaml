@@ -15,7 +15,8 @@
               MouseUp="VideoStage_MouseUp"
               TouchDown="VideoStage_TouchDown"
               TouchMove="VideoStage_TouchMove"
-              TouchUp="VideoStage_TouchUp">
+              TouchUp="VideoStage_TouchUp"
+              LostTouchCapture="VideoStage_LostTouchCapture">
             <!-- Shared Transform Layer: VideoImage AND CamInkCanvas pan, zoom, mirror & freely rotate 100% locked together! -->
             <Grid x:Name="CameraTransformLayer" RenderTransformOrigin="0.5,0.5">
                 <Grid.RenderTransform>
@@ -215,32 +216,38 @@
                     </DockPanel>
 
                     <!-- Quick Transform & Export Actions Strip -->
-                    <UniformGrid Columns="5" Margin="0,0,0,9">
-                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="2,0" Click="MirrorH_Click">
+                    <UniformGrid Columns="6" Margin="0,0,0,9">
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="1.5,0" Background="#F0FDF4" BorderBrush="#BBF7D0" Foreground="#15803D" Click="AutoFitPaper_Click" ToolTip="自动识别纸张方向与大小并满屏居中">
+                            <StackPanel HorizontalAlignment="Center">
+                                <local:LucideIcon Kind="Scan" Width="13" Height="13" Foreground="#15803D"/>
+                                <TextBlock Text="识纸" FontSize="10" FontWeight="SemiBold" Margin="0,3,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="1.5,0" Click="MirrorH_Click">
                             <StackPanel HorizontalAlignment="Center">
                                 <local:LucideIcon Kind="FlipHorizontal" Width="13" Height="13" Foreground="#334155"/>
                                 <TextBlock Text="镜像" FontSize="10" Margin="0,3,0,0" HorizontalAlignment="Center"/>
                             </StackPanel>
                         </Button>
-                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="2,0" Click="ZoomIn_Click">
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="1.5,0" Click="ZoomIn_Click">
                             <StackPanel HorizontalAlignment="Center">
                                 <local:LucideIcon Kind="ZoomIn" Width="13" Height="13" Foreground="#334155"/>
                                 <TextBlock Text="放大" FontSize="10" Margin="0,3,0,0" HorizontalAlignment="Center"/>
                             </StackPanel>
                         </Button>
-                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="2,0" Click="ZoomOut_Click">
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="1.5,0" Click="ZoomOut_Click">
                             <StackPanel HorizontalAlignment="Center">
                                 <local:LucideIcon Kind="ZoomOut" Width="13" Height="13" Foreground="#334155"/>
                                 <TextBlock Text="缩小" FontSize="10" Margin="0,3,0,0" HorizontalAlignment="Center"/>
                             </StackPanel>
                         </Button>
-                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="2,0" Click="ResetTransform_Click">
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="1.5,0" Click="ResetTransform_Click">
                             <StackPanel HorizontalAlignment="Center">
                                 <local:LucideIcon Kind="RotateCcw" Width="13" Height="13" Foreground="#334155"/>
                                 <TextBlock Text="复原" FontSize="10" Margin="0,3,0,0" HorizontalAlignment="Center"/>
                             </StackPanel>
                         </Button>
-                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="2,0" Background="#EFF6FF" BorderBrush="#BFDBFE" Foreground="#2563EB" Click="ExportCamera_Click">
+                        <Button Style="{StaticResource ToolTileButtonStyle}" Height="44" Margin="1.5,0" Background="#EFF6FF" BorderBrush="#BFDBFE" Foreground="#2563EB" Click="ExportCamera_Click">
                             <StackPanel HorizontalAlignment="Center">
                                 <local:LucideIcon Kind="Download" Width="13" Height="13" Foreground="#2563EB"/>
                                 <TextBlock Text="存PNG" FontSize="10" FontWeight="SemiBold" Margin="0,3,0,0" HorizontalAlignment="Center"/>
@@ -312,7 +319,11 @@
 
                 <ToggleButton x:Name="CamHighlightBtn" Style="{StaticResource DockToggleStyle}" MinWidth="38" Click="CamHighlight_Click">
                     <StackPanel HorizontalAlignment="Center">
-                        <local:LucideIcon Kind="Highlighter"/>
+                        <Grid HorizontalAlignment="Center" Width="18" Height="16">
+                            <local:LucideIcon Kind="Highlighter"/>
+                            <Ellipse x:Name="CamHighlightColorDot" Width="6" Height="6" Fill="#FACC15" Stroke="#660F172A" StrokeThickness="1"
+                                     HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
+                        </Grid>
                         <TextBlock Text="荧光" Margin="0,2,0,0" HorizontalAlignment="Center"/>
                     </StackPanel>
                 </ToggleButton>
@@ -368,6 +379,13 @@
                         <TextBlock Text="定格" Margin="0,2,0,0" HorizontalAlignment="Center"/>
                     </StackPanel>
                 </ToggleButton>
+
+                <Button x:Name="CamAutoFitBtn" Style="{StaticResource DockButtonStyle}" MinWidth="38" Click="AutoFitPaper_Click" ToolTip="自动识别纸张方向与大小，一键满屏适配">
+                    <StackPanel HorizontalAlignment="Center">
+                        <local:LucideIcon Kind="Scan"/>
+                        <TextBlock Text="识纸" Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
 
                 <Button x:Name="CamRotateBtn" Style="{StaticResource DockButtonStyle}" MinWidth="38" Click="ToggleRotatePopover_Click">
                     <StackPanel HorizontalAlignment="Center">

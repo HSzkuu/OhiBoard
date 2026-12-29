@@ -24,7 +24,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
                         <local:LucideIcon Kind="SlidersHorizontal" Width="16" Height="16" Foreground="#2563EB" Margin="0,0,8,0"/>
                         <TextBlock Text="OhiBoard 系统设置与界面定制" Foreground="#0F172A" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                        <TextBlock Text="v1.8.0" Foreground="#64748B" FontSize="11" Margin="8,2,0,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="v1.9.0" Foreground="#64748B" FontSize="11" Margin="8,2,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
                     <Button Style="{StaticResource DangerPillButtonStyle}" MinWidth="30" Height="30" HorizontalAlignment="Right" Margin="0,0,10,0" Click="Close_Click">
                         <local:LucideIcon Kind="X" Width="14" Height="14"/>
@@ -422,10 +422,12 @@
 
                                 <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
                                     <StackPanel>
-                                        <DockPanel Margin="0,0,0,8">
+                                        <DockPanel Margin="0,0,0,5">
                                             <TextBlock Text="启动首选分辨率" Width="106" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                             <ComboBox x:Name="CmbCamRes" Height="30" FontSize="11.5" SelectionChanged="CamStartupComboChanged">
-                                                <ComboBoxItem Content="1600 × 1200  [4:3]  推荐均衡（A4 展台默认）" Tag="1600x1200"/>
+                                                <ComboBoxItem Content="自动按本机性能匹配 [4:3 优先]（推荐）" Tag="auto"/>
+                                                <ComboBoxItem Content="1280 × 960  [4:3]  轻量流畅" Tag="1280x960"/>
+                                                <ComboBoxItem Content="1600 × 1200  [4:3]  教室均衡（A4 展台经典）" Tag="1600x1200"/>
                                                 <ComboBoxItem Content="2048 × 1536  [4:3]  300万高清文档" Tag="2048x1536"/>
                                                 <ComboBoxItem Content="2592 × 1944  [4:3]  500万超清细节" Tag="2592x1944"/>
                                                 <ComboBoxItem Content="3264 × 2448  [4:3]  800万原图画质" Tag="3264x2448"/>
@@ -433,6 +435,7 @@
                                                 <ComboBoxItem Content="3840 × 2160  [16:9]  4K 超清宽屏" Tag="3840x2160"/>
                                             </ComboBox>
                                         </DockPanel>
+                                        <TextBlock x:Name="TxtHardwareCamProfile" Text="" Foreground="#2563EB" FontSize="10" Margin="106,0,0,8" TextWrapping="Wrap"/>
 
                                         <Grid Margin="0,2,0,6">
                                             <Grid.ColumnDefinitions>
@@ -455,7 +458,8 @@
                                         <WrapPanel Margin="0,0,0,6">
                                             <CheckBox x:Name="ChkCamMirror" Content="启动时默认水平镜像" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                             <CheckBox x:Name="ChkCamAutoExp" Content="自动曝光" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
-                                            <CheckBox x:Name="ChkCamAutoFocus" Content="自动对焦" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                            <CheckBox x:Name="ChkCamAutoFocus" Content="自动对焦" FontSize="11.5" Foreground="#1E293B" Margin="0,2,16,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                            <CheckBox x:Name="ChkAutoFitPaper" Content="开启展台时自动识纸满屏" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,2" Checked="SettingChanged" Unchecked="SettingChanged"/>
                                         </WrapPanel>
 
                                         <Rectangle Height="1" Fill="#E2E8F0" Margin="0,4,0,8"/>
@@ -586,7 +590,7 @@
                                 </WrapPanel>
 
                                 <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="10,8">
-                                    <TextBlock Text="OhiBoard v1.8.0 · .NET 10 ReadyToRun 分层架构版&#x0a;原生插件系统 · 可视化工具栏定制 · 三级调色盘 · .ohib 文件库 · ClassIsland 互联"
+                                    <TextBlock Text="OhiBoard v1.9.0 · .NET 10 ReadyToRun 分层架构版&#x0a;GPU 笔迹缓存加速 · 智能识纸满屏 · 硬件自适应分辨率 · ClassIsland 时间偏移同步 · 原生插件系统"
                                                Foreground="#64748B" FontSize="11" LineHeight="18"/>
                                 </Border>
                             </StackPanel>

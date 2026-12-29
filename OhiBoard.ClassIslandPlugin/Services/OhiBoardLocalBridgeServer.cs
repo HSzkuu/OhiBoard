@@ -25,6 +25,7 @@ public sealed class OhiBoardLocalBridgeServer : BackgroundService
     private const string WsMagicGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
     private readonly ILessonsService _lessons;
+    private readonly IExactTimeService _exactTime;
     private readonly ConcurrentDictionary<Guid, WsClient> _wsClients = new();
     private TcpListener? _listener;
 
@@ -51,9 +52,10 @@ public sealed class OhiBoardLocalBridgeServer : BackgroundService
         }
     }
 
-    public OhiBoardLocalBridgeServer(ILessonsService lessons)
+    public OhiBoardLocalBridgeServer(ILessonsService lessons, IExactTimeService exactTime)
     {
         _lessons = lessons;
+        _exactTime = exactTime;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -196,7 +198,7 @@ public sealed class OhiBoardLocalBridgeServer : BackgroundService
             string body;
             if (path.StartsWith("/api/ping", StringComparison.OrdinalIgnoreCase))
             {
-                body = JsonSerializer.Serialize(new { ok = true, port = ActivePort, version = "1.1.0" });
+                body = JsonSerializer.Serialize(new { ok = true, port = ActivePort, version = "1.2.0" });
             }
             else
             {
@@ -381,6 +383,11 @@ public sealed class OhiBoardLocalBridgeServer : BackgroundService
     {
         try
         {
+            DateTime systemNow = DateTime.Now;
+            DateTime exactNow = systemNow;
+            try { exactNow = _exactTime.GetCurrentLocalDateTime(); } catch { }
+            double timeOffsetSeconds = Math.Round((exactNow - systemNow).TotalSeconds, 3);
+
             bool loaded = _lessons.IsClassPlanLoaded;
             TimeState state = _lessons.CurrentState;
 
@@ -430,7 +437,7 @@ public sealed class OhiBoardLocalBridgeServer : BackgroundService
 
                 if (left <= TimeSpan.Zero)
                 {
-                    TimeSpan nowTod = DateTime.Now.TimeOfDay;
+                    TimeSpan nowTod = exactNow.TimeOfDay;
                     if (state == TimeState.OnClass && curEnd > nowTod)
                         left = curEnd - nowTod;
                     else if (state is TimeState.Breaking or TimeState.PrepareOnClass && nextStart > nowTod)
@@ -451,7 +458,9 @@ public sealed class OhiBoardLocalBridgeServer : BackgroundService
                 currentStart = curStart.ToString(),
                 currentEnd = curEnd.ToString(),
                 nextStart = nextStart.ToString(),
-                nextEnd = nextEnd.ToString()
+                nextEnd = nextEnd.ToString(),
+                timeOffsetSeconds = timeOffsetSeconds,
+                exactLocalTimeIso = exactNow.ToString("O")
             });
         }
         catch

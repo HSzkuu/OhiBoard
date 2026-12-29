@@ -28,6 +28,7 @@ public static class OhibDocumentService
     public sealed class OhibWorkspaceConfig
     {
         public string PenColor { get; set; } = "#FFFFFF";
+        public string HighlighterColor { get; set; } = "#FACC15";
         public int BrushStyle { get; set; } = (int)Models.BrushStyle.Monoline;
         public double PenThickness { get; set; } = 6.0;
         public double HighlighterThickness { get; set; } = 24.0;
@@ -39,7 +40,7 @@ public static class OhibDocumentService
     {
         public string Format { get; set; } = "ohiboard";
         public int FormatVersion { get; set; } = CurrentFormatVersion;
-        public string AppVersion { get; set; } = "1.8.0";
+        public string AppVersion { get; set; } = "1.9.0";
         public DateTime SavedAt { get; set; } = DateTime.Now;
         public int CurrentPageIndex { get; set; }
         public OhibWorkspaceConfig? Workspace { get; set; }

@@ -25,6 +25,7 @@ public partial class MainWindow : Window
 
     private readonly SunplusUvcMonitor _uvcMonitor = new();
     private readonly ClassIslandBridge _ciBridge = new();
+    private double _ciTimeOffsetSeconds;
     private readonly PluginManager _pluginManager;
     private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromSeconds(2.6) };
     private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -100,6 +101,7 @@ public partial class MainWindow : Window
         BoardCanvas.Page = firstPage;
         BoardCanvas.PenBrush = _settings.DefaultBrushStyle;
         BoardCanvas.PenColor = ParseColor(_settings.DefaultPenColor, Colors.White);
+        BoardCanvas.HighlighterColor = ParseColor(_settings.DefaultHighlighterColor, Color.FromRgb(250, 204, 21));
         BoardCanvas.PenThickness = _settings.DefaultPenThickness;
         BoardCanvas.HighlighterThickness = _settings.DefaultHighlighterThickness;
         BoardCanvas.EraserRadius = _settings.DefaultEraserRadius;
@@ -110,6 +112,7 @@ public partial class MainWindow : Window
         _isFullscreen = _settings.StartInFullscreen;
 
         PenColorDot.Fill = new SolidColorBrush(BoardCanvas.PenColor);
+        HighlightColorDot.Fill = new SolidColorBrush(BoardCanvas.HighlighterColor);
         RebuildQuickColorBar();
         UpdatePenThicknessVisuals();
         HwArmLiftCheck.IsChecked = _settings.EnableHardwareArmLift;
@@ -128,8 +131,15 @@ public partial class MainWindow : Window
         // Wire color pickers & Procreate brush picker (with automatic debounced persistence!)
         PenColorPicker.ColorSelected += c =>
         {
-            ApplyPenColor(c, recordRecent: true);
-            PenBrushPicker.Configure(BoardCanvas.PenBrush, c);
+            if (_editingQuickSlotIndex < 0 && BoardCanvas.CurrentTool == BoardTool.Highlighter)
+            {
+                ApplyHighlighterColor(c);
+            }
+            else
+            {
+                ApplyPenColor(c, recordRecent: true);
+                PenBrushPicker.Configure(BoardCanvas.PenBrush, c);
+            }
             UpdatePenThicknessVisuals();
         };
         PenBrushPicker.BrushSelected += style =>
@@ -934,6 +944,15 @@ public partial class MainWindow : Window
         CameraStage.SyncInkFromSettings();
     }
 
+    private void ApplyHighlighterColor(Color c)
+    {
+        BoardCanvas.HighlighterColor = c;
+        if (HighlightColorDot != null) HighlightColorDot.Fill = new SolidColorBrush(c);
+        _settings.DefaultHighlighterColor = $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+        _settings.SaveDebounced();
+        CameraStage.SyncInkFromSettings();
+    }
+
     private void SyncInkFromSettings()
     {
         if (BoardCanvas == null || _settings == null) return;
@@ -942,6 +961,7 @@ public partial class MainWindow : Window
         {
             BoardCanvas.PenBrush = _settings.DefaultBrushStyle;
             BoardCanvas.PenColor = ParseColor(_settings.DefaultPenColor, Colors.White);
+            BoardCanvas.HighlighterColor = ParseColor(_settings.DefaultHighlighterColor, Color.FromRgb(250, 204, 21));
             BoardCanvas.PenThickness = Math.Clamp(_settings.DefaultPenThickness, 1.0, 28.0);
             BoardCanvas.HighlighterThickness = Math.Clamp(_settings.DefaultHighlighterThickness, 10.0, 50.0);
             BoardCanvas.EraserRadius = Math.Clamp(_settings.DefaultEraserRadius, 10.0, 90.0);
@@ -957,6 +977,7 @@ public partial class MainWindow : Window
             }
 
             PenColorDot.Fill = new SolidColorBrush(BoardCanvas.PenColor);
+            if (HighlightColorDot != null) HighlightColorDot.Fill = new SolidColorBrush(BoardCanvas.HighlighterColor);
             UpdatePenThicknessVisuals();
             RebuildQuickColorBar();
         }
@@ -976,7 +997,7 @@ public partial class MainWindow : Window
         {
             int slotIdx = i;
             Color col = _recentPenColors[i];
-            bool isSelected = BoardCanvas.CurrentTool is BoardTool.Pen or BoardTool.Highlighter
+            bool isSelected = BoardCanvas.CurrentTool == BoardTool.Pen
                               && active.R == col.R && active.G == col.G && active.B == col.B;
 
             var outer = new Border
@@ -1022,7 +1043,7 @@ public partial class MainWindow : Window
                     return;
                 }
 
-                if (BoardCanvas.CurrentTool != BoardTool.Pen && BoardCanvas.CurrentTool != BoardTool.Highlighter)
+                if (BoardCanvas.CurrentTool != BoardTool.Pen)
                 {
                     SelectTool(BoardTool.Pen);
                 }
@@ -1041,6 +1062,8 @@ public partial class MainWindow : Window
         ToolEraserBtn.IsChecked = tool == BoardTool.Eraser;
         ToolPanBtn.IsChecked = tool == BoardTool.PanSelect;
         ToolShapeBtn.IsChecked = tool is BoardTool.Line or BoardTool.Arrow or BoardTool.Rectangle or BoardTool.Ellipse;
+        PenColorDot.Fill = new SolidColorBrush(BoardCanvas.PenColor);
+        if (HighlightColorDot != null) HighlightColorDot.Fill = new SolidColorBrush(BoardCanvas.HighlighterColor);
         RebuildQuickColorBar();
     }
 
@@ -1068,7 +1091,7 @@ public partial class MainWindow : Window
             : Math.Clamp(3.0 + (val - 1.0) / 27.0 * 25.0, 3, 28);
         PenThicknessPreviewDot.Width = previewD;
         PenThicknessPreviewDot.Height = previewD;
-        Color c = BoardCanvas.PenColor;
+        Color c = isHi ? BoardCanvas.HighlighterColor : BoardCanvas.PenColor;
         PenThicknessPreviewDot.Fill = new SolidColorBrush(isHi ? Color.FromArgb(170, c.R, c.G, c.B) : c);
         bool isDark = (c.R * 0.299 + c.G * 0.587 + c.B * 0.114) < 80;
         if (PenThicknessPreviewWell != null)
@@ -1122,7 +1145,7 @@ public partial class MainWindow : Window
         SelectTool(BoardTool.Highlighter);
         if (alreadyActive && PenPopover.Visibility != Visibility.Visible)
         {
-            PenColorPicker.Configure("荧光笔颜色", BoardCanvas.PenColor, PenColorPresets, showPatterns: false);
+            PenColorPicker.Configure("荧光笔颜色", BoardCanvas.HighlighterColor, PenColorPresets, showPatterns: false);
             PenBrushPicker.Visibility = Visibility.Collapsed;
             PenThicknessCard.Visibility = Visibility.Visible;
             UpdatePenThicknessVisuals();
@@ -1538,6 +1561,7 @@ public partial class MainWindow : Window
     private OhibDocumentService.OhibWorkspaceConfig BuildCurrentWorkspaceConfig() => new()
     {
         PenColor = _settings.DefaultPenColor,
+        HighlighterColor = _settings.DefaultHighlighterColor,
         BrushStyle = (int)_settings.DefaultBrushStyle,
         PenThickness = _settings.DefaultPenThickness,
         HighlighterThickness = _settings.DefaultHighlighterThickness,
@@ -1713,7 +1737,9 @@ public partial class MainWindow : Window
             return;
         }
         TopClockHud.Visibility = Visibility.Visible;
-        DateTime now = DateTime.Now;
+        DateTime now = _settings.EnableClassIslandSync
+            ? DateTime.Now.AddSeconds(_ciTimeOffsetSeconds)
+            : DateTime.Now;
         ClockTimeText.Text = _settings.ShowClockSeconds ? now.ToString("HH:mm:ss") : now.ToString("HH:mm");
         if (_settings.ShowClockDate)
         {
@@ -1731,7 +1757,24 @@ public partial class MainWindow : Window
     {
         SettingsModal.UpdateClassIslandStatus(snap);
 
-        if (!_settings.EnableClassIslandSync || !_settings.ShowTopCourse || !snap.IsConnected)
+        if (!_settings.EnableClassIslandSync)
+        {
+            if (Math.Abs(_ciTimeOffsetSeconds) > 0.001)
+            {
+                _ciTimeOffsetSeconds = 0.0;
+                UpdateClockHud();
+            }
+            TopCourseHud.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (snap.IsConnected && Math.Abs(snap.TimeOffsetSeconds - _ciTimeOffsetSeconds) >= 0.05)
+        {
+            _ciTimeOffsetSeconds = snap.TimeOffsetSeconds;
+            UpdateClockHud();
+        }
+
+        if (!_settings.ShowTopCourse || !snap.IsConnected)
         {
             TopCourseHud.Visibility = Visibility.Collapsed;
             return;
@@ -1946,6 +1989,7 @@ public partial class MainWindow : Window
     private static void ApplyFreshStartupInkDefaults(AppSettings s)
     {
         s.DefaultPenColor = string.IsNullOrWhiteSpace(s.StartupPenColor) ? "#FFFFFF" : s.StartupPenColor;
+        s.DefaultHighlighterColor = string.IsNullOrWhiteSpace(s.StartupHighlighterColor) ? "#FACC15" : s.StartupHighlighterColor;
         s.DefaultPenThickness = Math.Clamp(s.StartupPenThickness, 1.0, 28.0);
         s.DefaultBrushStyle = Enum.IsDefined(typeof(BrushStyle), s.StartupBrushStyle) ? s.StartupBrushStyle : BrushStyle.Monoline;
         s.DefaultHighlighterThickness = Math.Clamp(s.StartupHighlighterThickness, 10.0, 50.0);
@@ -1968,6 +2012,7 @@ public partial class MainWindow : Window
             if (workspace != null)
             {
                 _settings.DefaultPenColor = string.IsNullOrWhiteSpace(workspace.PenColor) ? "#FFFFFF" : workspace.PenColor;
+                _settings.DefaultHighlighterColor = string.IsNullOrWhiteSpace(workspace.HighlighterColor) ? "#FACC15" : workspace.HighlighterColor;
                 _settings.DefaultBrushStyle = Enum.IsDefined(typeof(BrushStyle), workspace.BrushStyle)
                     ? (BrushStyle)workspace.BrushStyle
                     : BrushStyle.Monoline;

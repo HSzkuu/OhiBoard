@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -24,6 +25,8 @@ public partial class CameraStageControl : UserControl, IDisposable
     private byte[]? _displayBuf;
     private readonly object _frameLock = new();
     private int _readyW, _readyH, _readyStride;
+    private int _displayW, _displayH, _displayStride;
+    private bool _pendingAutoFitPaperOnFrame;
     private volatile bool _frameDirty;
     private int _renderQueued;
     private volatile bool _isFrozen;
@@ -40,7 +43,8 @@ public partial class CameraStageControl : UserControl, IDisposable
     // Touch / Mouse pan, pan-first pinch zoom & free 2-finger twist rotation for live camera (ink follows!)
     private bool _mousePanning;
     private Point _mouseLast;
-    private readonly Dictionary<int, Point> _touchPts = new();
+    private readonly Dictionary<int, (Point Pos, long Ticks)> _touchPts = new();
+    private static readonly long StaleTouchTicks = (long)(Stopwatch.Frequency * 2.5);
     private Point _pinchCenter;
     private double _pinchDist;
     private double _pinchInitDist;
@@ -101,6 +105,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         CamInkCanvas.ClipToBounds = false;
         CamInkCanvas.PenBrush = BrushStyle.Monoline;
         CamInkCanvas.PenColor = Colors.White;
+        CamInkCanvas.HighlighterColor = Color.FromRgb(250, 204, 21);
         CamInkCanvas.PenThickness = 6.0;
         CamInkCanvas.HighlighterThickness = 24.0;
         CamInkCanvas.EraserRadius = 16.0;
@@ -108,6 +113,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         CamInkCanvas.RedrawAll();
 
         CamPenColorDot.Fill = new SolidColorBrush(CamInkCanvas.PenColor);
+        CamHighlightColorDot.Fill = new SolidColorBrush(CamInkCanvas.HighlighterColor);
         RebuildCamQuickColors();
 
         // Auto-dismiss any open camera popover when touching/writing/erasing on stage WITHOUT swallowing the stroke!
@@ -117,8 +123,15 @@ public partial class CameraStageControl : UserControl, IDisposable
 
         CamPenColorPicker.ColorSelected += c =>
         {
-            ApplyCamPenColor(c, recordRecent: true);
-            CamBrushPicker.Configure(CamInkCanvas.PenBrush, c);
+            if (_editingCamQuickSlotIndex < 0 && CamInkCanvas.CurrentTool == BoardTool.Highlighter)
+            {
+                ApplyCamHighlighterColor(c);
+            }
+            else
+            {
+                ApplyCamPenColor(c, recordRecent: true);
+                CamBrushPicker.Configure(CamInkCanvas.PenBrush, c);
+            }
             UpdateCamThicknessVisuals();
         };
         CamBrushPicker.BrushSelected += style =>
@@ -172,6 +185,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         {
             CamInkCanvas.PenBrush = Settings.DefaultBrushStyle;
             CamInkCanvas.PenColor = ParseCamColor(Settings.DefaultPenColor, Colors.White);
+            CamInkCanvas.HighlighterColor = ParseCamColor(Settings.DefaultHighlighterColor, Color.FromRgb(250, 204, 21));
             CamInkCanvas.PenThickness = Math.Clamp(Settings.DefaultPenThickness, 1.0, 28.0);
             CamInkCanvas.HighlighterThickness = Math.Clamp(Settings.DefaultHighlighterThickness, 10.0, 50.0);
             CamInkCanvas.EraserRadius = Math.Clamp(Settings.DefaultEraserRadius, 10.0, 90.0);
@@ -189,6 +203,7 @@ public partial class CameraStageControl : UserControl, IDisposable
             }
 
             CamPenColorDot.Fill = new SolidColorBrush(CamInkCanvas.PenColor);
+            if (CamHighlightColorDot != null) CamHighlightColorDot.Fill = new SolidColorBrush(CamInkCanvas.HighlighterColor);
             UpdateCamThicknessVisuals();
             RebuildCamQuickColors();
         }
@@ -212,6 +227,7 @@ public partial class CameraStageControl : UserControl, IDisposable
     {
         _stageVisible = false;
         _frameDirty = false;
+        ResetTouchGestureState();
         CloseCamPopovers();
     }
 
@@ -257,11 +273,23 @@ public partial class CameraStageControl : UserControl, IDisposable
 
         if (_camera.IsRunning)
         {
-            if (_camera.Width != Settings.PreferredCameraWidth || _camera.Height != Settings.PreferredCameraHeight)
+            if (Settings.AutoSelectCameraResolution)
+            {
+                var optimal = SystemPerformanceProfiler.PickBestResolution(_resolutions);
+                int targetW = optimal?.Width ?? SystemPerformanceProfiler.Current.RecommendedWidth;
+                int targetH = optimal?.Height ?? SystemPerformanceProfiler.Current.RecommendedHeight;
+                if ((_camera.Width != targetW || _camera.Height != targetH) &&
+                    CameraCombo.SelectedItem is CameraDeviceDescriptor autoDev)
+                {
+                    StartSelectedCamera(autoDev, targetW, targetH, allowAutoRefine: false);
+                    return;
+                }
+            }
+            else if (_camera.Width != Settings.PreferredCameraWidth || _camera.Height != Settings.PreferredCameraHeight)
             {
                 if (CameraCombo.SelectedItem is CameraDeviceDescriptor dev)
                 {
-                    StartSelectedCamera(dev, Settings.PreferredCameraWidth, Settings.PreferredCameraHeight);
+                    StartSelectedCamera(dev, Settings.PreferredCameraWidth, Settings.PreferredCameraHeight, allowAutoRefine: false);
                     return;
                 }
             }
@@ -272,6 +300,7 @@ public partial class CameraStageControl : UserControl, IDisposable
     public void ActivateCamera()
     {
         _stageVisible = true;
+        _pendingAutoFitPaperOnFrame = Settings.AutoFitPaperOnCameraOpen;
         CamInkCanvas.PalmEraserThresholdPx = Settings.PalmEraserThresholdPx;
         if (_devices.Count == 0)
         {
@@ -286,6 +315,8 @@ public partial class CameraStageControl : UserControl, IDisposable
     public async void DeactivateCamera(bool keepWarm)
     {
         _stageVisible = false;
+        _pendingAutoFitPaperOnFrame = false;
+        ResetTouchGestureState();
         CloseCamPopovers();
         CamInkCanvas.ResetActiveInput();
         if (!keepWarm)
@@ -333,6 +364,7 @@ public partial class CameraStageControl : UserControl, IDisposable
 
     private void SelectCamTool(BoardTool tool, bool annotate)
     {
+        ResetTouchGestureState();
         _isAnnotating = annotate;
         CamInkCanvas.IsHitTestVisible = annotate;
         if (annotate)
@@ -343,7 +375,18 @@ public partial class CameraStageControl : UserControl, IDisposable
         CamHighlightBtn.IsChecked = annotate && tool == BoardTool.Highlighter;
         CamEraserBtn.IsChecked = annotate && tool == BoardTool.Eraser;
         CamPanBtn.IsChecked = !annotate;
+        CamPenColorDot.Fill = new SolidColorBrush(CamInkCanvas.PenColor);
+        if (CamHighlightColorDot != null) CamHighlightColorDot.Fill = new SolidColorBrush(CamInkCanvas.HighlighterColor);
         RebuildCamQuickColors();
+    }
+
+    private void ApplyCamHighlighterColor(Color c)
+    {
+        CamInkCanvas.HighlighterColor = c;
+        if (CamHighlightColorDot != null) CamHighlightColorDot.Fill = new SolidColorBrush(c);
+        Settings.DefaultHighlighterColor = $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+        Settings.SaveDebounced();
+        InkPreferencesChanged?.Invoke();
     }
 
     private void ApplyCamPenColor(Color c, bool recordRecent)
@@ -389,7 +432,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         {
             int slotIdx = i;
             Color col = _recentCamColors[i];
-            bool isSelected = _isAnnotating && CamInkCanvas.CurrentTool is BoardTool.Pen or BoardTool.Highlighter
+            bool isSelected = _isAnnotating && CamInkCanvas.CurrentTool == BoardTool.Pen
                               && active.R == col.R && active.G == col.G && active.B == col.B;
 
             var outer = new Border
@@ -433,7 +476,7 @@ public partial class CameraStageControl : UserControl, IDisposable
                     return;
                 }
 
-                if (!_isAnnotating || CamInkCanvas.CurrentTool is not (BoardTool.Pen or BoardTool.Highlighter))
+                if (!_isAnnotating || CamInkCanvas.CurrentTool != BoardTool.Pen)
                 {
                     SelectCamTool(BoardTool.Pen, annotate: true);
                 }
@@ -468,7 +511,7 @@ public partial class CameraStageControl : UserControl, IDisposable
             : Math.Clamp(3.0 + (val - 1.0) / 27.0 * 25.0, 3, 28);
         CamThicknessPreviewDot.Width = previewD;
         CamThicknessPreviewDot.Height = previewD;
-        Color c = CamInkCanvas.PenColor;
+        Color c = isHi ? CamInkCanvas.HighlighterColor : CamInkCanvas.PenColor;
         CamThicknessPreviewDot.Fill = new SolidColorBrush(isHi ? Color.FromArgb(170, c.R, c.G, c.B) : c);
         bool isDark = (c.R * 0.299 + c.G * 0.587 + c.B * 0.114) < 80;
         if (CamThicknessPreviewWell != null)
@@ -522,7 +565,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         SelectCamTool(BoardTool.Highlighter, annotate: true);
         if (already && CamPenPopover.Visibility != Visibility.Visible)
         {
-            CamPenColorPicker.Configure("荧光笔颜色", CamInkCanvas.PenColor, CamColorPresets, showPatterns: false);
+            CamPenColorPicker.Configure("荧光笔颜色", CamInkCanvas.HighlighterColor, CamColorPresets, showPatterns: false);
             CamBrushPicker.Visibility = Visibility.Collapsed;
             CamThicknessCard.Visibility = Visibility.Visible;
             UpdateCamThicknessVisuals();
@@ -661,7 +704,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         }
     }
 
-    private async void StartSelectedCamera(CameraDeviceDescriptor dev, int? reqW = null, int? reqH = null)
+    private async void StartSelectedCamera(CameraDeviceDescriptor dev, int? reqW = null, int? reqH = null, bool allowAutoRefine = true)
     {
         int gen = Interlocked.Increment(ref _startGeneration);
         StatusOverlay.Visibility = Visibility.Visible;
@@ -670,8 +713,10 @@ public partial class CameraStageControl : UserControl, IDisposable
         FreezeBtn.IsChecked = false;
         FreezeBadge.Visibility = Visibility.Collapsed;
 
-        int w = reqW ?? Settings.PreferredCameraWidth;
-        int h = reqH ?? Settings.PreferredCameraHeight;
+        bool usingAutoRes = !reqW.HasValue && !reqH.HasValue && Settings.AutoSelectCameraResolution;
+        var hwProfile = SystemPerformanceProfiler.Current;
+        int w = reqW ?? (usingAutoRes ? hwProfile.RecommendedWidth : Settings.PreferredCameraWidth);
+        int h = reqH ?? (usingAutoRes ? hwProfile.RecommendedHeight : Settings.PreferredCameraHeight);
 
         StreamingStateChanged?.Invoke(false, true);
         bool ok = false;
@@ -695,16 +740,33 @@ public partial class CameraStageControl : UserControl, IDisposable
             return;
         }
 
+        _resolutions = _camera.GetSupportedResolutions();
+
+        // Hardware-adaptive resolution refinement: if the negotiated mode is suboptimal for this PC's tier,
+        // automatically switch once to the best smooth 4:3 mode within the machine's performance budget!
+        if (usingAutoRes && allowAutoRefine && _resolutions.Count > 1)
+        {
+            var optimal = SystemPerformanceProfiler.PickBestResolution(_resolutions);
+            if (optimal != null && (optimal.Width != _camera.Width || optimal.Height != _camera.Height))
+            {
+                StartSelectedCamera(dev, optimal.Width, optimal.Height, allowAutoRefine: false);
+                return;
+            }
+        }
+
         Settings.PreferredCameraName = dev.FriendlyName;
-        Settings.PreferredCameraWidth = _camera.Width;
-        Settings.PreferredCameraHeight = _camera.Height;
+        if (!Settings.AutoSelectCameraResolution)
+        {
+            Settings.PreferredCameraWidth = _camera.Width;
+            Settings.PreferredCameraHeight = _camera.Height;
+        }
         Settings.SaveDebounced();
         StatusOverlay.Visibility = Visibility.Visible;
-        StatusText.Text = $"已连接 {dev.FriendlyName} ({_camera.Width}×{_camera.Height} {_camera.ActiveFormatName})，等待视频画面...";
-        FpsLabel.Text = $"{_camera.Width}×{_camera.Height}";
+        string modeHint = Settings.AutoSelectCameraResolution ? $" · {hwProfile.TierLabel}" : "";
+        StatusText.Text = $"已连接 {dev.FriendlyName} ({_camera.Width}×{_camera.Height} {_camera.ActiveFormatName}{modeHint})，等待视频画面...";
+        FpsLabel.Text = $"{_camera.Width}×{_camera.Height}{modeHint}";
 
         _suppressSelection = true;
-        _resolutions = _camera.GetSupportedResolutions();
         ResCombo.ItemsSource = _resolutions;
         int resIdx = _resolutions.FindIndex(r => r.Width == _camera.Width && r.Height == _camera.Height);
         if (resIdx >= 0) ResCombo.SelectedIndex = resIdx;
@@ -755,6 +817,9 @@ public partial class CameraStageControl : UserControl, IDisposable
             w = _readyW;
             h = _readyH;
             stride = _readyStride;
+            _displayW = w;
+            _displayH = h;
+            _displayStride = stride;
             _frameDirty = false;
         }
 
@@ -787,6 +852,16 @@ public partial class CameraStageControl : UserControl, IDisposable
         if (StatusOverlay.Visibility == Visibility.Visible)
         {
             StatusOverlay.Visibility = Visibility.Collapsed;
+        }
+
+        if (_pendingAutoFitPaperOnFrame)
+        {
+            _pendingAutoFitPaperOnFrame = false;
+            _ = Dispatcher.BeginInvoke(async () =>
+            {
+                await Task.Delay(650);
+                if (_stageVisible && _displayBuf != null) RunAutoFitPaper(silentOnFail: true);
+            });
         }
 
         _frameCount++;
@@ -909,11 +984,59 @@ public partial class CameraStageControl : UserControl, IDisposable
 
     #region Camera Touch / Mouse Pan & Zoom
 
+    private void ResetTouchGestureState()
+    {
+        _touchPts.Clear();
+        _pinchZoomUnlocked = false;
+        _pinchRotateUnlocked = false;
+        _mousePanning = false;
+    }
+
+    private void PruneStaleTouches(long nowTicks)
+    {
+        if (_touchPts.Count == 0) return;
+        List<int>? stale = null;
+        foreach (var kv in _touchPts)
+        {
+            if (nowTicks - kv.Value.Ticks > StaleTouchTicks)
+            {
+                stale ??= new List<int>();
+                stale.Add(kv.Key);
+            }
+        }
+        if (stale != null)
+        {
+            foreach (int id in stale) _touchPts.Remove(id);
+            if (_touchPts.Count < 2)
+            {
+                _pinchZoomUnlocked = false;
+                _pinchRotateUnlocked = false;
+            }
+        }
+    }
+
+    private void ZoomAroundViewportPoint(double newZoom, Point viewportPt)
+    {
+        newZoom = Math.Clamp(newZoom, 0.5, 8.0);
+        double ratio = newZoom / Math.Max(0.05, _zoom);
+        if (Math.Abs(ratio - 1.0) < 1e-5) return;
+
+        // Exact focal-point zoom compensation for RenderTransformOrigin=(0.5,0.5) Scale -> Rotate -> Translate:
+        // pan_new = pan_old * k + (pt - center) * (1 - k)
+        double vx = viewportPt.X - VideoStageHost.ActualWidth * 0.5;
+        double vy = viewportPt.Y - VideoStageHost.ActualHeight * 0.5;
+        _panX = _panX * ratio + vx * (1.0 - ratio);
+        _panY = _panY * ratio + vy * (1.0 - ratio);
+        _zoom = newZoom;
+    }
+
     private void VideoStage_MouseWheel(object sender, MouseWheelEventArgs e)
     {
         if (_isAnnotating) return;
-        _zoom = Math.Clamp(_zoom * (e.Delta > 0 ? 1.15 : 1.0 / 1.15), 0.5, 8.0);
+        double factor = e.Delta > 0 ? 1.15 : 1.0 / 1.15;
+        ZoomAroundViewportPoint(_zoom * factor, e.GetPosition(VideoStageHost));
         ApplyTransform();
+        e.Handled = true;
     }
 
     private void VideoStage_MouseDown(object sender, MouseButtonEventArgs e)
@@ -944,11 +1067,14 @@ public partial class CameraStageControl : UserControl, IDisposable
     private void VideoStage_TouchDown(object sender, TouchEventArgs e)
     {
         if (_isAnnotating) return;
+        long now = Stopwatch.GetTimestamp();
+        PruneStaleTouches(now);
+        VideoStageHost.CaptureTouch(e.TouchDevice);
         var pt = e.GetTouchPoint(VideoStageHost).Position;
-        _touchPts[e.TouchDevice.Id] = pt;
+        _touchPts[e.TouchDevice.Id] = (pt, now);
         if (_touchPts.Count == 2)
         {
-            var pts = _touchPts.Values.ToList();
+            var pts = _touchPts.Values.Select(v => v.Pos).ToList();
             _pinchCenter = new Point((pts[0].X + pts[1].X) * 0.5, (pts[0].Y + pts[1].Y) * 0.5);
             _pinchDist = Math.Max(10, (pts[0] - pts[1]).Length);
             _pinchInitDist = _pinchDist;
@@ -958,14 +1084,19 @@ public partial class CameraStageControl : UserControl, IDisposable
             _pinchInitAngleDeg = _pinchAngleDeg;
             _pinchRotateUnlocked = false;
         }
+        e.Handled = true;
     }
 
     private void VideoStage_TouchMove(object sender, TouchEventArgs e)
     {
-        if (_isAnnotating || !_touchPts.ContainsKey(e.TouchDevice.Id)) return;
+        if (_isAnnotating) return;
+        long now = Stopwatch.GetTimestamp();
+        PruneStaleTouches(now);
+        if (!_touchPts.TryGetValue(e.TouchDevice.Id, out var prevEntry)) return;
+
         var cur = e.GetTouchPoint(VideoStageHost).Position;
-        var prev = _touchPts[e.TouchDevice.Id];
-        _touchPts[e.TouchDevice.Id] = cur;
+        var prev = prevEntry.Pos;
+        _touchPts[e.TouchDevice.Id] = (cur, now);
 
         if (_touchPts.Count == 1)
         {
@@ -975,7 +1106,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         }
         else if (_touchPts.Count >= 2)
         {
-            var pts = _touchPts.Values.Take(2).ToList();
+            var pts = _touchPts.Values.Take(2).Select(v => v.Pos).ToList();
             var newCenter = new Point((pts[0].X + pts[1].X) * 0.5, (pts[0].Y + pts[1].Y) * 0.5);
             double newDist = Math.Max(10, (pts[0] - pts[1]).Length);
             double newAngle = Math.Atan2(pts[1].Y - pts[0].Y, pts[1].X - pts[0].X) * 180.0 / Math.PI;
@@ -1003,13 +1134,15 @@ public partial class CameraStageControl : UserControl, IDisposable
             if (_pinchZoomUnlocked)
             {
                 double stepDist = Math.Abs(newDist - _pinchDist);
-                double scaleFactor = newDist / _pinchDist;
+                double rawScale = newDist / Math.Max(10.0, _pinchDist);
+                // Clamp single-packet scale jump so a stray/lifting finger NEVER snaps zoom back to 1.0!
+                double scaleFactor = Math.Clamp(rawScale, 0.84, 1.20);
                 bool zoomPass = !Settings.EnablePinchPanPriority
                     ? (Math.Abs(scaleFactor - 1.0) > 0.005)
                     : (stepDist >= 2.0 && stepDist >= panStep * 0.35 && Math.Abs(scaleFactor - 1.0) > 0.008);
                 if (zoomPass)
                 {
-                    _zoom = Math.Clamp(_zoom * scaleFactor, 0.5, 8.0);
+                    ZoomAroundViewportPoint(_zoom * scaleFactor, newCenter);
                     _pinchDist = newDist;
                 }
             }
@@ -1024,7 +1157,7 @@ public partial class CameraStageControl : UserControl, IDisposable
             if (_pinchRotateUnlocked)
             {
                 double deltaDeg = ShortestAngleDelta(_pinchAngleDeg, newAngle);
-                if (Math.Abs(deltaDeg) > 0.25)
+                if (Math.Abs(deltaDeg) > 0.25 && Math.Abs(deltaDeg) < 25.0)
                 {
                     _rotation = NormalizeAngle(_rotation + deltaDeg);
                     Settings.DefaultCameraRotation = _rotation;
@@ -1036,9 +1169,30 @@ public partial class CameraStageControl : UserControl, IDisposable
             _pinchCenter = newCenter;
             ApplyTransform();
         }
+        e.Handled = true;
     }
 
-    private void VideoStage_TouchUp(object sender, TouchEventArgs e) => _touchPts.Remove(e.TouchDevice.Id);
+    private void VideoStage_TouchUp(object sender, TouchEventArgs e)
+    {
+        RemoveTouchAndResetIfNeeded(e.TouchDevice);
+        e.Handled = true;
+    }
+
+    private void VideoStage_LostTouchCapture(object sender, TouchEventArgs e)
+    {
+        RemoveTouchAndResetIfNeeded(e.TouchDevice);
+    }
+
+    private void RemoveTouchAndResetIfNeeded(TouchDevice device)
+    {
+        _touchPts.Remove(device.Id);
+        try { VideoStageHost.ReleaseTouchCapture(device); } catch { }
+        if (_touchPts.Count < 2)
+        {
+            _pinchZoomUnlocked = false;
+            _pinchRotateUnlocked = false;
+        }
+    }
 
     #endregion
 
@@ -1173,11 +1327,59 @@ public partial class CameraStageControl : UserControl, IDisposable
         if (_suppressSelection) return;
         if (CameraCombo.SelectedItem is CameraDeviceDescriptor dev && ResCombo.SelectedItem is CameraResolutionOption res)
         {
+            Settings.AutoSelectCameraResolution = false;
             Settings.PreferredCameraWidth = res.Width;
             Settings.PreferredCameraHeight = res.Height;
             Settings.SaveDebounced();
-            StartSelectedCamera(dev, res.Width, res.Height);
+            StartSelectedCamera(dev, res.Width, res.Height, allowAutoRefine: false);
         }
+    }
+
+    private void AutoFitPaper_Click(object sender, RoutedEventArgs e)
+    {
+        CloseCamPopovers();
+        RunAutoFitPaper(silentOnFail: false);
+    }
+
+    public void RunAutoFitPaper(bool silentOnFail = false)
+    {
+        byte[]? frameCopy;
+        int w, h, stride;
+        lock (_frameLock)
+        {
+            if (_displayBuf == null || _displayW <= 0 || _displayH <= 0)
+            {
+                if (!silentOnFail) ToastMessage?.Invoke("当前暂无展台画面，请等待画面就绪后再识纸");
+                return;
+            }
+            w = _displayW;
+            h = _displayH;
+            stride = _displayStride;
+            frameCopy = new byte[_displayBuf.Length];
+            Buffer.BlockCopy(_displayBuf, 0, frameCopy, 0, _displayBuf.Length);
+        }
+
+        double vw = Math.Max(320, VideoStageHost.ActualWidth);
+        double vh = Math.Max(240, VideoStageHost.ActualHeight);
+
+        var res = PaperAutoFitDetector.DetectAndComputeTransform(
+            frameCopy, w, h, stride, vw, vh, _rotation, _mirrorH);
+
+        if (!res.Success)
+        {
+            if (!silentOnFail) ToastMessage?.Invoke(res.Message);
+            return;
+        }
+
+        ResetTouchGestureState();
+        _rotation = NormalizeAngle(res.RotationDeg);
+        _zoom = res.Zoom;
+        _panX = res.PanX;
+        _panY = res.PanY;
+        Settings.DefaultCameraRotation = _rotation;
+        Settings.SaveDebounced();
+        ApplyTransform();
+        ToastMessage?.Invoke(res.Message);
     }
 
     private void RefreshCameras_Click(object sender, RoutedEventArgs e) => RefreshDevices(autoStart: true);
@@ -1272,6 +1474,7 @@ public partial class CameraStageControl : UserControl, IDisposable
 
     private void ResetTransform_Click(object sender, RoutedEventArgs e)
     {
+        ResetTouchGestureState();
         _zoom = 1.0;
         _panX = 0;
         _panY = 0;

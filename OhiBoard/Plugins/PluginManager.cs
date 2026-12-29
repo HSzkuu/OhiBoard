@@ -345,7 +345,7 @@ public sealed class PluginManager : IDisposable
             _cb = cb;
         }
 
-        public string AppVersion => "1.8.0";
+        public string AppVersion => "1.9.0";
         public string PluginDirectory => _desc.PluginDirectory;
         public string ConfigDirectory => AppSettings.ConfigDir;
 

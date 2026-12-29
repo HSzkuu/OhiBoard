@@ -95,7 +95,11 @@
 
                 <ToggleButton x:Name="ToolHighlightBtn" Style="{StaticResource DockToggleStyle}" Click="ToolHighlight_Click">
                     <StackPanel HorizontalAlignment="Center">
-                        <ctrl:LucideIcon Kind="Highlighter"/>
+                        <Grid HorizontalAlignment="Center" Width="18" Height="16">
+                            <ctrl:LucideIcon Kind="Highlighter"/>
+                            <Ellipse x:Name="HighlightColorDot" Width="6" Height="6" Fill="#FACC15" Stroke="#660F172A" StrokeThickness="1"
+                                     HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
+                        </Grid>
                         <TextBlock Text="荧光笔" Margin="0,2,0,0" HorizontalAlignment="Center"/>
                     </StackPanel>
                 </ToggleButton>

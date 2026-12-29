@@ -9,6 +9,7 @@ public sealed class AppSettings
     public string DefaultBoardColor { get; set; } = "#1B4332"; // Classic eye-care blackboard green
     public BackgroundPattern DefaultPattern { get; set; } = BackgroundPattern.None;
     public string DefaultPenColor { get; set; } = "#FFFFFF";
+    public string DefaultHighlighterColor { get; set; } = "#FACC15";
     public BrushStyle DefaultBrushStyle { get; set; } = BrushStyle.Monoline;
     public double DefaultPenThickness { get; set; } = 6.0;
     public double DefaultHighlighterThickness { get; set; } = 24.0;
@@ -17,6 +18,7 @@ public sealed class AppSettings
 
     // User-configurable Startup Defaults (applied on fresh launch; .ohib files override per-document)
     public string StartupPenColor { get; set; } = "#FFFFFF";
+    public string StartupHighlighterColor { get; set; } = "#FACC15";
     public BrushStyle StartupBrushStyle { get; set; } = BrushStyle.Monoline;
     public double StartupPenThickness { get; set; } = 6.0;
     public double StartupHighlighterThickness { get; set; } = 24.0;
@@ -32,8 +34,10 @@ public sealed class AppSettings
 
     // Camera & Hardware Startup Defaults (4:3 native aspect ratio for A4 document cameras!)
     public string PreferredCameraName { get; set; } = "";
+    public bool AutoSelectCameraResolution { get; set; } = true;
     public int PreferredCameraWidth { get; set; } = 1600;
     public int PreferredCameraHeight { get; set; } = 1200;
+    public bool AutoFitPaperOnCameraOpen { get; set; } = false;
     public double DefaultCameraRotation { get; set; } = 0.0;
     public bool CameraMirrorH { get; set; } = false;
     public bool CameraStartupAutoExposure { get; set; } = true;

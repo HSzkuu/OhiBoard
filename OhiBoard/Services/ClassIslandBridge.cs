@@ -24,7 +24,8 @@ public sealed record ClassIslandSnapshot(
     TimeSpan CurrentStart,
     TimeSpan CurrentEnd,
     TimeSpan NextStart,
-    TimeSpan NextEnd);
+    TimeSpan NextEnd,
+    double TimeOffsetSeconds = 0.0);
 
 /// <summary>
 /// Ultra-reliable tri-layer ClassIsland bridge:
@@ -328,6 +329,12 @@ public sealed class ClassIslandBridge : IDisposable
             TimeSpan.TryParse(root.TryGetProperty("nextStart", out var nStart) ? nStart.GetString() : null, out TimeSpan nextStart);
             TimeSpan.TryParse(root.TryGetProperty("nextEnd", out var nEnd) ? nEnd.GetString() : null, out TimeSpan nextEnd);
 
+            double timeOffsetSec = 0.0;
+            if (root.TryGetProperty("timeOffsetSeconds", out var offProp) && offProp.TryGetDouble(out double parsedOff))
+            {
+                timeOffsetSec = Math.Clamp(parsedOff, -43200.0, 43200.0);
+            }
+
             string statusText = loaded
                 ? $"已连接 ClassIsland ({transportTag})"
                 : $"已连接 ClassIsland ({transportTag} · 今日无课表)";
@@ -343,7 +350,8 @@ public sealed class ClassIslandBridge : IDisposable
                 curStart,
                 curEnd,
                 nextStart,
-                nextEnd);
+                nextEnd,
+                timeOffsetSec);
         }
         catch
         {
@@ -479,6 +487,25 @@ public sealed class ClassIslandBridge : IDisposable
                 }
             }
 
+            // Infer ClassIsland's time offset even on pure vanilla IPC (without plugin) whenever a live countdown is running
+            double inferredOffsetSec = 0.0;
+            if (loaded && left > TimeSpan.Zero)
+            {
+                TimeSpan nowTod = DateTime.Now.TimeOfDay;
+                if (state == TimeState.OnClass && curEnd > TimeSpan.Zero)
+                {
+                    double diff = (curEnd - left - nowTod).TotalSeconds;
+                    if (Math.Abs(diff) >= 2.0 && Math.Abs(diff) <= 43200.0)
+                        inferredOffsetSec = Math.Round(diff);
+                }
+                else if (state is TimeState.Breaking or TimeState.PrepareOnClass && nextStart > TimeSpan.Zero)
+                {
+                    double diff = (nextStart - left - nowTod).TotalSeconds;
+                    if (Math.Abs(diff) >= 2.0 && Math.Abs(diff) <= 43200.0)
+                        inferredOffsetSec = Math.Round(diff);
+                }
+            }
+
             return new ClassIslandSnapshot(
                 true,
                 loaded ? "已连接 ClassIsland (IPC 原版直连)" : "已连接 ClassIsland (IPC · 今日无课表)",
@@ -490,7 +517,8 @@ public sealed class ClassIslandBridge : IDisposable
                 curStart,
                 curEnd,
                 nextStart,
-                nextEnd);
+                nextEnd,
+                inferredOffsetSec);
         }
         catch (Exception ex)
         {
