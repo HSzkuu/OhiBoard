@@ -30,6 +30,7 @@ public partial class SettingsOverlay : UserControl
     public event Action? ApplyStartupDefaultsNowRequested;
     public event Action? ApplyCameraDefaultsNowRequested;
     public event Action? ReconnectClassIslandRequested;
+    public event Action? OpenOhibLibraryRequested;
     public event Action<string>? ToastMessage;
 
     public SettingsOverlay()
@@ -219,10 +220,12 @@ public partial class SettingsOverlay : UserControl
         HudOpacitySlider.Value = Math.Clamp(s.TopHudOpacity, 0.35, 1.0);
         HudOpacityLabel.Text = $"信息栏透明度: {HudOpacitySlider.Value * 100:0}%";
 
-        // Tab 4: System
+        // Tab 4: System & Auto-Save
         ChkStartFs.IsChecked = s.StartInFullscreen;
         ChkAntiHijack.IsChecked = s.AutoReassertFullscreen;
-        ExportDirBox.Text = s.ResolveExportDirectory();
+        ExportDirBox.Text = s.ResolveSaveDirectory();
+        ChkAutoSave.IsChecked = s.AutoSaveEnabled;
+        SelectComboByTag(CmbAutoSaveInterval, s.AutoSaveIntervalMinutes.ToString(), 1);
 
         _suppress = false;
     }
@@ -393,9 +396,12 @@ public partial class SettingsOverlay : UserControl
         _settings.ShowCourseTeacher = ChkCourseTeacher.IsChecked == true;
         _settings.TopHudOpacity = HudOpacitySlider.Value;
 
-        // Tab 4: System
+        // Tab 4: System & Auto-Save
         _settings.StartInFullscreen = ChkStartFs.IsChecked == true;
         _settings.AutoReassertFullscreen = ChkAntiHijack.IsChecked == true;
+        _settings.AutoSaveEnabled = ChkAutoSave.IsChecked == true;
+        if (int.TryParse(GetSelectedTag(CmbAutoSaveInterval, "2"), out int mins))
+            _settings.AutoSaveIntervalMinutes = Math.Clamp(mins, 1, 60);
 
         UpdateLayoutPreviewAndLabels();
         _settings.SaveDebounced();
@@ -406,6 +412,9 @@ public partial class SettingsOverlay : UserControl
     private void LayoutSettingChanged(object sender, SelectionChangedEventArgs e) => WriteBackAndNotify();
     private void StartupComboChanged(object sender, SelectionChangedEventArgs e) => WriteBackAndNotify();
     private void CamStartupComboChanged(object sender, SelectionChangedEventArgs e) => WriteBackAndNotify();
+    private void AutoSaveComboChanged(object sender, SelectionChangedEventArgs e) => WriteBackAndNotify();
+
+    private void OpenOhibLibrary_Click(object sender, RoutedEventArgs e) => OpenOhibLibraryRequested?.Invoke();
 
     private void LayoutSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
@@ -640,6 +649,8 @@ public partial class SettingsOverlay : UserControl
         _settings.StartInFullscreen = def.StartInFullscreen;
         _settings.AutoReassertFullscreen = def.AutoReassertFullscreen;
         _settings.ExportDirectory = "";
+        _settings.AutoSaveEnabled = def.AutoSaveEnabled;
+        _settings.AutoSaveIntervalMinutes = def.AutoSaveIntervalMinutes;
 
         LoadIntoUi(_settings);
         _settings.Save();

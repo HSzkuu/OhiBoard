@@ -518,8 +518,8 @@
 
                                 <Rectangle Height="1" Fill="#E2E8F0" Margin="0,4,0,12"/>
 
-                                <TextBlock Text="默认图片与板书 (.ohib) 导出目录" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
-                                <Grid Margin="0,0,0,12">
+                                <TextBlock Text="板书保存目录与自动保存（默认：文档\OhiBoard）" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
@@ -530,6 +530,19 @@
                                     <Button Grid.Column="1" Content="更改..." Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Height="28" Margin="6,0,0,0" Click="PickExportDir_Click"/>
                                     <Button Grid.Column="2" Content="打开" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" Height="28" Margin="4,0,0,0" Click="OpenExportDir_Click"/>
                                 </Grid>
+
+                                <CheckBox x:Name="ChkAutoSave" Content="启用定时自动保存（保存至“保存目录\AutoSave”，关闭时自动备份）" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,6" Checked="SettingChanged" Unchecked="SettingChanged"/>
+                                <DockPanel Margin="0,0,0,12">
+                                    <TextBlock Text="自动保存间隔" Width="96" Foreground="#475569" FontSize="11.5" VerticalAlignment="Center"/>
+                                    <Button DockPanel.Dock="Right" Content="打开板书文件库" Style="{StaticResource PillButtonStyle}" Background="#EFF6FF" Foreground="#2563EB" FontWeight="SemiBold"
+                                            Height="28" FontSize="11" Margin="8,0,0,0" Click="OpenOhibLibrary_Click"/>
+                                    <ComboBox x:Name="CmbAutoSaveInterval" Height="28" FontSize="11.5" SelectionChanged="AutoSaveComboChanged">
+                                        <ComboBoxItem Content="每 1 分钟" Tag="1"/>
+                                        <ComboBoxItem Content="每 2 分钟（推荐）" Tag="2"/>
+                                        <ComboBoxItem Content="每 5 分钟" Tag="5"/>
+                                        <ComboBoxItem Content="每 10 分钟" Tag="10"/>
+                                    </ComboBox>
+                                </DockPanel>
 
                                 <TextBlock Text="数据目录与系统维护" Foreground="#0F172A" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
                                 <WrapPanel Margin="0,0,0,12">

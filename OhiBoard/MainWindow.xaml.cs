@@ -26,14 +26,18 @@ public partial class MainWindow : Window
     private readonly ClassIslandBridge _ciBridge = new();
     private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromSeconds(2.6) };
     private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DispatcherTimer _autoSaveTimer = new() { Interval = TimeSpan.FromMinutes(2) };
 
     private bool _cameraVisible = false;
     private bool _cameraDocked = false;
     private bool _lastCameraFromRight = true;
     private bool _isFullscreen = true;
     private bool _suppressInkSync;
+    private int _cameraAnimGen = 0;
     private int _editingQuickSlotIndex = -1;
     private string? _currentDocumentPath;
+    private readonly string _sessionAutoSaveFileName = $"AutoSave_{DateTime.Now:yyyyMMdd_HHmmss}.ohib";
+    private string _lastSavedFingerprint = "";
 
     // Bottom edge-swipe gesture tracking (right edge is now a click-only button!)
     private Point? _bottomEdgeStart;
@@ -197,6 +201,19 @@ public partial class MainWindow : Window
             ShowToast("已将展台启动参数立即应用");
         };
         SettingsModal.ReconnectClassIslandRequested += () => _ciBridge.ForceReconnect();
+        SettingsModal.OpenOhibLibraryRequested += () =>
+        {
+            SettingsModal.Close();
+            OhibLibraryModal.Open(_settings);
+        };
+        OhibLibraryModal.FileSelectedToOpen += path => LoadOhibFile(path);
+        OhibLibraryModal.BrowseExternalRequested += OpenOhibDialog;
+        OhibLibraryModal.ToastMessage += ShowToast;
+        OhibLibraryModal.SaveDirectoryChanged += ApplyAllSettingsLive;
+
+        // Periodic auto-save timer (saves to Documents\OhiBoard\AutoSave or user-configured directory)
+        _autoSaveTimer.Tick += (_, _) => PerformAutoSave(isExit: false);
+        ConfigureAutoSaveTimer();
 
         // Start ClassIsland real-time IPC bridge + Top-Left live clock
         _ciBridge.PreferredPort = _settings.ClassIslandBridgePort;
@@ -606,22 +623,23 @@ public partial class MainWindow : Window
     private void ShowCameraStage(bool fromRight)
     {
         ClosePopovers();
+        int gen = ++_cameraAnimGen;
         _cameraVisible = true;
         _lastCameraFromRight = fromRight;
         CameraStage.UpdateDockModeLabel(_cameraDocked);
         RightEdgeArrow.Kind = "ChevronRight";
         if (RightEdgeText != null) RightEdgeText.Text = "白\n板";
 
-        // Always clear any held animation clocks before starting a new transition
+        // Clear any prior held animation clocks before starting a new transition
         CameraSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
         CameraSlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
         CameraFullscreenHost.BeginAnimation(OpacityProperty, null);
-        CameraSlideTransform.X = 0;
-        CameraSlideTransform.Y = 0;
-        CameraFullscreenHost.Opacity = 1;
 
         if (_cameraDocked)
         {
+            CameraSlideTransform.X = 0;
+            CameraSlideTransform.Y = 0;
+            CameraFullscreenHost.Opacity = 1;
             AttachCameraToDockedHost();
             DockedCamCol.Width = new GridLength(1, GridUnitType.Star);
             DockedCameraBorder.Visibility = Visibility.Visible;
@@ -633,38 +651,46 @@ public partial class MainWindow : Window
             AttachCameraToFullscreenHost();
             DockedCamCol.Width = new GridLength(0);
             DockedCameraBorder.Visibility = Visibility.Collapsed;
-            SetWhiteboardChromeVisible(false);
+
+            // Set initial off-screen & transparent values BEFORE making visible (zero flash!)
+            // Keep whiteboard chrome visible underneath until CameraFullscreenHost finishes covering it!
+            double startX = fromRight ? Math.Max(420, ActualWidth * 0.44) : 0;
+            double startY = fromRight ? 0 : Math.Max(320, ActualHeight * 0.44);
+            CameraSlideTransform.X = startX;
+            CameraSlideTransform.Y = startY;
+            CameraFullscreenHost.Opacity = 0.0;
             CameraFullscreenHost.Visibility = Visibility.Visible;
 
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            if (fromRight)
+            var duration = TimeSpan.FromMilliseconds(220);
+            DependencyProperty prop = fromRight ? TranslateTransform.XProperty : TranslateTransform.YProperty;
+            var slideIn = new DoubleAnimation(fromRight ? startX : startY, 0, duration)
             {
-                double startX = Math.Max(420, ActualWidth * 0.46);
-                var anim = new DoubleAnimation(startX, 0, TimeSpan.FromMilliseconds(230))
-                {
-                    EasingFunction = ease,
-                    FillBehavior = FillBehavior.Stop
-                };
-                Timeline.SetDesiredFrameRate(anim, 60);
-                anim.Completed += (_, _) => { CameraSlideTransform.X = 0; };
-                CameraSlideTransform.BeginAnimation(TranslateTransform.XProperty, anim);
-            }
-            else
+                EasingFunction = ease,
+                FillBehavior = FillBehavior.HoldEnd
+            };
+            var fadeIn = new DoubleAnimation(0.0, 1.0, duration)
             {
-                double startY = Math.Max(320, ActualHeight * 0.46);
-                var anim = new DoubleAnimation(startY, 0, TimeSpan.FromMilliseconds(230))
-                {
-                    EasingFunction = ease,
-                    FillBehavior = FillBehavior.Stop
-                };
-                Timeline.SetDesiredFrameRate(anim, 60);
-                anim.Completed += (_, _) => { CameraSlideTransform.Y = 0; };
-                CameraSlideTransform.BeginAnimation(TranslateTransform.YProperty, anim);
-            }
-
-            var fadeIn = new DoubleAnimation(0.15, 1.0, TimeSpan.FromMilliseconds(190)) { FillBehavior = FillBehavior.Stop };
+                EasingFunction = ease,
+                FillBehavior = FillBehavior.HoldEnd
+            };
+            Timeline.SetDesiredFrameRate(slideIn, 60);
             Timeline.SetDesiredFrameRate(fadeIn, 60);
-            fadeIn.Completed += (_, _) => { CameraFullscreenHost.Opacity = 1.0; };
+
+            slideIn.Completed += (_, _) =>
+            {
+                if (gen != _cameraAnimGen || !_cameraVisible) return;
+                // Now camera completely covers the screen -> hide whiteboard chrome & release clocks seamlessly
+                SetWhiteboardChromeVisible(false);
+                CameraSlideTransform.X = 0;
+                CameraSlideTransform.Y = 0;
+                CameraFullscreenHost.Opacity = 1.0;
+                CameraSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
+                CameraSlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
+                CameraFullscreenHost.BeginAnimation(OpacityProperty, null);
+            };
+
+            CameraSlideTransform.BeginAnimation(prop, slideIn);
             CameraFullscreenHost.BeginAnimation(OpacityProperty, fadeIn);
         }
 
@@ -677,6 +703,7 @@ public partial class MainWindow : Window
     private void HideCameraStage(bool toRight)
     {
         if (!_cameraVisible) return;
+        int gen = ++_cameraAnimGen;
         _cameraVisible = false;
         RightEdgeArrow.Kind = "Camera";
         if (RightEdgeText != null) RightEdgeText.Text = "展\n台";
@@ -695,55 +722,48 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Reveal whiteboard chrome underneath and glide CameraFullscreenHost smoothly out at 60fps
+        // Reveal whiteboard chrome underneath while CameraFullscreenHost is still opaque at 1.0,
+        // then glide out with matching 220ms HoldEnd slide + fade so it NEVER reverts/flashes at the end!
         SetWhiteboardChromeVisible(true);
         CameraSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
         CameraSlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
         CameraFullscreenHost.BeginAnimation(OpacityProperty, null);
+        CameraSlideTransform.X = 0;
+        CameraSlideTransform.Y = 0;
+        CameraFullscreenHost.Opacity = 1.0;
 
         var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
-        DoubleAnimation slideOut;
-        DependencyProperty prop;
-        if (toRight)
+        var duration = TimeSpan.FromMilliseconds(220);
+        DependencyProperty prop = toRight ? TranslateTransform.XProperty : TranslateTransform.YProperty;
+        double endOffset = toRight ? Math.Max(460, ActualWidth * 0.52) : -Math.Max(360, ActualHeight * 0.52);
+
+        var slideOut = new DoubleAnimation(0, endOffset, duration)
         {
-            prop = TranslateTransform.XProperty;
-            double endX = Math.Max(480, ActualWidth * 0.56);
-            slideOut = new DoubleAnimation(0, endX, TimeSpan.FromMilliseconds(220))
-            {
-                EasingFunction = easeOut,
-                FillBehavior = FillBehavior.Stop
-            };
-        }
-        else
+            EasingFunction = easeOut,
+            FillBehavior = FillBehavior.HoldEnd
+        };
+        var fadeOut = new DoubleAnimation(1.0, 0.0, duration)
         {
-            prop = TranslateTransform.YProperty;
-            double endY = -Math.Max(360, ActualHeight * 0.56);
-            slideOut = new DoubleAnimation(0, endY, TimeSpan.FromMilliseconds(220))
-            {
-                EasingFunction = easeOut,
-                FillBehavior = FillBehavior.Stop
-            };
-        }
+            EasingFunction = easeOut,
+            FillBehavior = FillBehavior.HoldEnd
+        };
         Timeline.SetDesiredFrameRate(slideOut, 60);
+        Timeline.SetDesiredFrameRate(fadeOut, 60);
 
         slideOut.Completed += (_, _) =>
         {
-            if (!_cameraVisible)
-            {
-                CameraFullscreenHost.Visibility = Visibility.Collapsed;
-                CameraSlideTransform.X = 0;
-                CameraSlideTransform.Y = 0;
-                CameraFullscreenHost.Opacity = 1.0;
-                CameraStage.DeactivateCamera(_settings.KeepCameraWarm);
-            }
+            if (gen != _cameraAnimGen || _cameraVisible) return;
+            // Collapse FIRST while Opacity is still held at 0.0 by HoldEnd -> 0% chance of flash!
+            CameraFullscreenHost.Visibility = Visibility.Collapsed;
+            CameraSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
+            CameraSlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
+            CameraFullscreenHost.BeginAnimation(OpacityProperty, null);
+            CameraSlideTransform.X = 0;
+            CameraSlideTransform.Y = 0;
+            CameraFullscreenHost.Opacity = 1.0;
+            CameraStage.DeactivateCamera(_settings.KeepCameraWarm);
         };
 
-        var fadeOut = new DoubleAnimation(1.0, 0.0, TimeSpan.FromMilliseconds(200))
-        {
-            EasingFunction = easeOut,
-            FillBehavior = FillBehavior.Stop
-        };
-        Timeline.SetDesiredFrameRate(fadeOut, 60);
         CameraSlideTransform.BeginAnimation(prop, slideOut);
         CameraFullscreenHost.BeginAnimation(OpacityProperty, fadeOut);
     }
@@ -1384,8 +1404,79 @@ public partial class MainWindow : Window
         if (RightEdgeSwitchBtn != null)
             RightEdgeSwitchBtn.Visibility = _settings.EnableEdgeSwipeRight ? Visibility.Visible : Visibility.Collapsed;
         ApplyToolbarLayouts();
+        ConfigureAutoSaveTimer();
         UpdateClockHud();
         UpdateClassIslandHud(_ciBridge.Latest);
+    }
+
+    private void ConfigureAutoSaveTimer()
+    {
+        if (_settings == null) return;
+        int mins = Math.Clamp(_settings.AutoSaveIntervalMinutes, 1, 60);
+        _autoSaveTimer.Interval = TimeSpan.FromMinutes(mins);
+        if (_settings.AutoSaveEnabled)
+        {
+            if (!_autoSaveTimer.IsEnabled) _autoSaveTimer.Start();
+        }
+        else
+        {
+            _autoSaveTimer.Stop();
+        }
+    }
+
+    private string ComputeBoardFingerprint()
+    {
+        int totalStrokes = 0, totalImages = 0, totalPts = 0;
+        long colorHash = 0;
+        foreach (var p in _pages)
+        {
+            totalStrokes += p.Strokes.Count;
+            totalImages += p.Images.Count;
+            colorHash = (colorHash * 31) ^ p.BackgroundColor.GetHashCode() ^ ((int)p.Pattern * 17);
+            foreach (var s in p.Strokes) totalPts += s.Points.Count;
+        }
+        if (totalStrokes == 0 && totalImages == 0) return "";
+        return $"{_pages.Count}:{totalStrokes}:{totalImages}:{totalPts}:{colorHash}";
+    }
+
+    private OhibDocumentService.OhibWorkspaceConfig BuildCurrentWorkspaceConfig() => new()
+    {
+        PenColor = _settings.DefaultPenColor,
+        BrushStyle = (int)_settings.DefaultBrushStyle,
+        PenThickness = _settings.DefaultPenThickness,
+        HighlighterThickness = _settings.DefaultHighlighterThickness,
+        EraserRadius = _settings.DefaultEraserRadius,
+        RecentPenColors = _recentPenColors.Select(c => $"#{c.R:X2}{c.G:X2}{c.B:X2}").ToList()
+    };
+
+    private void PerformAutoSave(bool isExit)
+    {
+        if (!_settings.AutoSaveEnabled || _pages.Count == 0) return;
+        try
+        {
+            string fp = ComputeBoardFingerprint();
+            if (string.IsNullOrEmpty(fp) || fp == _lastSavedFingerprint) return;
+
+            string autoDir = _settings.ResolveAutoSaveDirectory();
+            string target = Path.Combine(autoDir, _sessionAutoSaveFileName);
+            BitmapSource? cover = BoardCanvas.RenderPageThumbnail(_pages[0], 320, 180);
+            OhibDocumentService.Save(target, _pages, _currentPageIndex, cover, BuildCurrentWorkspaceConfig());
+            _lastSavedFingerprint = fp;
+
+            // Prune oldest auto-saves beyond AutoSaveMaxKeep
+            int maxKeep = Math.Clamp(_settings.AutoSaveMaxKeep, 5, 200);
+            var existing = Directory.GetFiles(autoDir, "*" + OhibDocumentService.FileExtension)
+                .Select(f => new FileInfo(f))
+                .OrderByDescending(fi => fi.LastWriteTimeUtc)
+                .Skip(maxKeep);
+            foreach (var old in existing)
+            {
+                try { old.Delete(); } catch { }
+            }
+        }
+        catch
+        {
+        }
     }
 
     private void ApplyToolbarLayouts()
@@ -1718,6 +1809,12 @@ public partial class MainWindow : Window
         TeachingTools.OpenCurtain();
     }
 
+    private void OpenOhibLibrary_Click(object sender, RoutedEventArgs e)
+    {
+        ClosePopovers();
+        OhibLibraryModal.Open(_settings);
+    }
+
     private void OpenOhib_Click(object sender, RoutedEventArgs e)
     {
         ClosePopovers();
@@ -1829,17 +1926,9 @@ public partial class MainWindow : Window
             }
 
             BitmapSource? cover = _pages.Count > 0 ? BoardCanvas.RenderPageThumbnail(_pages[0], 320, 180) : null;
-            var wsConfig = new OhibDocumentService.OhibWorkspaceConfig
-            {
-                PenColor = _settings.DefaultPenColor,
-                BrushStyle = (int)_settings.DefaultBrushStyle,
-                PenThickness = _settings.DefaultPenThickness,
-                HighlighterThickness = _settings.DefaultHighlighterThickness,
-                EraserRadius = _settings.DefaultEraserRadius,
-                RecentPenColors = _recentPenColors.Select(c => $"#{c.R:X2}{c.G:X2}{c.B:X2}").ToList()
-            };
-            OhibDocumentService.Save(targetPath, _pages, _currentPageIndex, cover, wsConfig);
+            OhibDocumentService.Save(targetPath, _pages, _currentPageIndex, cover, BuildCurrentWorkspaceConfig());
             _currentDocumentPath = targetPath;
+            _lastSavedFingerprint = ComputeBoardFingerprint();
             ShowToast($"已保存板书：{Path.GetFileName(targetPath)}（共 {_pages.Count} 页）");
         }
         catch (Exception ex)
@@ -1927,10 +2016,17 @@ public partial class MainWindow : Window
     {
         if (e.Key == Key.Escape)
         {
-            if (SettingsModal.Visibility == Visibility.Visible) SettingsModal.Close();
+            if (OhibLibraryModal.Visibility == Visibility.Visible) OhibLibraryModal.Close();
+            else if (SettingsModal.Visibility == Visibility.Visible) SettingsModal.Close();
             else if (TeachingTools.IsAnyToolOpen) TeachingTools.CloseAll();
             else if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers();
             else if (_cameraVisible) HideCameraStage();
+        }
+        else if (e.Key == Key.L && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            ClosePopovers();
+            OhibLibraryModal.Open(_settings);
+            e.Handled = true;
         }
         else if (e.Key == Key.OemComma && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {
@@ -1988,6 +2084,8 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        _autoSaveTimer.Stop();
+        PerformAutoSave(isExit: true);
         _clockTimer.Stop();
         _settings.Save();
         _ciBridge.Dispose();

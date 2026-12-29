@@ -76,7 +76,11 @@ public sealed class AppSettings
     public bool StartInFullscreen { get; set; } = true;
     public bool AutoReassertFullscreen { get; set; } = true;
 
+    // Document Save, Export & Auto-Save (defaults to Documents\OhiBoard)
     public string ExportDirectory { get; set; } = "";
+    public bool AutoSaveEnabled { get; set; } = true;
+    public int AutoSaveIntervalMinutes { get; set; } = 2;
+    public int AutoSaveMaxKeep { get; set; } = 24;
 
     public static string UserDataRoot
     {
@@ -187,7 +191,7 @@ public sealed class AppSettings
         });
     }
 
-    public string ResolveExportDirectory()
+    public string ResolveSaveDirectory()
     {
         if (!string.IsNullOrWhiteSpace(ExportDirectory))
         {
@@ -195,9 +199,18 @@ public sealed class AppSettings
             return ExportDirectory;
         }
         string dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
             "OhiBoard");
         Directory.CreateDirectory(dir);
         return dir;
     }
+
+    public string ResolveAutoSaveDirectory()
+    {
+        string dir = Path.Combine(ResolveSaveDirectory(), "AutoSave");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    public string ResolveExportDirectory() => ResolveSaveDirectory();
 }
