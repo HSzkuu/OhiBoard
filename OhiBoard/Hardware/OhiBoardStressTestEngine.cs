@@ -620,6 +620,9 @@ public static class OhiBoardStressTestEngine
             sw.Elapsed.TotalSeconds);
     }
 
+    public static string ExportReport(ClassroomStressMode mode, double totalSec, IReadOnlyList<StressScenarioResult> results)
+        => WriteMarkdownReport(mode, totalSec, results);
+
     private static string WriteMarkdownReport(ClassroomStressMode mode, double totalSec, IReadOnlyList<StressScenarioResult> results)
     {
         Directory.CreateDirectory(AppSettings.LogsDir);

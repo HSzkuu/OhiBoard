@@ -252,6 +252,7 @@ public partial class MainWindow : Window
         };
         BenchmarkModal.BenchmarkApplied += ApplyAllSettingsLive;
         BenchmarkModal.ToastMessage += ShowToast;
+        BenchmarkModal.RunRealForegroundStressRequested += mode => _ = RunRealForegroundStressTestAsync(mode);
         _updateNoticeTimer.Tick += (_, _) =>
         {
             _updateNoticeTimer.Stop();

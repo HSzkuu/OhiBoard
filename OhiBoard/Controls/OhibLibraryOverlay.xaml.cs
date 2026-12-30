@@ -44,6 +44,7 @@ public partial class OhibLibraryOverlay : UserControl
     private string _activeFilter = "all";
     private List<OhibEntryInfo> _entries = new();
     private CancellationTokenSource? _loadCts;
+    private int _visibleCardLimit = 48;
 
     public event Action<string>? FileSelectedToOpen;
     public event Action? BrowseExternalRequested;
@@ -59,8 +60,67 @@ public partial class OhibLibraryOverlay : UserControl
     public void Open(AppSettings settings)
     {
         _settings = settings;
+        _visibleCardLimit = 48;
         Visibility = Visibility.Visible;
         RefreshList();
+    }
+
+    /// <summary>
+    /// Opens the REAL OhibLibraryOverlay UI on screen against a target folder and measures real
+    /// Pass 1 UI first-paint ms + Pass 2 metadata/thumbnail hydration ms!
+    /// </summary>
+    public async Task<(double FirstPaintMs, double HydrateMs, int TotalFiles)> RunRealUiLibraryBenchmarkAsync(
+        string testDir,
+        int hydrateTarget,
+        CancellationToken ct)
+    {
+        CancelPendingScan();
+        _visibleCardLimit = 48;
+        _activeFilter = "all";
+        DirPathText.Text = testDir;
+        AutoSaveStatusText.Text = "实机压测模式（500 份真实 .ohib）";
+        CountBadgeText.Text = "加载中...";
+        Visibility = Visibility.Visible;
+
+        long t0 = Stopwatch.GetTimestamp();
+        var headers = await Task.Run(() =>
+        {
+            var list = new List<OhibEntryInfo>(512);
+            CollectFileHeaders(testDir, isAuto: false, list, ct);
+            list.Sort((a, b) => b.LastModified.CompareTo(a.LastModified));
+            return list;
+        }, ct);
+        ct.ThrowIfCancellationRequested();
+
+        _entries = headers;
+        RenderFilteredCards();
+        // Wait for layout/render flush of first paint
+        await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Render);
+        double firstPaintMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+
+        long tHyd0 = Stopwatch.GetTimestamp();
+        int toHydrate = Math.Min(hydrateTarget, headers.Count);
+        await Task.Run(() =>
+        {
+            for (int i = 0; i < toHydrate; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var item = headers[i];
+                var (thumb, pageCount) = ReadQuickMetadataCached(item.FilePath, item.LastWriteUtcTicks, item.SizeBytes);
+                item.CoverImage = thumb;
+                item.PageCount = pageCount;
+            }
+        }, ct);
+        ct.ThrowIfCancellationRequested();
+
+        RenderFilteredCards();
+        await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Render);
+        double hydrateMs = (Stopwatch.GetTimestamp() - tHyd0) * 1000.0 / Stopwatch.Frequency;
+
+        // Let user see the real 500-file library populated live on screen briefly
+        await Task.Delay(550, ct);
+        Close();
+        return (firstPaintMs, hydrateMs, headers.Count);
     }
 
     public void Close()
@@ -326,9 +386,31 @@ public partial class OhibLibraryOverlay : UserControl
         CountBadgeText.Text = $"共 {items.Count} 份";
         EmptyStatePanel.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        foreach (var item in items)
+        int showCount = Math.Min(items.Count, _visibleCardLimit);
+        for (int i = 0; i < showCount; i++)
         {
-            FilesPanel.Children.Add(BuildFileCard(item));
+            FilesPanel.Children.Add(BuildFileCard(items[i]));
+        }
+
+        if (items.Count > showCount)
+        {
+            var moreBtn = new Button
+            {
+                Content = $"加载更多（剩余 {items.Count - showCount} 份）",
+                Style = (Style)Application.Current.FindResource("PillButtonStyle"),
+                Background = new SolidColorBrush(Color.FromRgb(239, 246, 255)),
+                Foreground = new SolidColorBrush(Color.FromRgb(37, 99, 235)),
+                FontWeight = FontWeights.SemiBold,
+                Height = 36,
+                Padding = new Thickness(18, 4, 18, 4),
+                Margin = new Thickness(8, 12, 8, 12)
+            };
+            moreBtn.Click += (_, _) =>
+            {
+                _visibleCardLimit += 48;
+                RenderFilteredCards();
+            };
+            FilesPanel.Children.Add(moreBtn);
         }
     }
 

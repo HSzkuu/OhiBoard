@@ -776,6 +776,89 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         OnViewportTransformChanged();
     }
 
+    // Real foreground stress-test driver hooks (drives the exact production ink/eraser/GPU bucket pipeline on screen!)
+    private StrokeItem? _testLiveStroke;
+    private Point _testLastScreen;
+    private Point _testLastAccepted;
+    private MicroStabilizer _testStabilizer;
+    private long _testLastTicks;
+    private EraseSession? _testEraseSession;
+
+    public void TestBeginStroke(Point screenPt, Color color, BrushStyle brush, double thickness)
+    {
+        CurrentTool = BoardTool.Pen;
+        PenColor = color;
+        PenBrush = brush;
+        PenThickness = thickness;
+        _testLastScreen = screenPt;
+        _testLastAccepted = screenPt;
+        _testStabilizer.Reset(screenPt);
+        _testLastTicks = Stopwatch.GetTimestamp();
+        _testLiveStroke = CreateStrokeAt(ScreenToWorld(screenPt), null);
+        StartLiveStroke(_testLiveStroke);
+    }
+
+    public void TestMoveStroke(Point screenPt)
+    {
+        if (_testLiveStroke == null) return;
+        _testLastScreen = screenPt;
+        if (AppendStrokePoint(_testLiveStroke, screenPt, ref _testStabilizer, ref _testLastAccepted, ref _testLastTicks, null))
+        {
+            MarkLiveStrokeDirty(_testLiveStroke);
+        }
+    }
+
+    public void TestEndStroke()
+    {
+        if (_testLiveStroke == null) return;
+        FlushFinalStrokePoint(_testLiveStroke, _testLastScreen, _testLastAccepted);
+        FinalizeStroke(_testLiveStroke);
+        _testLiveStroke = null;
+    }
+
+    public void TestPalmEraseStep(Point screenPt, double radiusPx, bool isStart, bool isEnd)
+    {
+        if (isStart || _testEraseSession == null) _testEraseSession = new EraseSession();
+        _eraserIndicatorScreen = screenPt;
+        _eraserIndicatorRadiusPx = radiusPx;
+        _eraserIndicatorIsPalm = true;
+        EraseAtScreenPoint(screenPt, radiusPx, _testEraseSession);
+        RedrawOverlay();
+        if (isEnd)
+        {
+            if (_testEraseSession.HasChanges)
+            {
+                _page.PushUndo(new ReplaceStrokesAction(_testEraseSession.OriginalRemoved.ToList(), _testEraseSession.CreatedFragments.ToList()));
+                DocumentChanged?.Invoke();
+            }
+            _testEraseSession = null;
+            _eraserIndicatorScreen = null;
+            _eraserIndicatorIsPalm = false;
+            RedrawOverlay();
+        }
+    }
+
+    public void TestBulkMountStrokes(IReadOnlyList<StrokeItem> strokes)
+    {
+        for (int i = 0; i < strokes.Count; i++) _page.Strokes.Add(strokes[i]);
+        SyncCommittedVisualsWithPage();
+    }
+
+    public void TestPanBy(double dx, double dy)
+    {
+        _page.OffsetX += dx;
+        _page.OffsetY += dy;
+        OnViewportTransformChanged();
+    }
+
+    public void TestStopAll()
+    {
+        _testLiveStroke = null;
+        _testEraseSession = null;
+        CancelAllActiveInputs();
+        RedrawOverlay();
+    }
+
     public void Undo()
     {
         if (_page.UndoStack.Count == 0) return;
