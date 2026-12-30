@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using OhiBoard.Editing;
 using OhiBoard.Hardware;
 using OhiBoard.Models;
 using OhiBoard.Services;
@@ -186,17 +187,12 @@ public sealed partial class InfiniteBoardCanvas
         }
 
         long commitT0 = Stopwatch.GetTimestamp();
-        stroke.EnsureBoundsReady();
-        stroke.GetOrCreateSnapshotChunks();
-        stroke.RenderOrder = ++_renderOrderCounter;
-        AddPageStrokeO1(stroke);
-        _page.PushUndo(new AddStrokeAction(stroke));
+        var commitDelta = _editor.CommitStroke(stroke);
 
         // Route-A Direct2D 1.1 Zero-Copy GPU Commit: O(1) hardware append with VSync-coalesced present!
         if (_d2dBackendActive && EnsureD2DSurfaceReady())
         {
             FlushPendingD2DEraseDirtyNow();
-            _spatialIndex.Insert(stroke);
             bool canReuseD2DPrefix = detachedLive != null
                 && !detachedLive.SingleVisualOnly
                 && detachedLive.D2DStreamedContinuous
@@ -330,16 +326,8 @@ public sealed partial class InfiniteBoardCanvas
         session.LastWorldPoint = worldPt;
 
         double worldRadius = radiusPx / Math.Max(0.05, _page.Zoom);
-        double sampleStep = Math.Max(2.0, worldRadius * 0.25);
-
-        // Lazy rebuild safety if page strokes were mutated externally without going through SyncCommittedVisualsWithPage
-        if (_spatialIndex.Count != _page.Strokes.Count && _page.Strokes.Count > 0)
-        {
-            _spatialIndex.Rebuild(_page.Strokes);
-        }
-
-        _spatialIndex.QuerySegment(prevWorld, worldPt, worldRadius, _eraserCandidates);
-        if (_eraserCandidates.Count == 0)
+        var delta = _editor.ApplyEraseStep(prevWorld, worldPt, worldRadius, session);
+        if (delta.Kind == BoardEditKind.None)
         {
             LastEraserMs = (Stopwatch.GetTimestamp() - t0) * InvTimestampFreqMs;
             if (OhiBoardPerfMonitor.Enabled) OhiBoardPerfMonitor.RecordEraser(LastEraserMs);
@@ -347,122 +335,81 @@ public sealed partial class InfiniteBoardCanvas
         }
 
         bool useD2D = _d2dBackendActive && EnsureD2DSurfaceReady();
-        Rect d2dDirtyWorld = Rect.Empty;
-
-        for (int cIdx = 0; cIdx < _eraserCandidates.Count; cIdx++)
+        if (useD2D)
         {
-            var s = _eraserCandidates[cIdx];
-            if (!s.HitTestSegment(prevWorld, worldPt, worldRadius)) continue;
-
-            var runs = CutStrokeWithSweptCapsule(s, prevWorld, worldPt, worldRadius, sampleStep, _eraserScratch, out bool anyErasedPoint);
-            if (!anyErasedPoint) continue;
-
-            if (!RemovePageStrokeO1(s)) continue;
-            _spatialIndex.Remove(s);
-
-            if (useD2D)
+            if (!delta.DirtyWorldRect.IsEmpty)
             {
-                if (!s.Bounds.IsEmpty)
-                {
-                    Rect b = s.Bounds;
-                    b.Inflate(s.BaseThickness * 1.4 + 6.0, s.BaseThickness * 1.4 + 6.0);
-                    d2dDirtyWorld = d2dDirtyWorld.IsEmpty ? b : Rect.Union(d2dDirtyWorld, b);
-                }
-
-                if (!session.CreatedFragments.Remove(s)) session.OriginalRemoved.Add(s);
-
-                foreach (var run in runs)
-                {
-                    var frag = new StrokeItem
-                    {
-                        Color = s.Color,
-                        BaseThickness = s.BaseThickness,
-                        IsHighlighter = s.IsHighlighter,
-                        ShapeKind = s.IsHighlighter ? BoardTool.Highlighter : BoardTool.Pen,
-                        Brush = s.Brush,
-                        TextureSeed = s.TextureSeed,
-                        RenderOrder = s.RenderOrder
-                    };
-                    frag.Points.AddRange(run);
-                    frag.RecomputeBounds();
-                    AddPageStrokeO1(frag);
-                    session.CreatedFragments.Add(frag);
-                    _spatialIndex.Insert(frag);
-                }
-                continue;
-            }
-
-            StrokeGpuBucket? hostBucket = null;
-            if (_strokeVisualMap.TryGetValue(s, out var oldVisual))
-            {
-                if (_strokeBucketMap.TryGetValue(s, out hostBucket))
-                {
-                    // Suspend BitmapCache ONLY on this actively-erased 512x512 tile so WPF renders directly
-                    // to the GPU backbuffer instead of rebuilding an offscreen RenderTarget every frame!
-                    SuspendTileCacheDuringErase(hostBucket);
-                    hostBucket.Visual.Children.Remove(oldVisual);
-                    int bIdx = hostBucket.Strokes.IndexOf(s);
-                    if (bIdx >= 0)
-                    {
-                        int lastBIdx = hostBucket.Strokes.Count - 1;
-                        if (bIdx != lastBIdx) hostBucket.Strokes[bIdx] = hostBucket.Strokes[lastBIdx];
-                        hostBucket.Strokes.RemoveAt(lastBIdx);
-                    }
-                    _strokeBucketMap.Remove(s);
-                }
-                _strokeVisualMap.Remove(s);
-            }
-
-            if (!session.CreatedFragments.Remove(s))
-            {
-                session.OriginalRemoved.Add(s);
-            }
-
-            foreach (var run in runs)
-            {
-                var frag = new StrokeItem
-                {
-                    Color = s.Color,
-                    BaseThickness = s.BaseThickness,
-                    IsHighlighter = s.IsHighlighter,
-                    ShapeKind = s.IsHighlighter ? BoardTool.Highlighter : BoardTool.Pen,
-                    Brush = s.Brush,
-                    TextureSeed = s.TextureSeed
-                };
-                frag.Points.AddRange(run);
-                frag.RecomputeBounds();
-                if (frag.Points.Count <= 1500) frag.CachedGeometry = BuildStrokeGeometry(frag);
-                AddPageStrokeO1(frag);
-                session.CreatedFragments.Add(frag);
-
-                var fragDv = CreateCommittedStrokeVisual(frag);
-                if (hostBucket != null)
-                {
-                    _strokeVisualMap[frag] = fragDv;
-                    _strokeBucketMap[frag] = hostBucket;
-                    hostBucket.Strokes.Add(frag);
-                    _spatialIndex.Insert(frag);
-                    hostBucket.Visual.Children.Add(fragDv);
-                }
-                else
-                {
-                    MountStrokeIntoLastBucket(frag, fragDv);
-                }
-            }
-
-            if (hostBucket != null && hostBucket.Strokes.Count == 0)
-            {
-                RemoveEmptyBucket(hostBucket);
+                // Coalesce rapid 120-240Hz eraser dirty rects into ONE single GPU scissor redraw + ONE D3DImage.Lock per VSync frame!
+                _pendingD2DEraseDirtyWorld = _pendingD2DEraseDirtyWorld.IsEmpty
+                    ? delta.DirtyWorldRect
+                    : Rect.Union(_pendingD2DEraseDirtyWorld, delta.DirtyWorldRect);
+                ScheduleRender();
             }
         }
-
-        if (useD2D && !d2dDirtyWorld.IsEmpty)
+        else
         {
-            // Coalesce rapid 120-240Hz eraser dirty rects into ONE single GPU scissor redraw + ONE D3DImage.Lock per VSync frame!
-            _pendingD2DEraseDirtyWorld = _pendingD2DEraseDirtyWorld.IsEmpty
-                ? d2dDirtyWorld
-                : Rect.Union(_pendingD2DEraseDirtyWorld, d2dDirtyWorld);
-            ScheduleRender();
+            var removed = delta.RemovedStrokes;
+            var added = delta.AddedStrokes;
+            StrokeGpuBucket? preferredBucket = null;
+
+            if (removed != null)
+            {
+                for (int i = 0; i < removed.Count; i++)
+                {
+                    var s = removed[i];
+                    if (_strokeVisualMap.TryGetValue(s, out var oldVisual))
+                    {
+                        if (_strokeBucketMap.TryGetValue(s, out var hostBucket))
+                        {
+                            SuspendTileCacheDuringErase(hostBucket);
+                            hostBucket.Visual.Children.Remove(oldVisual);
+                            int bIdx = hostBucket.Strokes.IndexOf(s);
+                            if (bIdx >= 0)
+                            {
+                                int lastBIdx = hostBucket.Strokes.Count - 1;
+                                if (bIdx != lastBIdx) hostBucket.Strokes[bIdx] = hostBucket.Strokes[lastBIdx];
+                                hostBucket.Strokes.RemoveAt(lastBIdx);
+                            }
+                            _strokeBucketMap.Remove(s);
+                            preferredBucket ??= hostBucket;
+                        }
+                        _strokeVisualMap.Remove(s);
+                    }
+                }
+            }
+
+            if (added != null)
+            {
+                for (int i = 0; i < added.Count; i++)
+                {
+                    var frag = added[i];
+                    if (frag.Points.Count <= 1500) frag.CachedGeometry = BuildStrokeGeometry(frag);
+                    var fragDv = CreateCommittedStrokeVisual(frag);
+                    if (preferredBucket != null && preferredBucket.Strokes.Count > 0)
+                    {
+                        _strokeVisualMap[frag] = fragDv;
+                        _strokeBucketMap[frag] = preferredBucket;
+                        preferredBucket.Strokes.Add(frag);
+                        preferredBucket.Visual.Children.Add(fragDv);
+                    }
+                    else
+                    {
+                        MountStrokeIntoLastBucket(frag, fragDv);
+                    }
+                }
+            }
+
+            if (removed != null)
+            {
+                for (int b = _gpuBuckets.Count - 1; b >= 0; b--)
+                {
+                    if (_gpuBuckets[b].Strokes.Count == 0) RemoveEmptyBucket(_gpuBuckets[b]);
+                }
+                if (_hotTailBucket != null && _hotTailBucket.Strokes.Count == 0)
+                {
+                    RemoveEmptyBucket(_hotTailBucket);
+                }
+            }
         }
 
         LastEraserMs = (Stopwatch.GetTimestamp() - t0) * InvTimestampFreqMs;
@@ -657,6 +604,7 @@ public sealed partial class InfiniteBoardCanvas
                 }
                 else
                 {
+                    _editor.NotifyImagesMutated(_selectedImage);
                     _dirtyOverlay = true;
                     ScheduleRender();
                     DocumentChanged?.Invoke();
@@ -664,7 +612,8 @@ public sealed partial class InfiniteBoardCanvas
             }
             else if (_imageDragMode is ImageDragMode.Move or ImageDragMode.ResizeSE)
             {
-                // Phase 1 fix: notify document revision on move/resize so auto-save never misses image edits!
+                // Phase 1 / R3: notify BoardEditor + document revision on move/resize so auto-save never misses image edits!
+                _editor.NotifyImagesMutated(_selectedImage);
                 DocumentChanged?.Invoke();
             }
         }
@@ -743,8 +692,7 @@ public sealed partial class InfiniteBoardCanvas
         if (hit != null && hitIdx >= 0)
         {
             _selectedImage = hit;
-            _page.Images.RemoveAt(hitIdx);
-            _page.Images.Add(hit);
+            _editor.BringImageToFront(hit);
             _imageDragMode = ImageDragMode.Move;
             _imageDragStartWorld = worldPt;
             _imgOrigX = hit.X;

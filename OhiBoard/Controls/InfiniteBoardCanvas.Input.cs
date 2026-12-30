@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using OhiBoard.Editing;
 using OhiBoard.Hardware;
 using OhiBoard.Models;
 using OhiBoard.Services;
@@ -159,9 +160,8 @@ public sealed partial class InfiniteBoardCanvas
             FinalizeStroke(_stylusStroke);
             _stylusStroke = null;
         }
-        if (_stylusEraseSession != null && _stylusEraseSession.HasChanges)
+        if (_editor.CommitEraseSession(_stylusEraseSession).DocumentDirty)
         {
-            _page.PushUndo(new ReplaceStrokesAction(_stylusEraseSession.OriginalRemoved.ToList(), _stylusEraseSession.CreatedFragments.ToList()));
             DocumentChanged?.Invoke();
         }
         _stylusEraseSession = null;
@@ -494,9 +494,8 @@ public sealed partial class InfiniteBoardCanvas
                 FinalizeStroke(touch.ActiveStroke);
                 touch.ActiveStroke = null;
             }
-            if (touch.EraseSession != null && touch.EraseSession.HasChanges)
+            if (_editor.CommitEraseSession(touch.EraseSession).DocumentDirty)
             {
-                _page.PushUndo(new ReplaceStrokesAction(touch.EraseSession.OriginalRemoved.ToList(), touch.EraseSession.CreatedFragments.ToList()));
                 DocumentChanged?.Invoke();
             }
         }
@@ -509,9 +508,8 @@ public sealed partial class InfiniteBoardCanvas
         {
             if (_isPalmClusterErasing)
             {
-                if (_palmClusterEraseSession != null && _palmClusterEraseSession.HasChanges)
+                if (_editor.CommitEraseSession(_palmClusterEraseSession).DocumentDirty)
                 {
-                    _page.PushUndo(new ReplaceStrokesAction(_palmClusterEraseSession.OriginalRemoved.ToList(), _palmClusterEraseSession.CreatedFragments.ToList()));
                     DocumentChanged?.Invoke();
                 }
                 _palmClusterEraseSession = null;
@@ -713,9 +711,8 @@ public sealed partial class InfiniteBoardCanvas
             FinalizeStroke(_mouseStroke);
             _mouseStroke = null;
         }
-        if (_mouseEraseSession != null && _mouseEraseSession.HasChanges)
+        if (_editor.CommitEraseSession(_mouseEraseSession).DocumentDirty)
         {
-            _page.PushUndo(new ReplaceStrokesAction(_mouseEraseSession.OriginalRemoved.ToList(), _mouseEraseSession.CreatedFragments.ToList()));
             _mouseEraseSession = null;
             DocumentChanged?.Invoke();
         }

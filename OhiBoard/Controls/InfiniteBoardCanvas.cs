@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using OhiBoard.Editing;
 using OhiBoard.Hardware;
 using OhiBoard.Models;
 using OhiBoard.Services;
@@ -79,14 +80,14 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     private System.Windows.Threading.DispatcherTimer? _d2dZoomRebuildTimer;
     private bool _d2dProgressivePumpScheduled;
     private Rect _pendingD2DEraseDirtyWorld = Rect.Empty;
-    private long _renderOrderCounter;
     private double _cachedDpiScale = 1.0;
 
-    // O(1) index map for _page.Strokes so eraser swap-remove NEVER executes O(n) List.IndexOf!
-    private readonly Dictionary<StrokeItem, int> _strokeIndexMap = new();
+    // R3 Single logical write owner for BoardPage strokes, images, O(1) index map, SpatialIndex, RenderOrder & Undo/Redo
+    private readonly BoardEditor _editor = new();
+    private StrokeSpatialIndex _spatialIndex => _editor.SpatialIndex;
 
     // Retained 1:1 visual map + Spatial Tile GPU BitmapCache (1024x1024 world tiles, hard VRAM cap!)
-    // + tiny uncached Hot-Tail buffer (<=16 recent strokes) for 0.03ms pen-up commits + Spatial Hash Grid!
+    // + tiny uncached Hot-Tail buffer (<=16 recent strokes) for 0.03ms pen-up commits
     private readonly Dictionary<StrokeItem, Visual> _strokeVisualMap = new();
     private readonly Dictionary<StrokeItem, StrokeGpuBucket> _strokeBucketMap = new();
     private readonly Dictionary<long, StrokeGpuBucket> _spatialTileBuckets = new();
@@ -96,9 +97,6 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     private bool _staggeredScaleRefreshScheduled;
     private readonly HashSet<StrokeGpuBucket> _eraserDemotedBuckets = new();
     private System.Windows.Threading.DispatcherTimer? _eraserRecacheTimer;
-    private readonly StrokeSpatialIndex _spatialIndex = new();
-    private readonly List<StrokeItem> _eraserCandidates = new(64);
-    private readonly List<StrokePoint> _eraserScratch = new(256);
     private System.Windows.Threading.DispatcherTimer? _cacheScaleDebounceTimer;
     private int _activeCachedBuckets;
     private double _lastBucketCacheScale = 1.0;
@@ -178,46 +176,6 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         using (DrawingContext dc = _d2dCommittedVisual.RenderOpen()) { }
         _d2dRenderer?.Dispose();
         _d2dRenderer = null;
-    }
-
-    private void RebuildStrokeIndexMap()
-    {
-        _strokeIndexMap.Clear();
-        var strokes = _page.Strokes;
-        for (int i = 0; i < strokes.Count; i++)
-        {
-            _strokeIndexMap[strokes[i]] = i;
-        }
-    }
-
-    private void AddPageStrokeO1(StrokeItem s)
-    {
-        int idx = _page.Strokes.Count;
-        _page.Strokes.Add(s);
-        _strokeIndexMap[s] = idx;
-    }
-
-    private bool RemovePageStrokeO1(StrokeItem s)
-    {
-        if (!_strokeIndexMap.TryGetValue(s, out int idx)
-            || idx < 0
-            || idx >= _page.Strokes.Count
-            || !ReferenceEquals(_page.Strokes[idx], s))
-        {
-            RebuildStrokeIndexMap();
-            if (!_strokeIndexMap.TryGetValue(s, out idx)) return false;
-        }
-        int lastIdx = _page.Strokes.Count - 1;
-        if (idx != lastIdx)
-        {
-            var moved = _page.Strokes[lastIdx];
-            _page.Strokes[idx] = moved;
-            _strokeIndexMap[moved] = idx;
-        }
-        _page.Strokes.RemoveAt(lastIdx);
-        _strokeIndexMap.Remove(s);
-        _page.MarkStructuralMutation();
-        return true;
     }
 
     private double ComputeD2DRebuildStepBudgetMs()
@@ -435,7 +393,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     private static readonly Typeface SegoeTypeface = new("Segoe UI");
     private static readonly Typeface YaHeiTypeface = new("Microsoft YaHei UI");
 
-    private BoardPage _page = new();
+    private BoardPage _page => _editor.Page;
     private BoardImageItem? _selectedImage;
 
     // Active tool state (Pen and Highlighter keep independent colors so switching tools never resets Pen color!)
@@ -450,14 +408,6 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     public bool EnableTwoFingerPanZoom { get; set; } = true;
     public bool EnablePinchPanPriority { get; set; } = true;
     public int MicroStabilizerLevel { get; set; } = 2; // 0=Off, 1=Light, 2=Standard, 3=Strong
-
-    private sealed class EraseSession
-    {
-        public readonly HashSet<StrokeItem> OriginalRemoved = new();
-        public readonly HashSet<StrokeItem> CreatedFragments = new();
-        public Point? LastWorldPoint;
-        public bool HasChanges => OriginalRemoved.Count > 0;
-    }
 
     /// <summary>
     /// Lightweight velocity-adaptive One-Euro micro anti-jitter filter (zero heap allocation).
@@ -600,11 +550,10 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         get => _page;
         set
         {
-            _page = value ?? new BoardPage();
+            _editor.BindPage(value ?? new BoardPage());
             _selectedImage = null;
             CancelAllActiveInputs();
             ClearWpfCommittedVisualsOnly();
-            _spatialIndex.Clear();
             _d2dZoomRebuildTimer?.Stop();
             _d2dRenderer?.CancelProgressiveRebuild();
             _pendingD2DEraseDirtyWorld = Rect.Empty;
@@ -1110,7 +1059,6 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         }
         _strokeVisualMap[stroke] = visual;
         _strokeBucketMap[stroke] = bucket;
-        if (insertIntoSpatialIndex) _spatialIndex.Insert(stroke);
 
         if (!deferCacheUpdate)
         {
@@ -1140,7 +1088,6 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         _hotTailBucket.Visual.Children.Add(visual);
         _strokeVisualMap[stroke] = visual;
         _strokeBucketMap[stroke] = _hotTailBucket;
-        _spatialIndex.Insert(stroke);
     }
 
     private void FlushDirtyVisuals()
@@ -1217,16 +1164,16 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     public void SetBackgroundColor(Color color)
     {
-        _page.BackgroundColor = color;
-        RedrawBackground();
-        DocumentChanged?.Invoke();
+        var delta = _editor.SetBackgroundColor(color);
+        if (delta.BackgroundChanged) RedrawBackground();
+        if (delta.DocumentDirty) DocumentChanged?.Invoke();
     }
 
     public void SetBackgroundPattern(BackgroundPattern pattern)
     {
-        _page.Pattern = pattern;
-        RedrawBackground();
-        DocumentChanged?.Invoke();
+        var delta = _editor.SetBackgroundPattern(pattern);
+        if (delta.BackgroundChanged) RedrawBackground();
+        if (delta.DocumentDirty) DocumentChanged?.Invoke();
     }
 
     public void ResetView()
@@ -1375,6 +1322,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             }
             if (toggleLayer) img.IsAboveStrokes = !img.IsAboveStrokes;
         }
+        _editor.NotifyImagesMutated();
         _dirtyImages = true;
         _dirtyOverlay = true;
         MarkCanvasActive();
@@ -1443,9 +1391,9 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         RedrawOverlay();
         if (isEnd)
         {
-            if (_testEraseSession.HasChanges)
+            var commitDelta = _editor.CommitEraseSession(_testEraseSession);
+            if (commitDelta.DocumentDirty)
             {
-                _page.PushUndo(new ReplaceStrokesAction(_testEraseSession.OriginalRemoved.ToList(), _testEraseSession.CreatedFragments.ToList()));
                 DocumentChanged?.Invoke();
             }
             _testEraseSession = null;
@@ -1457,8 +1405,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     public void TestBulkMountStrokes(IReadOnlyList<StrokeItem> strokes)
     {
-        for (int i = 0; i < strokes.Count; i++) AddPageStrokeO1(strokes[i]);
-        _page.MarkStructuralMutation();
+        _editor.BulkMountStrokes(strokes);
         SyncCommittedVisualsWithPage();
     }
 
@@ -1530,80 +1477,31 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         RedrawOverlay();
     }
 
-    private bool TryApplyIncrementalUndoRedoVisuals(IBoardUndoAction act, bool isUndo)
+    private bool TryApplyEditDeltaVisuals(BoardEditDelta delta)
     {
-        IReadOnlyList<StrokeItem>? toRemove = null;
-        IReadOnlyList<StrokeItem>? toAdd = null;
+        if (delta.RequiresFullStrokeResync) return false;
 
-        if (act is AddStrokeAction addAct)
-        {
-            if (isUndo) toRemove = [addAct.Stroke];
-            else toAdd = [addAct.Stroke];
-        }
-        else if (act is RemoveStrokesAction remAct)
-        {
-            if (isUndo) toAdd = remAct.Removed;
-            else toRemove = remAct.Removed;
-        }
-        else if (act is ReplaceStrokesAction repAct)
-        {
-            toRemove = isUndo ? repAct.Added : repAct.Removed;
-            toAdd = isUndo ? repAct.Removed : repAct.Added;
-        }
-        else
-        {
-            return false;
-        }
+        var toRemove = delta.RemovedStrokes;
+        var toAdd = delta.AddedStrokes;
 
         if (_d2dBackendActive && EnsureD2DSurfaceReady())
         {
             FlushPendingD2DEraseDirtyNow();
-            Rect dirtyWorld = Rect.Empty;
-            if (toRemove != null)
+            if (delta.SingleAddedStroke != null && (toRemove == null || toRemove.Count == 0))
             {
-                for (int i = 0; i < toRemove.Count; i++)
-                {
-                    var s = toRemove[i];
-                    _spatialIndex.Remove(s);
-                    if (s.Bounds.IsEmpty && s.Points.Count > 0) s.RecomputeBounds();
-                    if (!s.Bounds.IsEmpty)
-                    {
-                        var r = s.Bounds;
-                        r.Inflate(s.BaseThickness * 1.4 + 6.0, s.BaseThickness * 1.4 + 6.0);
-                        dirtyWorld = dirtyWorld.IsEmpty ? r : Rect.Union(dirtyWorld, r);
-                    }
-                }
-            }
-            if (toAdd != null)
-            {
-                for (int i = 0; i < toAdd.Count; i++)
-                {
-                    var s = toAdd[i];
-                    if (s.Bounds.IsEmpty && s.Points.Count > 0) s.RecomputeBounds();
-                    if (s.RenderOrder == 0) s.RenderOrder = ++_renderOrderCounter;
-                    _spatialIndex.Insert(s);
-                    if (!s.Bounds.IsEmpty)
-                    {
-                        var r = s.Bounds;
-                        r.Inflate(s.BaseThickness * 1.4 + 6.0, s.BaseThickness * 1.4 + 6.0);
-                        dirtyWorld = dirtyWorld.IsEmpty ? r : Rect.Union(dirtyWorld, r);
-                    }
-                }
-            }
-
-            // Single-stroke Redo fast path -> O(1) GPU AppendStroke
-            if ((toRemove == null || toRemove.Count == 0) && toAdd != null && toAdd.Count == 1)
-            {
-                if (_d2dRenderer!.AppendStroke(toAdd[0], _page.OffsetX, _page.OffsetY, _page.Zoom, deferPresent: true))
+                if (_d2dRenderer!.AppendStroke(delta.SingleAddedStroke, _page.OffsetX, _page.OffsetY, _page.Zoom, deferPresent: true))
                     return true;
             }
-            if (!dirtyWorld.IsEmpty)
+            if (!delta.DirtyWorldRect.IsEmpty)
             {
-                if (!_d2dRenderer!.InvalidateDirtyWorldRect(dirtyWorld, _spatialIndex, _page.OffsetX, _page.OffsetY, _page.Zoom))
+                if (!_d2dRenderer!.InvalidateDirtyWorldRect(delta.DirtyWorldRect, _spatialIndex, _page.OffsetX, _page.OffsetY, _page.Zoom))
                     _d2dRenderer.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom);
             }
             return true;
         }
+
+        if ((toRemove == null || toRemove.Count == 0) && (toAdd == null || toAdd.Count == 0))
+            return true;
 
         var touchedBuckets = new HashSet<StrokeGpuBucket>();
 
@@ -1623,7 +1521,6 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
                         touchedBuckets.Add(b);
                     }
                     _strokeVisualMap.Remove(s);
-                    _spatialIndex.Remove(s);
                 }
             }
         }
@@ -1637,7 +1534,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
                 if (s.Bounds.IsEmpty && s.Points.Count > 0) s.RecomputeBounds();
                 s.CachedGeometry ??= BuildStrokeGeometry(s);
                 var dv = CreateCommittedStrokeVisual(s);
-                var tile = MountStrokeIntoSpatialTile(s, dv, insertIntoSpatialIndex: true, deferCacheUpdate: true);
+                var tile = MountStrokeIntoSpatialTile(s, dv, insertIntoSpatialIndex: false, deferCacheUpdate: true);
                 touchedBuckets.Add(tile);
             }
         }
@@ -1654,71 +1551,55 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     public void Undo()
     {
-        if (_page.UndoStack.Count == 0) return;
-        var act = _page.UndoStack.Pop();
-        act.Undo(_page);
-        _page.MarkStructuralMutation();
-        RebuildStrokeIndexMap();
-        _page.RedoStack.Push(act);
+        var delta = _editor.Undo();
+        if (delta.Kind == BoardEditKind.None) return;
         if (_selectedImage != null && !_page.Images.Contains(_selectedImage))
             _selectedImage = null;
-        if (!TryApplyIncrementalUndoRedoVisuals(act, isUndo: true))
+        if (!TryApplyEditDeltaVisuals(delta))
         {
             _dirtyCommittedSync = true;
         }
         _dirtyImages = true;
         _dirtyOverlay = true;
         ScheduleRender();
-        DocumentChanged?.Invoke();
+        if (delta.DocumentDirty) DocumentChanged?.Invoke();
     }
 
     public void Redo()
     {
-        if (_page.RedoStack.Count == 0) return;
-        var act = _page.RedoStack.Pop();
-        act.Redo(_page);
-        _page.MarkStructuralMutation();
-        RebuildStrokeIndexMap();
-        _page.UndoStack.Push(act);
-        if (!TryApplyIncrementalUndoRedoVisuals(act, isUndo: false))
+        var delta = _editor.Redo();
+        if (delta.Kind == BoardEditKind.None) return;
+        if (_selectedImage != null && !_page.Images.Contains(_selectedImage))
+            _selectedImage = null;
+        if (!TryApplyEditDeltaVisuals(delta))
         {
             _dirtyCommittedSync = true;
         }
         _dirtyImages = true;
         _dirtyOverlay = true;
         ScheduleRender();
-        DocumentChanged?.Invoke();
+        if (delta.DocumentDirty) DocumentChanged?.Invoke();
     }
 
     public void ClearPage()
     {
-        if (_page.Strokes.Count == 0 && _page.Images.Count == 0) return;
-        var action = new ClearPageAction(_page.Strokes, _page.Images);
-        _page.Strokes.Clear();
-        _strokeIndexMap.Clear();
-        _page.Images.Clear();
-        _page.MarkStructuralMutation();
+        var delta = _editor.ClearPage();
+        if (delta.Kind == BoardEditKind.None) return;
         _selectedImage = null;
-        _page.PushUndo(action);
         ClearCommittedStrokeVisuals();
         _dirtyImages = true;
         _dirtyOverlay = true;
         ScheduleRender();
-        DocumentChanged?.Invoke();
+        if (delta.DocumentDirty) DocumentChanged?.Invoke();
     }
 
     public void AddStrokeProgrammatically(StrokeItem stroke)
     {
-        if (stroke == null || stroke.Points.Count == 0) return;
-        stroke.EnsureBoundsReady();
-        stroke.GetOrCreateSnapshotChunks();
-        if (stroke.RenderOrder == 0) stroke.RenderOrder = ++_renderOrderCounter;
-        AddPageStrokeO1(stroke);
-        _page.PushUndo(new AddStrokeAction(stroke));
+        var delta = _editor.CommitStroke(stroke);
+        if (delta.Kind == BoardEditKind.None) return;
 
         if (_d2dBackendActive && EnsureD2DSurfaceReady())
         {
-            _spatialIndex.Insert(stroke);
             if (_d2dRenderer!.AppendStroke(stroke, _page.OffsetX, _page.OffsetY, _page.Zoom, deferPresent: true))
                 ScheduleRender();
             else
@@ -1730,7 +1611,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             var committedDv = CreateCommittedStrokeVisual(stroke);
             MountStrokeIntoLastBucket(stroke, committedDv);
         }
-        DocumentChanged?.Invoke();
+        if (delta.DocumentDirty) DocumentChanged?.Invoke();
     }
 
     public void PasteImageInCenter(BitmapSource bitmap)
@@ -1758,47 +1639,44 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         Point centerWorld = ScreenToWorld(new Point(viewW * 0.5, viewH * 0.48));
 
         var item = new BoardImageItem(bitmap, centerWorld.X - worldW * 0.5, centerWorld.Y - worldH * 0.5, worldW, worldH);
-        _page.Images.Add(item);
-        _page.PushUndo(new AddImageAction(item));
+        var delta = _editor.AddImage(item);
         _selectedImage = item;
 
         _dirtyImages = true;
         _dirtyOverlay = true;
         ScheduleRender();
-        DocumentChanged?.Invoke();
+        if (delta.DocumentDirty) DocumentChanged?.Invoke();
     }
 
     public void DeleteSelectedImage()
     {
         if (_selectedImage == null) return;
-        var img = _selectedImage;
-        _page.Images.Remove(img);
-        _page.PushUndo(new RemoveImageAction(img));
+        var delta = _editor.RemoveImage(_selectedImage);
         _selectedImage = null;
         _dirtyImages = true;
         _dirtyOverlay = true;
         ScheduleRender();
-        DocumentChanged?.Invoke();
+        if (delta.DocumentDirty) DocumentChanged?.Invoke();
     }
 
     public void RotateSelectedImage(double deltaDegrees)
     {
         if (_selectedImage == null) return;
-        _selectedImage.RotationDegrees = ((_selectedImage.RotationDegrees + deltaDegrees) % 360.0 + 360.0) % 360.0;
+        var delta = _editor.RotateImage(_selectedImage, deltaDegrees);
         _dirtyImages = true;
         _dirtyOverlay = true;
         ScheduleRender();
-        DocumentChanged?.Invoke();
+        if (delta.DocumentDirty) DocumentChanged?.Invoke();
     }
 
     public void ToggleSelectedImageLayer()
     {
         if (_selectedImage == null) return;
-        _selectedImage.IsAboveStrokes = !_selectedImage.IsAboveStrokes;
+        var delta = _editor.ToggleImageLayer(_selectedImage);
         _dirtyImages = true;
         _dirtyOverlay = true;
         ScheduleRender();
-        DocumentChanged?.Invoke();
+        if (delta.DocumentDirty) DocumentChanged?.Invoke();
     }
 
     public RenderTargetBitmap RenderToBitmap(bool exportAllContent)
@@ -1970,7 +1848,6 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     private void ClearCommittedStrokeVisuals()
     {
         ClearWpfCommittedVisualsOnly();
-        _spatialIndex.Clear();
         if (_d2dBackendActive && EnsureD2DSurfaceReady())
         {
             _d2dZoomRebuildTimer?.Stop();
@@ -1991,20 +1868,13 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     private void SyncCommittedVisualsWithPage()
     {
-        RebuildStrokeIndexMap();
+        _editor.ResyncFromPage();
         if (_d2dBackendActive && EnsureD2DSurfaceReady())
         {
             _d2dZoomRebuildTimer?.Stop();
             _d2dRenderer?.CancelProgressiveRebuild();
             _pendingD2DEraseDirtyWorld = Rect.Empty;
             // Direct2D 1.1 GPU path: ZERO WPF DrawingVisuals & ZERO StreamGeometries needed for committed strokes!
-            for (int i = 0; i < _page.Strokes.Count; i++)
-            {
-                var s = _page.Strokes[i];
-                if (s.Bounds.IsEmpty && s.Points.Count > 0) s.RecomputeBounds();
-                if (s.RenderOrder == 0) s.RenderOrder = ++_renderOrderCounter;
-            }
-            _spatialIndex.Rebuild(_page.Strokes);
             _d2dLastZoom = _page.Zoom;
             if (!_d2dRenderer!.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom, allowProgressive: false))
             {
@@ -2039,7 +1909,6 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
                         _strokeBucketMap.Remove(rem);
                     }
                     _strokeVisualMap.Remove(rem);
-                    _spatialIndex.Remove(rem);
                 }
             }
             // Drop any emptied buckets cleanly
