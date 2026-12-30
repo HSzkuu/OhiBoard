@@ -129,7 +129,7 @@ public static class UpdateService
                 return info.Trim().TrimStart('v', 'V');
             }
             var v = asm.GetName().Version;
-            if (v == null) return "1.12.01-20261230";
+            if (v == null) return "1.12.02-20261230";
             return $"{v.Major}.{v.Minor:00}.{Math.Max(0, v.Build):00}";
         }
     }

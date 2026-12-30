@@ -419,52 +419,70 @@ public static class OhiBoardBenchmarkEngine
         // 1. REAL Direct2D 1.1 hardware GPU 500-stroke (10,000-pt) rasterization directly in VRAM!
         double d2d500Ms = await Task.Run(() => NativeGpuContext.Instance.RunRealD2DGpuStrokeBenchmark(500), ct);
 
-        // 2. Measure 18 consecutive real DirectX GPU-composited frames via CompositionTarget.Rendering
-        var tcs = new TaskCompletionSource<(double Fps, double AvgMs)>(TaskCreationOptions.RunContinuationsAsynchronously);
-        await dispatcher.InvokeAsync(() =>
-        {
-            const int targetFrames = 18;
-            int count = 0;
-            long startTicks = 0;
-            EventHandler? handler = null;
-            handler = (_, _) =>
-            {
-                if (ct.IsCancellationRequested)
-                {
-                    CompositionTarget.Rendering -= handler;
-                    tcs.TrySetCanceled(ct);
-                    return;
-                }
-                if (count == 0)
-                {
-                    startTicks = Stopwatch.GetTimestamp();
-                    count = 1;
-                    return;
-                }
-                count++;
-                if (count >= targetFrames)
-                {
-                    long endTicks = Stopwatch.GetTimestamp();
-                    CompositionTarget.Rendering -= handler;
-                    double elapsedMs = (endTicks - startTicks) * 1000.0 / Stopwatch.Frequency;
-                    double avgMs = elapsedMs / Math.Max(1, targetFrames - 1);
-                    double fps = avgMs > 0.1 ? 1000.0 / avgMs : 60.0;
-                    tcs.TrySetResult((fps, avgMs));
-                }
-            };
-            CompositionTarget.Rendering += handler;
-        });
+        // 2. Measure true Windows DWM hardware VSync cadence via DwmFlush() (zero tearing, native 30Hz–240Hz+ rate!)
+        // Falls back to high-res CompositionTarget.Rendering (with timeBeginPeriod(1) & RenderingTime dedup) if DWM is unavailable.
+        var activeDisp = SystemPerformanceProfiler.ActiveDisplay;
+        double nativeHz = Math.Clamp(activeDisp.RefreshRateHz, 24, 360);
+        double fps = nativeHz;
+        double frameMs = 1000.0 / nativeHz;
 
-        var completed = await Task.WhenAny(tcs.Task, Task.Delay(1200, ct));
-        double fps = prof.Display.RefreshRateHz;
-        double frameMs = 1000.0 / Math.Max(60, prof.Display.RefreshRateHz);
-        if (completed == tcs.Task && tcs.Task.IsCompletedSuccessfully)
+        bool gotDwm = await Task.Run(() => HighResFramePacer.TryMeasureDwmVsync(24, out double dwmFps, out double dwmMs)
+            ? (true, dwmFps, dwmMs)
+            : (false, 0.0, 0.0), ct) is (true, var mFps, var mMs)
+            && (fps = mFps) > 0 && (frameMs = mMs) > 0;
+
+        if (!gotDwm)
         {
-            (fps, frameMs) = tcs.Task.Result;
+            using var _boost = HighResFramePacer.AcquireBoost();
+            var tcs = new TaskCompletionSource<(double Fps, double AvgMs)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await dispatcher.InvokeAsync(() =>
+            {
+                const int targetFrames = 18;
+                int count = 0;
+                long startTicks = 0;
+                TimeSpan lastRenderTime = TimeSpan.MinValue;
+                EventHandler? handler = null;
+                handler = (_, args) =>
+                {
+                    if (ct.IsCancellationRequested)
+                    {
+                        CompositionTarget.Rendering -= handler;
+                        tcs.TrySetCanceled(ct);
+                        return;
+                    }
+                    if (args is RenderingEventArgs rea)
+                    {
+                        if (rea.RenderingTime == lastRenderTime) return;
+                        lastRenderTime = rea.RenderingTime;
+                    }
+                    if (count == 0)
+                    {
+                        startTicks = Stopwatch.GetTimestamp();
+                        count = 1;
+                        return;
+                    }
+                    count++;
+                    if (count >= targetFrames)
+                    {
+                        long endTicks = Stopwatch.GetTimestamp();
+                        CompositionTarget.Rendering -= handler;
+                        double elapsedMs = (endTicks - startTicks) * 1000.0 / Stopwatch.Frequency;
+                        double avgMs = elapsedMs / Math.Max(1, targetFrames - 1);
+                        double rFps = avgMs > 0.1 ? 1000.0 / avgMs : nativeHz;
+                        tcs.TrySetResult((rFps, avgMs));
+                    }
+                };
+                CompositionTarget.Rendering += handler;
+            });
+
+            var completed = await Task.WhenAny(tcs.Task, Task.Delay(1200, ct));
+            if (completed == tcs.Task && tcs.Task.IsCompletedSuccessfully)
+            {
+                (fps, frameMs) = tcs.Task.Result;
+            }
         }
 
         var gpu = prof.PrimaryGpu;
-        double nativeHz = Math.Max(60.0, prof.Display.RefreshRateHz);
         double pacingRatio = Math.Clamp(fps / nativeHz, 0.2, 1.15);
 
         int score;

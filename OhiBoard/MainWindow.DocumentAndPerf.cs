@@ -81,8 +81,10 @@ public partial class MainWindow
             _fpsRenderFrames = 0;
             _fpsWindowStartTicks = Stopwatch.GetTimestamp();
             _fpsLastFrameTicks = _fpsWindowStartTicks;
+            _lastHudRenderingTime = TimeSpan.MinValue;
             _measuredRenderFps = 0;
             _measuredFrameMs = 0;
+            _hudShowingIdle = true;
             CompositionTarget.Rendering += OnPerfHudCompositionRendering;
             _fpsHookAttached = true;
             RefreshPerfHudText();
@@ -116,17 +118,63 @@ public partial class MainWindow
 
     private void OnPerfHudCompositionRendering(object? sender, EventArgs e)
     {
-        _fpsRenderFrames++;
-        long now = Stopwatch.GetTimestamp();
-        if (_fpsLastFrameTicks > 0)
+        // Deduplicate multiple WPF CompositionTarget.Rendering callbacks within the same rendering tick
+        if (e is RenderingEventArgs rea)
         {
-            double frameMs = (now - _fpsLastFrameTicks) * 1000.0 / Stopwatch.Frequency;
-            if (frameMs > 0.1 && frameMs < 2000.0)
+            if (rea.RenderingTime == _lastHudRenderingTime) return;
+            _lastHudRenderingTime = rea.RenderingTime;
+        }
+
+        long now = Stopwatch.GetTimestamp();
+        var activeCanvas = _cameraVisible ? CameraStage.CamInkCanvas : BoardCanvas;
+        bool isActivelyRendering = _cameraVisible
+            || activeCanvas.IsActivelyWriting
+            || (now - activeCanvas.LastActivityTicks) * 1000.0 / Stopwatch.Frequency < 1200.0;
+
+        if (isActivelyRendering)
+        {
+            if (_hudShowingIdle)
             {
-                OhiBoardPerfMonitor.RecordFrameTime(frameMs);
+                _hudShowingIdle = false;
+                _fpsRenderFrames = 0;
+                _fpsWindowStartTicks = now;
+                _fpsLastFrameTicks = now;
+            }
+            else
+            {
+                _fpsRenderFrames++;
+                if (_fpsLastFrameTicks > 0)
+                {
+                    double frameMs = (now - _fpsLastFrameTicks) * 1000.0 / Stopwatch.Frequency;
+                    if (frameMs > 0.1 && frameMs < 2000.0)
+                    {
+                        OhiBoardPerfMonitor.RecordFrameTime(frameMs);
+                    }
+                }
+                _fpsLastFrameTicks = now;
             }
         }
-        _fpsLastFrameTicks = now;
+        else
+        {
+            if (!_hudShowingIdle)
+            {
+                _hudShowingIdle = true;
+                _fpsRenderFrames = 0;
+                _measuredRenderFps = 0;
+                _measuredFrameMs = 0;
+                _fpsWindowStartTicks = now;
+                RefreshPerfHudText();
+                return;
+            }
+            // Refresh idle HUD memory/GC slowly once per 1.5s without recording fake 60Hz wobble frames
+            double idleSec = (now - _fpsWindowStartTicks) / (double)Stopwatch.Frequency;
+            if (idleSec >= 1.5)
+            {
+                _fpsWindowStartTicks = now;
+                RefreshPerfHudText();
+            }
+            return;
+        }
 
         double sec = (now - _fpsWindowStartTicks) / (double)Stopwatch.Frequency;
         if (sec >= 0.5)
@@ -147,9 +195,19 @@ public partial class MainWindow
         int strokes = activeCanvas.Page.Strokes.Count;
         int nativeHz = SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz;
         double memMb = Process.GetCurrentProcess().WorkingSet64 / (1024.0 * 1024.0);
-        string fpsPart = _measuredRenderFps > 0.5
-            ? $"{_measuredRenderFps:0} FPS/{nativeHz}Hz ({_measuredFrameMs:0.0}ms)"
-            : $"-- FPS/{nativeHz}Hz";
+        string fpsPart;
+        if (_hudShowingIdle && !_cameraVisible)
+        {
+            fpsPart = $"静止省电 · {nativeHz}Hz VSync 就绪";
+        }
+        else if (_measuredRenderFps > 0.5)
+        {
+            fpsPart = $"{_measuredRenderFps:0} FPS/{nativeHz}Hz VSync ({_measuredFrameMs:0.0}ms)";
+        }
+        else
+        {
+            fpsPart = $"-- FPS/{nativeHz}Hz VSync";
+        }
         string cacheTag = activeCanvas.IsCommittedGpuCacheActive
             ? $"GPU分桶 {activeCanvas.ActiveGpuBucketCount}×({activeCanvas.CommittedCacheScale:0.0}x)"
             : "直绘";
@@ -206,6 +264,7 @@ public partial class MainWindow
         if (changed || forceApply)
         {
             var disp = SystemPerformanceProfiler.ActiveDisplay;
+            HighResFramePacer.UpdateDisplayRefreshRate(disp.RefreshRateHz);
             var tuning = _perfScheduler.ApplyDegradation(SystemPerformanceProfiler.ResolveTuningPlan(_settings));
             BoardCanvas.ApplyHardwareTuning(tuning);
             CameraStage.ApplyHardwareTuning(tuning);
@@ -1102,6 +1161,7 @@ public partial class MainWindow
         _settings.Save();
         OhiBoardDebugLogger.Log("SHUTDOWN", "OhiBoard closing cleanly.");
         ConfigurePerfStatusHud(false);
+        HighResFramePacer.Shutdown();
         OhiBoardDebugLogger.FlushAndStop();
         NativeGpuContext.Instance.Dispose();
         if (!_silentUpdateLaunched && !string.IsNullOrEmpty(_pendingSilentUpdatePath))

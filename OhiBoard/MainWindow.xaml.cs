@@ -61,8 +61,10 @@ public partial class MainWindow : Window
     private int _fpsRenderFrames;
     private long _fpsWindowStartTicks;
     private long _fpsLastFrameTicks;
+    private TimeSpan _lastHudRenderingTime = TimeSpan.MinValue;
     private double _measuredRenderFps;
     private double _measuredFrameMs;
+    private bool _hudShowingIdle;
 
     // Bottom edge-swipe gesture tracking (right edge is now a click-only button!)
     private Point? _bottomEdgeStart;
@@ -1119,6 +1121,7 @@ public partial class MainWindow : Window
                     FillBehavior = FillBehavior.HoldEnd
                 };
                 // Run at active monitor's native refresh rate (30Hz–240Hz+ continuous, time-driven — never locked to 60!)
+                HighResFramePacer.PulseActivityBoost(600);
                 int nativeHz = Math.Clamp(SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz, 24, 360);
                 Timeline.SetDesiredFrameRate(slideIn, nativeHz);
                 Timeline.SetDesiredFrameRate(fadeIn, nativeHz);
@@ -1200,6 +1203,7 @@ public partial class MainWindow : Window
             EasingFunction = easeOut,
             FillBehavior = FillBehavior.HoldEnd
         };
+        HighResFramePacer.PulseActivityBoost(600);
         int hideNativeHz = Math.Clamp(SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz, 24, 360);
         Timeline.SetDesiredFrameRate(slideOut, hideNativeHz);
         Timeline.SetDesiredFrameRate(fadeOut, hideNativeHz);

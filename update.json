@@ -1,25 +1,25 @@
 {
-    "version":  "1.12.01-20261230",
-    "tag":  "v1.12.01-20261230",
-    "publishedAt":  "2026-12-30T11:47:14+08:00",
-    "releasePageUrl":  "https://github.com/HSzkuu/OhiBoard/releases/tag/v1.12.01-20261230",
-    "notes":  "• 修复更新检查边界问题：仅在选择「自定义镜像」时启用自定义源，「GitHub 直连」严格直连官方源；自动模式改为 8 秒总超时内的有限并发多源竞速并取最高版本号，彻底消除单个代理缓存滞后误报\n• 板书文件库升级为两阶段渐进懒加载（500 份文件也能毫秒级出屏，后台分批水合封面与页数）\n• 左下角性能状态栏新增 P99 帧时间、最大 UI 阻塞与 GC Gen0/1/2 次数展示；退出保存与更新/文件库异常全面接入日志记录\n• 代码架构整理：将核心大文件按职责拆分为清晰 partial class 模块（零行为变更，长期更易维护）",
+    "version":  "1.12.02-20261230",
+    "tag":  "v1.12.02-20261230",
+    "publishedAt":  "2026-12-30T11:59:44+08:00",
+    "releasePageUrl":  "https://github.com/HSzkuu/OhiBoard/releases/tag/v1.12.02-20261230",
+    "notes":  "• 高刷屏真 VSync 帧率解锁（HighResFramePacer）：书写/擦除/拖拽/过渡动画期间在 \u003e65Hz 屏幕上按需启用 1ms 高精度时钟，打破 Windows 默认 15.625ms (64Hz) 截断，严格贴合 DWM 硬件 VSync 防撕裂，静止 1.5s 后自动归还系统省电\n• 修复左下角性能状态栏：按 RenderingTime 帧去重，静止无操作时清晰显示「静止省电 · NHz VSync 就绪」，不再在 60 左右空转晃动或污染 P99 统计\n• 升级设备性能检测 GPU 合成测速：直接基于 DwmFlush() 实测真实硬件 VSync 帧率（144Hz 屏实测 144.2 FPS / 6.94ms）",
     "setup":  {
-                  "fileName":  "OhiBoard-Setup-1.12.01-20261230.exe",
-                  "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.12.01-20261230/OhiBoard-Setup-1.12.01-20261230.exe",
-                  "sizeBytes":  78326784,
-                  "sha256":  "5ed96cd51e1dcb3c2ff430981e8b1604d3d4d27dbb10139587e650dcb3a8ab07"
+                  "fileName":  "OhiBoard-Setup-1.12.02-20261230.exe",
+                  "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.12.02-20261230/OhiBoard-Setup-1.12.02-20261230.exe",
+                  "sizeBytes":  78332928,
+                  "sha256":  "377128b83e9ec80630a17918f701dbdb1286682c04b0425578725265c5e12799"
               },
     "portable":  {
-                     "fileName":  "OhiBoard-Portable-1.12.01-20261230-win-x64.zip",
-                     "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.12.01-20261230/OhiBoard-Portable-1.12.01-20261230-win-x64.zip",
-                     "sizeBytes":  75003282,
-                     "sha256":  "9d0bbcba6987e28d047dbdb675130987975f9307ef319a67e8eb331beb39c9de"
+                     "fileName":  "OhiBoard-Portable-1.12.02-20261230-win-x64.zip",
+                     "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.12.02-20261230/OhiBoard-Portable-1.12.02-20261230-win-x64.zip",
+                     "sizeBytes":  75009878,
+                     "sha256":  "a59b243b1d41c1407ca08c88fc5e654600755a9c0bb2e1ef7e5d944ca61f417d"
                  },
     "singleFile":  {
-                       "fileName":  "OhiBoard-SingleFile-1.12.01-20261230-win-x64.exe",
-                       "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.12.01-20261230/OhiBoard-SingleFile-1.12.01-20261230-win-x64.exe",
-                       "sizeBytes":  65689382,
-                       "sha256":  "e71d8fb5ab10e900d79cea6f33e620db5b59b977cc572420a5183d2f4a66eced"
+                       "fileName":  "OhiBoard-SingleFile-1.12.02-20261230-win-x64.exe",
+                       "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.12.02-20261230/OhiBoard-SingleFile-1.12.02-20261230-win-x64.exe",
+                       "sizeBytes":  65691159,
+                       "sha256":  "60ddb367baf60a2bb52a458dfbdcf33b93c86e8ebfc3b14e07d1195bcccf7b68"
                    }
 }

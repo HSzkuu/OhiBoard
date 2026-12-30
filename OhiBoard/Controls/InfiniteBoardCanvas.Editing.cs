@@ -269,6 +269,7 @@ public sealed partial class InfiniteBoardCanvas
     /// </summary>
     private void EraseAtScreenPoint(Point screenPt, double radiusPx, EraseSession session)
     {
+        MarkCanvasActive();
         long t0 = Stopwatch.GetTimestamp();
         Point worldPt = ScreenToWorld(screenPt);
         Point prevWorld = session.LastWorldPoint ?? worldPt;

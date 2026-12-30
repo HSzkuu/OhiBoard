@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.12.01-20261230",
+    [string]$Version = "1.12.02-20261230",
     [string]$PluginVersion = "1.2.0",
     [string]$DotnetExe = "C:\Users\HShiz\AppData\Local\Microsoft\dotnet-sdk10\dotnet.exe"
 )
@@ -103,10 +103,9 @@ $manifest = [ordered]@{
     publishedAt = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ssK")
     releasePageUrl = "https://github.com/HSzkuu/OhiBoard/releases/tag/$tag"
     notes = @"
-• 修复更新检查边界问题：仅在选择「自定义镜像」时启用自定义源，「GitHub 直连」严格直连官方源；自动模式改为 8 秒总超时内的有限并发多源竞速并取最高版本号，彻底消除单个代理缓存滞后误报
-• 板书文件库升级为两阶段渐进懒加载（500 份文件也能毫秒级出屏，后台分批水合封面与页数）
-• 左下角性能状态栏新增 P99 帧时间、最大 UI 阻塞与 GC Gen0/1/2 次数展示；退出保存与更新/文件库异常全面接入日志记录
-• 代码架构整理：将核心大文件按职责拆分为清晰 partial class 模块（零行为变更，长期更易维护）
+• 高刷屏真 VSync 帧率解锁（HighResFramePacer）：书写/擦除/拖拽/过渡动画期间在 >65Hz 屏幕上按需启用 1ms 高精度时钟，打破 Windows 默认 15.625ms (64Hz) 截断，严格贴合 DWM 硬件 VSync 防撕裂，静止 1.5s 后自动归还系统省电
+• 修复左下角性能状态栏：按 RenderingTime 帧去重，静止无操作时清晰显示「静止省电 · NHz VSync 就绪」，不再在 60 左右空转晃动或污染 P99 统计
+• 升级设备性能检测 GPU 合成测速：直接基于 DwmFlush() 实测真实硬件 VSync 帧率（144Hz 屏实测 144.2 FPS / 6.94ms）
 "@
     setup = Build-AssetEntry $setupDst
     portable = Build-AssetEntry $portableZip

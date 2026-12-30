@@ -79,8 +79,15 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     public double LastLiveFlushMs { get; private set; }
     public double LastCommitMs { get; private set; }
     public double LastEraserMs { get; private set; }
+    public long LastActivityTicks { get; private set; }
     private volatile int _liveStrokeCount;
     public bool IsActivelyWriting => _liveStrokeCount > 0;
+
+    private void MarkCanvasActive()
+    {
+        LastActivityTicks = Stopwatch.GetTimestamp();
+        HighResFramePacer.PulseActivityBoost();
+    }
     public bool IsCommittedGpuCacheActive => _activeCachedBuckets > 0;
     public int ActiveGpuBucketCount => _activeCachedBuckets;
     public double CommittedCacheScale => _lastBucketCacheScale;
@@ -397,6 +404,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     private void OnViewportTransformChanged()
     {
+        MarkCanvasActive();
         UpdateWorldTransformNow();
         if (_page.Pattern != BackgroundPattern.None)
         {
@@ -1096,6 +1104,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         var state = new LiveStrokeState(stroke, singleOnly);
         _liveStates[stroke] = state;
         _liveStrokeCount = _liveStates.Count;
+        MarkCanvasActive();
         _liveSegmentsLayer.Children.Add(state.Container);
         // Flush initial pen-down dot synchronously (0ms queue delay for immediate tactile feedback!)
         _dirtyLive = false;
@@ -1122,6 +1131,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         if (_liveStates.TryGetValue(stroke, out var state))
         {
             state.Dirty = true;
+            MarkCanvasActive();
             long now = Stopwatch.GetTimestamp();
             // Flush live ink synchronously on input thread (rate adapts to monitor Hz & CPU tier) so WPF MIL picks it up
             // in the CURRENT VSync frame instead of waiting for next DispatcherPriority.Render
