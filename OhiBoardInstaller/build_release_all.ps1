@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.13.00-20261230",
+    [string]$Version = "1.14.00-20261230",
     [string]$PluginVersion = "1.2.0",
     [string]$DotnetExe = "C:\Users\HShiz\AppData\Local\Microsoft\dotnet-sdk10\dotnet.exe"
 )
@@ -103,9 +103,9 @@ $manifest = [ordered]@{
     publishedAt = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ssK")
     releasePageUrl = "https://github.com/HSzkuu/OhiBoard/releases/tag/$tag"
     notes = @"
-• 路线 A 重大引擎升级 — 原生 Direct2D 1.1 + Direct3D 11 零拷贝 GPU 白板画布引擎（支持「自动 / Direct2D GPU / WPF 兼容模式」双后端一键切换与自动安全回退）
-• 零 WPF 视觉树膨胀、恒定显存占用（21–96 MB，万笔/五万笔均不涨显存）：落笔 O(1) GPU 增量追加（~0.2ms）、擦橡皮 O(1) 剪裁脏区局部重绘彻底消灭整块重光栅化卡顿、写满漫游硬件 DMA CopyFromBitmap 滚屏 + 边缘窄条补画、平滑缩放 0.6ms GPU 硬件缩放预览 + 停稳高清矢量重绘
-• 完整还原全部 6 种笔刷（单线/钢笔/毛笔/粉笔/铅笔/虚线）、荧光笔与 4 种几何图形，并兼容全配置（Intel UHD 核显 / Arc / AMD / NVIDIA，Win10 2019–Win11）
+• 全新智能识纸与任意角度自动摆正：集成开源离线 AI 模型（DocAligner + PaddleOCR 文档方向识别），支持 0°–360° 任意歪斜/倒置试卷自动精准对齐与满屏居中
+• Direct2D 渲染深度优化：双缓冲渐进清晰重绘与合并帧提交，显著降低核显设备缩放卡顿与落笔延迟
+• 稳定性与底层性能升级：默认启用轻量性能自适应调度（支持 29.97Hz–240Hz+ 全刷新率）、异步防阻塞退出保存、O(1) 橡皮擦除与大板书零卡顿保存、压测隔离真实自动备份
 "@
     setup = Build-AssetEntry $setupDst
     portable = Build-AssetEntry $portableZip

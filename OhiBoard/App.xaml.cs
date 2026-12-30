@@ -1,5 +1,6 @@
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Windows;
 using System.Windows.Media;
@@ -32,6 +33,29 @@ public partial class App : Application
                 }
             }
             return null;
+        };
+
+        // Resolve native third-party DLLs (e.g. onnxruntime.dll) from sibling libs\ so root stays 100% DLL-free!
+        AssemblyLoadContext.Default.ResolvingUnmanagedDll += (_, dllName) =>
+        {
+            if (string.IsNullOrEmpty(dllName)) return IntPtr.Zero;
+            string file = dllName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? dllName : dllName + ".dll";
+            string baseDir = AppContext.BaseDirectory;
+            string[] candidates =
+            [
+                Path.Combine(baseDir, "..", "libs", file),
+                Path.Combine(baseDir, "libs", file),
+                Path.Combine(baseDir, "..", "libs", "runtimes", "win-x64", "native", file),
+                Path.Combine(baseDir, "runtimes", "win-x64", "native", file)
+            ];
+            foreach (string c in candidates)
+            {
+                if (File.Exists(c) && NativeLibrary.TryLoad(Path.GetFullPath(c), out IntPtr handle))
+                {
+                    return handle;
+                }
+            }
+            return IntPtr.Zero;
         };
     }
 

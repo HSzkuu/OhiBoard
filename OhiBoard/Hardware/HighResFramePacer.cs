@@ -19,14 +19,16 @@ public static class HighResFramePacer
     private static bool _timerBoostEnabled;
     private static long _activityExpireTicks;
     private static Timer? _releaseTimer;
-    private static volatile bool _isHighRefreshDisplay = SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz > 65;
+    private static volatile bool _isHighRefreshDisplay = SystemPerformanceProfiler.ActiveDisplay.ExactHz > 65.0;
 
     public static bool IsHighRefreshDisplay => _isHighRefreshDisplay;
     public static bool IsBoostActive => _timerBoostEnabled;
 
-    public static void UpdateDisplayRefreshRate(int refreshRateHz)
+    public static void UpdateDisplayRefreshRate(int refreshRateHz) => UpdateDisplayRefreshRate((double)refreshRateHz);
+
+    public static void UpdateDisplayRefreshRate(double refreshRateHz)
     {
-        bool high = refreshRateHz > 65;
+        bool high = refreshRateHz > 65.0;
         _isHighRefreshDisplay = high;
         if (!high)
         {

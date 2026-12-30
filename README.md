@@ -9,14 +9,14 @@
 
   <p>
     <a href="https://github.com/HSzkuu/OhiBoard/releases/latest">
-      <img src="https://img.shields.io/badge/release-v1.12.02--20261230-2563EB?style=flat-square&logo=github" alt="Release v1.12.02-20261230" />
+      <img src="https://img.shields.io/badge/release-v1.14.00--20261230-2563EB?style=flat-square&logo=github" alt="Release v1.14.00-20261230" />
     </a>
     <img src="https://img.shields.io/badge/.NET-10.0%20ReadyToRun-512BD4?style=flat-square&logo=dotnet" alt=".NET 10" />
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows" alt="Windows x64" />
     <img src="https://img.shields.io/badge/Adaptive-720p~4K%20%7C%2030~240Hz%2B-16A34A?style=flat-square" alt="All-Config Adaptive" />
     <img src="https://img.shields.io/badge/ClassIsland-2.0%20%2F%202.1%20Compatible-0EA5E9?style=flat-square" alt="ClassIsland 2.x" />
     <a href="LICENSE">
-      <img src="https://img.shields.io/badge/License-MIT-64748B?style=flat-square" alt="MIT License" />
+      <img src="https://img.shields.io/badge/License-Apache%202.0-2563EB?style=flat-square" alt="Apache-2.0 License" />
     </a>
   </p>
 
@@ -132,4 +132,8 @@ dotnet build samples\OhiBoard.SamplePlugin\OhiBoard.SamplePlugin.csproj -c Relea
 
 ## 📄 开源协议
 
-本项目基于 [**MIT License**](LICENSE) 开源；内置矢量图标来自 [Lucide Icons](https://lucide.dev)（ISC/MIT License）。
+本项目基于 [**Apache License 2.0**](LICENSE) 开源；内置开源组件与模型归属：
+- 矢量图标：[Lucide Icons](https://lucide.dev)（ISC / MIT License）
+- 离线智能识纸四角定位模型：[DocsaidLab/DocAligner](https://github.com/DocsaidLab/DocAligner)（Apache-2.0 License）
+- 离线文档方向分类模型：[PaddleOCR PP-LCNet_x1_0_doc_ori](https://github.com/PaddlePaddle/PaddleOCR)（Apache-2.0 License）
+- 本地推理引擎：[ONNX Runtime](https://github.com/microsoft/onnxruntime)（MIT License）

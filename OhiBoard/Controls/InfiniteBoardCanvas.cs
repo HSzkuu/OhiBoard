@@ -80,6 +80,10 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     private bool _d2dProgressivePumpScheduled;
     private Rect _pendingD2DEraseDirtyWorld = Rect.Empty;
     private long _renderOrderCounter;
+    private double _cachedDpiScale = 1.0;
+
+    // O(1) index map for _page.Strokes so eraser swap-remove NEVER executes O(n) List.IndexOf!
+    private readonly Dictionary<StrokeItem, int> _strokeIndexMap = new();
 
     // Retained 1:1 visual map + Spatial Tile GPU BitmapCache (1024x1024 world tiles, hard VRAM cap!)
     // + tiny uncached Hot-Tail buffer (<=16 recent strokes) for 0.03ms pen-up commits + Spatial Hash Grid!
@@ -176,12 +180,60 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         _d2dRenderer = null;
     }
 
+    private void RebuildStrokeIndexMap()
+    {
+        _strokeIndexMap.Clear();
+        var strokes = _page.Strokes;
+        for (int i = 0; i < strokes.Count; i++)
+        {
+            _strokeIndexMap[strokes[i]] = i;
+        }
+    }
+
+    private void AddPageStrokeO1(StrokeItem s)
+    {
+        int idx = _page.Strokes.Count;
+        _page.Strokes.Add(s);
+        _strokeIndexMap[s] = idx;
+    }
+
+    private bool RemovePageStrokeO1(StrokeItem s)
+    {
+        if (!_strokeIndexMap.TryGetValue(s, out int idx)
+            || idx < 0
+            || idx >= _page.Strokes.Count
+            || !ReferenceEquals(_page.Strokes[idx], s))
+        {
+            RebuildStrokeIndexMap();
+            if (!_strokeIndexMap.TryGetValue(s, out idx)) return false;
+        }
+        int lastIdx = _page.Strokes.Count - 1;
+        if (idx != lastIdx)
+        {
+            var moved = _page.Strokes[lastIdx];
+            _page.Strokes[idx] = moved;
+            _strokeIndexMap[moved] = idx;
+        }
+        _page.Strokes.RemoveAt(lastIdx);
+        _strokeIndexMap.Remove(s);
+        _page.MarkStructuralMutation();
+        return true;
+    }
+
+    private double ComputeD2DRebuildStepBudgetMs()
+    {
+        double hz = SystemPerformanceProfiler.ActiveDisplay.ExactHz;
+        if (hz >= 120.0) return 2.5;
+        if (hz >= 75.0) return 3.2;
+        if (hz <= 35.0) return 6.0;
+        return 4.0;
+    }
+
     private bool EnsureD2DSurfaceReady()
     {
         if (!_d2dBackendActive || _d2dRenderer == null) return false;
         if (ActualWidth < 16 || ActualHeight < 16) return false;
-        double dpiScale = 1.0;
-        try { dpiScale = VisualTreeHelper.GetDpi(this).DpiScaleX; } catch { }
+        double dpiScale = _cachedDpiScale > 0.5 ? _cachedDpiScale : 1.0;
 
         if (!_d2dRenderer.EnsureSurface(ActualWidth, ActualHeight, dpiScale, _tuning))
         {
@@ -219,7 +271,18 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
                 if (EnsureD2DSurfaceReady())
                 {
                     _d2dLastZoom = _page.Zoom;
-                    _d2dRenderer!.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom);
+                    // Double-buffered time-budgeted progressive rebuild into _scratchBitmap (0 extra VRAM!):
+                    // Keeps existing complete zoomed visual on screen until atomic swap -> ZERO blanking, ZERO spikes!
+                    _d2dRenderer!.RebuildViewport(
+                        _spatialIndex,
+                        _page.Strokes,
+                        _page.OffsetX,
+                        _page.OffsetY,
+                        _page.Zoom,
+                        allowProgressive: true,
+                        keepCurrentVisualWhileRebuilding: true,
+                        stepBudgetMs: ComputeD2DRebuildStepBudgetMs());
+                    ScheduleD2DProgressivePump();
                 }
             };
         }
@@ -235,7 +298,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         {
             _d2dProgressivePumpScheduled = false;
             if (!IsDirect2DBackendActive || _d2dRenderer == null || !_d2dRenderer.HasPendingProgressiveRebuild) return;
-            if (_d2dRenderer.StepProgressiveRebuild(900))
+            if (_d2dRenderer.StepProgressiveRebuild(_spatialIndex, ComputeD2DRebuildStepBudgetMs()))
             {
                 ScheduleD2DProgressivePump();
             }
@@ -251,7 +314,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         {
             if (!_d2dRenderer!.InvalidateDirtyWorldRect(dirty, _spatialIndex, _page.OffsetX, _page.OffsetY, _page.Zoom))
             {
-                _d2dRenderer.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom, allowProgressive: true);
+                _d2dRenderer.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom, allowProgressive: true, keepCurrentVisualWhileRebuilding: true, stepBudgetMs: ComputeD2DRebuildStepBudgetMs());
                 ScheduleD2DProgressivePump();
             }
         }
@@ -578,13 +641,29 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         Stylus.SetIsTapFeedbackEnabled(this, false);
         Stylus.SetIsTouchFeedbackEnabled(this, false);
 
+        Loaded += (_, _) =>
+        {
+            try { _cachedDpiScale = VisualTreeHelper.GetDpi(this).DpiScaleX; } catch { }
+        };
         SizeChanged += (_, _) =>
         {
+            try { _cachedDpiScale = VisualTreeHelper.GetDpi(this).DpiScaleX; } catch { }
             _dirtyBg = true;
             _dirtyOverlay = true;
             if (_d2dBackendActive) _dirtyCommittedSync = true;
             ScheduleRender();
         };
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        _cachedDpiScale = newDpi.DpiScaleX > 0.5 ? newDpi.DpiScaleX : 1.0;
+        if (_d2dBackendActive)
+        {
+            _dirtyCommittedSync = true;
+            ScheduleRender();
+        }
     }
 
     private static SolidColorBrush FreezeBrush(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
@@ -1099,6 +1178,10 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             _dirtyLive = false;
             FlushLiveStrokes();
         }
+        if (_d2dBackendActive && _d2dRenderer != null && _d2dRenderer.HasPendingPresent)
+        {
+            _d2dRenderer.FlushPendingPresent();
+        }
         if (_dirtyOverlay)
         {
             _dirtyOverlay = false;
@@ -1338,7 +1421,8 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     public void TestBulkMountStrokes(IReadOnlyList<StrokeItem> strokes)
     {
-        for (int i = 0; i < strokes.Count; i++) _page.Strokes.Add(strokes[i]);
+        for (int i = 0; i < strokes.Count; i++) AddPageStrokeO1(strokes[i]);
+        _page.MarkStructuralMutation();
         SyncCommittedVisualsWithPage();
     }
 
@@ -1474,7 +1558,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             // Single-stroke Redo fast path -> O(1) GPU AppendStroke
             if ((toRemove == null || toRemove.Count == 0) && toAdd != null && toAdd.Count == 1)
             {
-                if (_d2dRenderer!.AppendStroke(toAdd[0], _page.OffsetX, _page.OffsetY, _page.Zoom))
+                if (_d2dRenderer!.AppendStroke(toAdd[0], _page.OffsetX, _page.OffsetY, _page.Zoom, deferPresent: true))
                     return true;
             }
             if (!dirtyWorld.IsEmpty)
@@ -1537,6 +1621,8 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         if (_page.UndoStack.Count == 0) return;
         var act = _page.UndoStack.Pop();
         act.Undo(_page);
+        _page.MarkStructuralMutation();
+        RebuildStrokeIndexMap();
         _page.RedoStack.Push(act);
         if (_selectedImage != null && !_page.Images.Contains(_selectedImage))
             _selectedImage = null;
@@ -1555,6 +1641,8 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         if (_page.RedoStack.Count == 0) return;
         var act = _page.RedoStack.Pop();
         act.Redo(_page);
+        _page.MarkStructuralMutation();
+        RebuildStrokeIndexMap();
         _page.UndoStack.Push(act);
         if (!TryApplyIncrementalUndoRedoVisuals(act, isUndo: false))
         {
@@ -1571,7 +1659,9 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         if (_page.Strokes.Count == 0 && _page.Images.Count == 0) return;
         var action = new ClearPageAction(_page.Strokes, _page.Images);
         _page.Strokes.Clear();
+        _strokeIndexMap.Clear();
         _page.Images.Clear();
+        _page.MarkStructuralMutation();
         _selectedImage = null;
         _page.PushUndo(action);
         ClearCommittedStrokeVisuals();
@@ -1584,13 +1674,26 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     public void AddStrokeProgrammatically(StrokeItem stroke)
     {
         if (stroke == null || stroke.Points.Count == 0) return;
-        stroke.RecomputeBounds();
-        stroke.CachedGeometry = BuildStrokeGeometry(stroke);
-        _page.Strokes.Add(stroke);
+        stroke.EnsureBoundsReady();
+        stroke.GetOrCreateSnapshotChunks();
+        if (stroke.RenderOrder == 0) stroke.RenderOrder = ++_renderOrderCounter;
+        AddPageStrokeO1(stroke);
         _page.PushUndo(new AddStrokeAction(stroke));
 
-        var committedDv = CreateCommittedStrokeVisual(stroke);
-        MountStrokeIntoLastBucket(stroke, committedDv);
+        if (_d2dBackendActive && EnsureD2DSurfaceReady())
+        {
+            _spatialIndex.Insert(stroke);
+            if (_d2dRenderer!.AppendStroke(stroke, _page.OffsetX, _page.OffsetY, _page.Zoom, deferPresent: true))
+                ScheduleRender();
+            else
+                _d2dRenderer.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom);
+        }
+        else
+        {
+            stroke.CachedGeometry = BuildStrokeGeometry(stroke);
+            var committedDv = CreateCommittedStrokeVisual(stroke);
+            MountStrokeIntoLastBucket(stroke, committedDv);
+        }
         DocumentChanged?.Invoke();
     }
 
@@ -1852,6 +1955,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     private void SyncCommittedVisualsWithPage()
     {
+        RebuildStrokeIndexMap();
         if (_d2dBackendActive && EnsureD2DSurfaceReady())
         {
             _d2dZoomRebuildTimer?.Stop();
@@ -1866,13 +1970,9 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             }
             _spatialIndex.Rebuild(_page.Strokes);
             _d2dLastZoom = _page.Zoom;
-            if (!_d2dRenderer!.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom, allowProgressive: true))
+            if (!_d2dRenderer!.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom, allowProgressive: false))
             {
                 DisableD2DBackendAndFallbackToWpf();
-            }
-            else
-            {
-                ScheduleD2DProgressivePump();
             }
             return;
         }
@@ -2045,17 +2145,19 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
                 continue;
             }
 
-            // Chunk completed sections: in Direct2D GPU mode, stream completed 64-pt chunks directly to GPU VRAM
-            // so even a 40,000-pt marathon stroke commits on pen-up in <0.5ms instead of 38ms!
+            // Chunk completed sections: in Direct2D GPU mode, stream completed chunks directly to GPU VRAM
+            // with deferred presentation coalesced to ONE D3DImage.Lock() per VSync frame!
             bool streamToD2D = IsDirect2DBackendActive && _d2dRenderer != null;
+            bool d2dChunkAppended = false;
             while (total - state.CommittedChunkEndIndex > LiveChunkSize + 8)
             {
                 int chunkStart = state.CommittedChunkEndIndex;
                 int chunkEnd = chunkStart + LiveChunkSize;
-                if (streamToD2D && _d2dRenderer!.AppendStrokeRange(s, chunkStart, chunkEnd, _page.OffsetX, _page.OffsetY, _page.Zoom))
+                if (streamToD2D && _d2dRenderer!.AppendStrokeRange(s, chunkStart, chunkEnd, _page.OffsetX, _page.OffsetY, _page.Zoom, deferPresent: true))
                 {
                     state.D2DStreamedEndIndex = chunkEnd;
                     state.CommittedChunkEndIndex = chunkEnd;
+                    d2dChunkAppended = true;
                 }
                 else
                 {
@@ -2069,6 +2171,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
                     state.CommittedChunkEndIndex = chunkEnd;
                 }
             }
+            if (d2dChunkAppended) ScheduleRender();
 
             using (DrawingContext dc = state.ActiveTailVisual.RenderOpen())
             {
@@ -2079,7 +2182,8 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
         long t1 = Stopwatch.GetTimestamp();
         LastLiveFlushMs = (t1 - t0) * InvTimestampFreqMs;
-        if (OhiBoardPerfMonitor.Enabled) OhiBoardPerfMonitor.RecordLiveFlush(LastLiveFlushMs);
+        if (OhiBoardPerfMonitor.LightweightSamplingEnabled || OhiBoardPerfMonitor.Enabled)
+            OhiBoardPerfMonitor.RecordLiveFlush(LastLiveFlushMs);
         if (OhiBoardDebugLogger.Enabled && OhiBoardDebugLogger.LogInkEvents &&
             (t1 - _lastInkMoveLogTicks >= MinInkMoveLogTicks || LastLiveFlushMs >= 4.0))
         {

@@ -31,6 +31,7 @@ public partial class MainWindow
     private void ApplyAllSettingsLive()
     {
         OhiBoardDebugLogger.Configure(_settings);
+        OhiBoardPerfMonitor.LightweightSamplingEnabled = true;
         OhiBoardPerfMonitor.SetEnabled(_settings.DebugShowPerfHud || _settings.EnableDebugLogging);
         var tuning = _perfScheduler.ApplyDegradation(SystemPerformanceProfiler.ResolveTuningPlan(_settings));
         BoardCanvas.SetInkRenderBackend(_settings.InkRenderBackend);
@@ -79,22 +80,46 @@ public partial class MainWindow
 
         if (enabled && !_fpsHookAttached)
         {
-            _fpsRenderFrames = 0;
-            _fpsWindowStartTicks = Stopwatch.GetTimestamp();
-            _fpsLastFrameTicks = _fpsWindowStartTicks;
-            _lastHudRenderingTime = TimeSpan.MinValue;
-            _measuredRenderFps = 0;
-            _measuredFrameMs = 0;
-            _hudShowingIdle = true;
-            CompositionTarget.Rendering += OnPerfHudCompositionRendering;
-            _fpsHookAttached = true;
+            AttachFrameSamplerHook();
             RefreshPerfHudText();
         }
-        else if (!enabled && _fpsHookAttached)
+        else if (!enabled && _fpsHookAttached && _hudShowingIdle)
         {
-            CompositionTarget.Rendering -= OnPerfHudCompositionRendering;
-            _fpsHookAttached = false;
+            DetachFrameSamplerHook();
         }
+    }
+
+    private void AttachFrameSamplerHook()
+    {
+        if (_fpsHookAttached) return;
+        _fpsRenderFrames = 0;
+        _fpsWindowStartTicks = Stopwatch.GetTimestamp();
+        _fpsLastFrameTicks = _fpsWindowStartTicks;
+        _lastHudRenderingTime = TimeSpan.MinValue;
+        _measuredRenderFps = 0;
+        _measuredFrameMs = 0;
+        _hudShowingIdle = !_settings.DebugShowPerfHud ? false : true;
+        CompositionTarget.Rendering += OnPerfHudCompositionRendering;
+        _fpsHookAttached = true;
+    }
+
+    private void DetachFrameSamplerHook()
+    {
+        if (!_fpsHookAttached) return;
+        CompositionTarget.Rendering -= OnPerfHudCompositionRendering;
+        _fpsHookAttached = false;
+    }
+
+    /// <summary>
+    /// On-demand active frame sampling: attaches CompositionTarget.Rendering ONLY during active writing,
+    /// panning, camera streaming, or transitions so RuntimePerformanceScheduler works by default even with
+    /// Debug HUD OFF, then automatically detaches after 1.2s of inactivity for 0% idle CPU overhead!
+    /// </summary>
+    private void EnsureLightweightFrameSamplerAttached()
+    {
+        if (_fpsHookAttached || _realStressRunning || _isExitFlushInProgress || _isExitFlushComplete) return;
+        if (!OhiBoardPerfMonitor.LightweightSamplingEnabled && !_settings.DebugShowPerfHud) return;
+        AttachFrameSamplerHook();
     }
 
     private void UpdatePerfHudLayout()
@@ -148,9 +173,9 @@ public partial class MainWindow
                 if (_fpsLastFrameTicks > 0)
                 {
                     double frameMs = (now - _fpsLastFrameTicks) * 1000.0 / Stopwatch.Frequency;
-                    if (frameMs > 0.1 && frameMs < 2000.0)
+                    if (frameMs > 0.1 && frameMs < 10000.0)
                     {
-                        OhiBoardPerfMonitor.RecordFrameTime(frameMs);
+                        OhiBoardPerfMonitor.RecordFrameTime(frameMs, SystemPerformanceProfiler.ActiveDisplay.FrameBudgetMs);
                     }
                 }
                 _fpsLastFrameTicks = now;
@@ -158,6 +183,13 @@ public partial class MainWindow
         }
         else
         {
+            // When Debug HUD is OFF, detach immediately on idle so idle whiteboard CPU stays < 1% (0 VSync wakeups)!
+            if (!_settings.DebugShowPerfHud)
+            {
+                _hudShowingIdle = true;
+                DetachFrameSamplerHook();
+                return;
+            }
             if (!_hudShowingIdle)
             {
                 _hudShowingIdle = true;
@@ -178,6 +210,8 @@ public partial class MainWindow
             return;
         }
 
+        if (!_settings.DebugShowPerfHud) return;
+
         // Short 200ms active sampling window so 220ms 144Hz transitions & 150ms smooth zooms report true native FPS!
         double sec = (now - _fpsWindowStartTicks) / (double)Stopwatch.Frequency;
         if (sec >= 0.20)
@@ -196,20 +230,21 @@ public partial class MainWindow
         DebugPerfHud.Visibility = Visibility.Visible;
         var activeCanvas = _cameraVisible ? CameraStage.CamInkCanvas : BoardCanvas;
         int strokes = activeCanvas.Page.Strokes.Count;
-        int nativeHz = SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz;
+        var disp = SystemPerformanceProfiler.ActiveDisplay;
+        string hzLabel = disp.RefreshRateLabel;
         double memMb = Process.GetCurrentProcess().WorkingSet64 / (1024.0 * 1024.0);
         string fpsPart;
         if (_hudShowingIdle && !_cameraVisible)
         {
-            fpsPart = $"静止省电 · {nativeHz}Hz VSync 就绪";
+            fpsPart = $"静止省电 · {hzLabel} VSync 就绪";
         }
         else if (_measuredRenderFps > 0.5)
         {
-            fpsPart = $"{_measuredRenderFps:0} FPS/{nativeHz}Hz VSync ({_measuredFrameMs:0.0}ms)";
+            fpsPart = $"{_measuredRenderFps:0} FPS/{hzLabel} VSync ({_measuredFrameMs:0.0}ms)";
         }
         else
         {
-            fpsPart = $"-- FPS/{nativeHz}Hz VSync";
+            fpsPart = $"-- FPS/{hzLabel} VSync";
         }
         string cacheTag = activeCanvas.IsCommittedGpuCacheActive
             ? $"GPU分桶 {activeCanvas.ActiveGpuBucketCount}×({activeCanvas.CommittedCacheScale:0.0}x)"
@@ -267,7 +302,7 @@ public partial class MainWindow
         if (changed || forceApply)
         {
             var disp = SystemPerformanceProfiler.ActiveDisplay;
-            HighResFramePacer.UpdateDisplayRefreshRate(disp.RefreshRateHz);
+            HighResFramePacer.UpdateDisplayRefreshRate(disp.ExactHz);
             var tuning = _perfScheduler.ApplyDegradation(SystemPerformanceProfiler.ResolveTuningPlan(_settings));
             BoardCanvas.ApplyHardwareTuning(tuning);
             CameraStage.ApplyHardwareTuning(tuning);
@@ -278,13 +313,12 @@ public partial class MainWindow
 
     private void EvaluateRuntimePerformanceScheduler()
     {
-        if (!OhiBoardPerfMonitor.Enabled) return;
-        var frameStats = OhiBoardPerfMonitor.GetFrameTimeStats();
-        var liveStats = OhiBoardPerfMonitor.GetLiveFlushStats();
-        if (frameStats.Count < 10 && liveStats.Count < 5) return;
+        if (!OhiBoardPerfMonitor.LightweightSamplingEnabled || _realStressRunning) return;
+        var win = OhiBoardPerfMonitor.ConsumeSchedulerWindow();
+        if (win.FrameCount < 8 && win.LiveFlushCount < 5) return;
 
-        int hz = SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz;
-        if (_perfScheduler.EvaluateWindow(frameStats.P95Ms, liveStats.P95Ms, hz))
+        double exactHz = SystemPerformanceProfiler.ActiveDisplay.ExactHz;
+        if (_perfScheduler.EvaluateWindow(win.FrameP95Ms, win.LiveFlushP95Ms, exactHz, win.DroppedFrameRatio, win.FrameCount))
         {
             var tuning = _perfScheduler.ApplyDegradation(SystemPerformanceProfiler.ResolveTuningPlan(_settings));
             BoardCanvas.ApplyHardwareTuning(tuning);
@@ -318,6 +352,7 @@ public partial class MainWindow
 
     private void BumpDocumentRevision()
     {
+        if (_stressIsolatingAutoSave) return;
         _documentRevision++;
         if (_currentPageIndex >= 0 && _currentPageIndex < _pages.Count)
         {
@@ -370,6 +405,7 @@ public partial class MainWindow
     /// </summary>
     private async Task TriggerAutoSaveAsync()
     {
+        if (_stressIsolatingAutoSave || _isExitFlushInProgress || _isExitFlushComplete) return;
         if (!_settings.AutoSaveEnabled || _pages.Count == 0) return;
         if (_documentRevision == _lastAutoSavedRevision || !HasAnyDocumentContent()) return;
 
@@ -437,38 +473,62 @@ public partial class MainWindow
         }
     }
 
-    private void FlushFinalAutoSaveOnExit()
+    private async Task CompleteExitSaveAndCloseAsync()
     {
-        if (!_settings.AutoSaveEnabled || _pages.Count == 0) return;
+        bool acquired = false;
         try
         {
-            // Wait up to 4 seconds for any in-flight background save to finish cleanly before exit flush
-            if (!_saveGate.Wait(TimeSpan.FromSeconds(4))) return;
-            try
+            // Non-blocking async wait on UI thread -> any in-flight TriggerAutoSaveAsync continuation completes
+            // immediately with ZERO WPF SynchronizationContext deadlock!
+            acquired = await _saveGate.WaitAsync(TimeSpan.FromSeconds(6));
+            if (acquired && _settings.AutoSaveEnabled && _pages.Count > 0 &&
+                _documentRevision != _lastAutoSavedRevision && HasAnyDocumentContent())
             {
-                if (_documentRevision == _lastAutoSavedRevision || !HasAnyDocumentContent()) return;
                 string autoDir = _settings.ResolveAutoSaveDirectory();
                 string target = Path.Combine(autoDir, _sessionAutoSaveFileName);
                 int maxKeep = Math.Clamp(_settings.AutoSaveMaxKeep, 5, 200);
+                long rev = _documentRevision;
                 var snapshot = OhibDocumentService.CaptureSnapshot(
                     _pages,
                     _currentPageIndex,
                     explicitPreviewThumbnail: null,
                     workspaceConfig: BuildCurrentWorkspaceConfig(),
-                    documentRevision: _documentRevision);
-                OhibDocumentService.WriteSnapshot(target, snapshot);
-                PruneOldAutoSaves(autoDir, maxKeep);
-                _lastAutoSavedRevision = _documentRevision;
-            }
-            finally
-            {
-                _saveGate.Release();
+                    documentRevision: rev);
+                await OhibDocumentService.SaveSnapshotAsync(target, snapshot);
+                await Task.Run(() => PruneOldAutoSaves(autoDir, maxKeep));
+                _lastAutoSavedRevision = Math.Max(_lastAutoSavedRevision, rev);
+                OhiBoardDebugLogger.Log("AUTOSAVE", $"Exit async flush OK rev={rev} strokes={snapshot.TotalStrokes}");
             }
         }
         catch (Exception ex)
         {
-            OhiBoardDebugLogger.LogError("AUTOSAVE", "FlushFinalAutoSaveOnExit failed", ex);
+            OhiBoardDebugLogger.LogError("AUTOSAVE", "CompleteExitSaveAndCloseAsync failed", ex);
         }
+        finally
+        {
+            if (acquired) _saveGate.Release();
+            _isExitFlushComplete = true;
+            _isExitFlushInProgress = false;
+            try { Close(); } catch { }
+        }
+    }
+
+    private void RestoreRealWorkspaceFromStressBackupIfNeeded()
+    {
+        if (!_stressIsolatingAutoSave && _stressSavedPagesBackup == null) return;
+        try { _realStressCts?.Cancel(); } catch { }
+        if (_stressSavedPagesBackup != null)
+        {
+            _pages.Clear();
+            _pages.AddRange(_stressSavedPagesBackup);
+            if (_pages.Count == 0) _pages.Add(new BoardPage());
+            _currentPageIndex = Math.Clamp(_stressSavedPageIndexBackup, 0, _pages.Count - 1);
+            _documentRevision = _stressSavedDocRevBackup;
+            _lastAutoSavedRevision = _stressSavedAutoRevBackup;
+            _currentDocumentPath = _stressSavedDocPathBackup;
+            _stressSavedPagesBackup = null;
+        }
+        _stressIsolatingAutoSave = false;
     }
 
     private static void PruneOldAutoSaves(string autoDir, int maxKeep)
@@ -1155,15 +1215,45 @@ public partial class MainWindow
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        // If closing mid-stress-test, cancel & restore teacher's real workspace BEFORE any exit auto-save!
+        if (_realStressRunning || _stressIsolatingAutoSave)
+        {
+            RestoreRealWorkspaceFromStressBackupIfNeeded();
+        }
+
+        if (!_isExitFlushComplete)
+        {
+            bool hasInFlightSave = _saveGate.CurrentCount == 0;
+            bool hasUnsavedEdits = _settings.AutoSaveEnabled
+                && _pages.Count > 0
+                && _documentRevision != _lastAutoSavedRevision
+                && HasAnyDocumentContent();
+
+            if (hasInFlightSave || hasUnsavedEdits)
+            {
+                e.Cancel = true;
+                if (_isExitFlushInProgress) return;
+                _isExitFlushInProgress = true;
+                _autoSaveTimer.Stop();
+                _autoSaveRetryTimer.Stop();
+                _clockTimer.Stop();
+                DetachFrameSamplerHook();
+                // Hide window immediately so closing feels instant while async flush finishes cleanly
+                try { Visibility = Visibility.Hidden; } catch { }
+                _ = CompleteExitSaveAndCloseAsync();
+                return;
+            }
+            _isExitFlushComplete = true;
+        }
+
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnSystemDisplaySettingsChanged;
         _autoSaveTimer.Stop();
         _autoSaveRetryTimer.Stop();
-        FlushFinalAutoSaveOnExit();
         _clockTimer.Stop();
         _pluginManager.Dispose();
         _settings.Save();
         OhiBoardDebugLogger.Log("SHUTDOWN", "OhiBoard closing cleanly.");
-        ConfigurePerfStatusHud(false);
+        DetachFrameSamplerHook();
         try { _fullscreenReassertCts?.Cancel(); _fullscreenReassertCts?.Dispose(); } catch { }
         HighResFramePacer.Shutdown();
         OhiBoardDebugLogger.FlushAndStop();
@@ -1176,6 +1266,7 @@ public partial class MainWindow
         _uvcMonitor.Dispose();
         BoardCanvas.DisposeGpuResources();
         CameraStage.Dispose();
+        OnnxDocumentVisionEngine.Dispose();
         NativeGpuContext.Instance.Dispose();
     }
 

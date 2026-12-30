@@ -70,9 +70,23 @@ foreach ($loc in @('zh-Hans', 'en')) {
     if (Test-Path $locSrc) { Copy-Item $locSrc (Join-Path $coreDir $loc) -Recurse -Force }
 }
 
-# 3. libs\ -> Third-party / ClassIsland IPC NuGet DLLs (cleanly separated from core!)
+# 3. libs\ -> Third-party / ClassIsland IPC & ONNX Runtime DLLs (cleanly separated from core!)
 Get-ChildItem $srcFdd -Filter '*.dll' | Where-Object { $_.Name -ne 'OhiBoard.dll' } | ForEach-Object {
     Copy-Item $_.FullName $libsDir -Force
+}
+$nativeDir = Join-Path $srcFdd 'runtimes\win-x64\native'
+if (Test-Path $nativeDir) {
+    Get-ChildItem $nativeDir -Filter '*.dll' | ForEach-Object {
+        Copy-Item $_.FullName $libsDir -Force
+    }
+}
+
+# 3b. models\ -> Built-in offline Apache 2.0 ONNX models (DocAligner + PP-LCNet orientation)
+$srcModels = Join-Path $srcFdd 'models'
+if (Test-Path $srcModels) {
+    $modelsDir = Join-Path $stage 'models'
+    New-Item -ItemType Directory -Force -Path $modelsDir | Out-Null
+    Copy-Item (Join-Path $srcModels '*.onnx') $modelsDir -Force
 }
 
 # 4. runtime\ -> Official .NET 10 shared runtime + patched apphost (ZERO DLLs next to OhiBoard.exe!)

@@ -419,8 +419,6 @@ public partial class CameraStageControl
                     _zoom = res.Zoom;
                     _panX = res.PanX;
                     _panY = res.PanY;
-                    Settings.DefaultCameraRotation = _rotation;
-                    Settings.SaveDebounced();
                     ApplyTransform();
                     ToastMessage?.Invoke(res.Message);
                 });

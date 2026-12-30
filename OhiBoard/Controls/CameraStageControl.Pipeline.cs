@@ -424,10 +424,8 @@ public partial class CameraStageControl
                             _zoom = res.Zoom;
                             _panX = res.PanX;
                             _panY = res.PanY;
-                            Settings.DefaultCameraRotation = _rotation;
-                            Settings.SaveDebounced();
                             ApplyTransform();
-                            ToastMessage?.Invoke($"对焦完成，已识别整张纸并满屏适配：旋转 {_rotation:0.#}° · 缩放 {_zoom * 100:0}%");
+                            ToastMessage?.Invoke($"对焦完成，已识别纸张并满屏适配：旋转 {_rotation:0.#}° · 缩放 {_zoom * 100:0}%");
                         });
                     }
                 }

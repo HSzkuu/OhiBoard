@@ -604,13 +604,13 @@ public static class OhiBoardBenchmarkEngine
             }
         }
 
-        PaperAutoFitDetector.DetectAndComputeTransform(frame, w, h, stride, 1920, 1080, 0, false, 220);
+        PaperAutoFitDetector.DetectAndComputeTransform(frame, w, h, stride, 1920, 1080, 0, false, 220, allowAiModels: false);
         var sw = Stopwatch.StartNew();
         const int runs = 6;
         for (int i = 0; i < runs; i++)
         {
             ct.ThrowIfCancellationRequested();
-            PaperAutoFitDetector.DetectAndComputeTransform(frame, w, h, stride, 1920, 1080, 0, false, 220);
+            PaperAutoFitDetector.DetectAndComputeTransform(frame, w, h, stride, 1920, 1080, 0, false, 220, allowAiModels: false);
         }
         sw.Stop();
         return sw.Elapsed.TotalMilliseconds / runs;

@@ -63,6 +63,8 @@ public static class OhibDocumentService
         public int ImageCount { get; set; }
     }
 
+    public const int StrokeSnapshotChunkSize = 1024;
+
     public readonly struct OhibStrokeSnapshot
     {
         public Color Color { get; init; }
@@ -71,7 +73,9 @@ public static class OhibDocumentService
         public BoardTool ShapeKind { get; init; }
         public BrushStyle Brush { get; init; }
         public int TextureSeed { get; init; }
-        public StrokePoint[] Points { get; init; }
+        public long RenderOrder { get; init; }
+        public IReadOnlyList<StrokePoint[]> PointChunks { get; init; }
+        public int PointCount { get; init; }
     }
 
     public sealed class OhibImageSnapshot
@@ -94,7 +98,10 @@ public static class OhibDocumentService
         public required double OffsetX { get; init; }
         public required double OffsetY { get; init; }
         public required double Zoom { get; init; }
-        public required OhibStrokeSnapshot[] Strokes { get; init; }
+        public required IReadOnlyList<OhibStrokeSnapshot[]> StrokeChunks { get; init; }
+        public required int StrokeCount { get; init; }
+        internal StrokeItem? FirstStrokeRef { get; init; }
+        internal StrokeItem? LastStrokeRef { get; init; }
         public required List<OhibImageSnapshot> Images { get; init; }
     }
 
@@ -174,10 +181,12 @@ public static class OhibDocumentService
         {
             var page = pages[pIdx];
 
-            // O(1) page snapshot reuse when page revision & stroke/image counts haven't changed!
-            if (page.CachedPageSnapshot is OhibPageSnapshot cachedPage
+            // O(1) exact page snapshot reuse when page revision & stroke/image counts haven't changed!
+            var cachedPage = page.CachedPageSnapshot as OhibPageSnapshot;
+            if (cachedPage != null
                 && page.CachedSnapshotRevision == page.Revision
-                && cachedPage.Strokes.Length == page.Strokes.Count
+                && page.CachedSnapshotMutationRevision == page.StructuralMutationRevision
+                && cachedPage.StrokeCount == page.Strokes.Count
                 && cachedPage.Images.Count == page.Images.Count
                 && cachedPage.BackgroundColor == page.BackgroundColor
                 && cachedPage.Pattern == page.Pattern
@@ -203,31 +212,109 @@ public static class OhibDocumentService
                 if (imagesStillClean)
                 {
                     pageSnaps.Add(cachedPage);
-                    totalStrokes += cachedPage.Strokes.Length;
+                    totalStrokes += cachedPage.StrokeCount;
                     totalImages += cachedPage.Images.Count;
                     continue;
                 }
             }
 
+            // O(1) Append-Only Chunked Snapshot Fast Path (ZERO LOH allocations even at 50,000 strokes!):
+            // When only new strokes were appended since the last snapshot, reuse all prior 1024-stroke chunks by reference
+            // and copy ONLY the partial tail chunk + newly appended strokes (<0.05ms on UI thread!).
             int sc = page.Strokes.Count;
-            var strokeSnaps = new OhibStrokeSnapshot[sc];
-            int validStrokes = 0;
-            for (int sIdx = 0; sIdx < sc; sIdx++)
+            List<OhibStrokeSnapshot[]> strokeChunks;
+            int validStrokes;
+            bool canAppendReuse = cachedPage != null
+                && page.CachedSnapshotMutationRevision == page.StructuralMutationRevision
+                && sc >= cachedPage.StrokeCount
+                && (cachedPage.StrokeCount == 0
+                    || (ReferenceEquals(page.Strokes[0], cachedPage.FirstStrokeRef)
+                        && ReferenceEquals(page.Strokes[cachedPage.StrokeCount - 1], cachedPage.LastStrokeRef)));
+
+            if (canAppendReuse && cachedPage != null)
             {
-                var s = page.Strokes[sIdx];
-                if (s.Points.Count == 0) continue;
-                strokeSnaps[validStrokes++] = new OhibStrokeSnapshot
+                int prevCount = cachedPage.StrokeCount;
+                if (sc == prevCount)
                 {
-                    Color = s.Color,
-                    BaseThickness = s.BaseThickness,
-                    IsHighlighter = s.IsHighlighter,
-                    ShapeKind = s.ShapeKind,
-                    Brush = s.Brush,
-                    TextureSeed = s.TextureSeed,
-                    Points = s.GetOrCreateSnapshotPoints()
-                };
+                    strokeChunks = new List<OhibStrokeSnapshot[]>(cachedPage.StrokeChunks);
+                    validStrokes = prevCount;
+                }
+                else
+                {
+                    int fullChunks = prevCount / StrokeSnapshotChunkSize;
+                    int prevTailLen = prevCount % StrokeSnapshotChunkSize;
+                    int totalChunksNeeded = (sc + StrokeSnapshotChunkSize - 1) / StrokeSnapshotChunkSize;
+                    strokeChunks = new List<OhibStrokeSnapshot[]>(totalChunksNeeded);
+                    for (int c = 0; c < fullChunks; c++)
+                    {
+                        strokeChunks.Add(cachedPage.StrokeChunks[c]);
+                    }
+
+                    int sIdx = fullChunks * StrokeSnapshotChunkSize;
+                    // Rebuild ONLY the partial tail chunk + any brand new chunks
+                    if (prevTailLen > 0)
+                    {
+                        int newTailLen = Math.Min(StrokeSnapshotChunkSize, sc - sIdx);
+                        var tailArr = new OhibStrokeSnapshot[newTailLen];
+                        Array.Copy(cachedPage.StrokeChunks[fullChunks], 0, tailArr, 0, prevTailLen);
+                        int w = prevTailLen;
+                        for (int k = prevCount; k < sIdx + newTailLen; k++)
+                        {
+                            var s = page.Strokes[k];
+                            if (s.Points.Count == 0) continue;
+                            tailArr[w++] = BuildStrokeSnapshot(s);
+                        }
+                        if (w != newTailLen) Array.Resize(ref tailArr, w);
+                        if (tailArr.Length > 0) strokeChunks.Add(tailArr);
+                        sIdx += newTailLen;
+                    }
+
+                    while (sIdx < sc)
+                    {
+                        int take = Math.Min(StrokeSnapshotChunkSize, sc - sIdx);
+                        var chunk = new OhibStrokeSnapshot[take];
+                        int w = 0;
+                        for (int k = 0; k < take; k++)
+                        {
+                            var s = page.Strokes[sIdx + k];
+                            if (s.Points.Count == 0) continue;
+                            chunk[w++] = BuildStrokeSnapshot(s);
+                        }
+                        if (w != take) Array.Resize(ref chunk, w);
+                        if (chunk.Length > 0) strokeChunks.Add(chunk);
+                        sIdx += take;
+                    }
+
+                    validStrokes = 0;
+                    for (int c = 0; c < strokeChunks.Count; c++) validStrokes += strokeChunks[c].Length;
+                }
             }
-            if (validStrokes != sc) Array.Resize(ref strokeSnaps, validStrokes);
+            else
+            {
+                int chunkCount = (sc + StrokeSnapshotChunkSize - 1) / StrokeSnapshotChunkSize;
+                strokeChunks = new List<OhibStrokeSnapshot[]>(Math.Max(1, chunkCount));
+                validStrokes = 0;
+                int sIdx = 0;
+                while (sIdx < sc)
+                {
+                    int take = Math.Min(StrokeSnapshotChunkSize, sc - sIdx);
+                    var chunk = new OhibStrokeSnapshot[take];
+                    int w = 0;
+                    for (int k = 0; k < take; k++)
+                    {
+                        var s = page.Strokes[sIdx + k];
+                        if (s.Points.Count == 0) continue;
+                        chunk[w++] = BuildStrokeSnapshot(s);
+                    }
+                    if (w != take) Array.Resize(ref chunk, w);
+                    if (chunk.Length > 0)
+                    {
+                        strokeChunks.Add(chunk);
+                        validStrokes += chunk.Length;
+                    }
+                    sIdx += take;
+                }
+            }
             totalStrokes += validStrokes;
 
             var imgSnaps = new List<OhibImageSnapshot>(page.Images.Count);
@@ -266,11 +353,15 @@ public static class OhibDocumentService
                 OffsetX = page.OffsetX,
                 OffsetY = page.OffsetY,
                 Zoom = page.Zoom,
-                Strokes = strokeSnaps,
+                StrokeChunks = strokeChunks,
+                StrokeCount = validStrokes,
+                FirstStrokeRef = sc > 0 ? page.Strokes[0] : null,
+                LastStrokeRef = sc > 0 ? page.Strokes[sc - 1] : null,
                 Images = imgSnaps
             };
             page.CachedPageSnapshot = pageSnap;
             page.CachedSnapshotRevision = page.Revision;
+            page.CachedSnapshotMutationRevision = page.StructuralMutationRevision;
             pageSnaps.Add(pageSnap);
         }
 
@@ -291,6 +382,19 @@ public static class OhibDocumentService
             DocumentRevision = documentRevision
         };
     }
+
+    private static OhibStrokeSnapshot BuildStrokeSnapshot(StrokeItem s) => new()
+    {
+        Color = s.Color,
+        BaseThickness = s.BaseThickness,
+        IsHighlighter = s.IsHighlighter,
+        ShapeKind = s.ShapeKind,
+        Brush = s.Brush,
+        TextureSeed = s.TextureSeed,
+        RenderOrder = s.RenderOrder,
+        PointChunks = s.GetOrCreateSnapshotChunks(),
+        PointCount = s.Points.Count
+    };
 
     /// <summary>
     /// Writes a captured immutable snapshot to disk completely off the UI thread at BelowNormal CPU priority
@@ -457,33 +561,7 @@ public static class OhibDocumentService
                         writer.WriteEndArray();
 
                         writer.WriteStartArray("strokes");
-                        var strokes = page.Strokes;
-                        for (int sIdx = 0; sIdx < strokes.Length; sIdx++)
-                        {
-                            if ((sIdx & 255) == 0) ct.ThrowIfCancellationRequested();
-                            var s = strokes[sIdx];
-                            if (s.Points == null || s.Points.Length == 0) continue;
-
-                            writer.WriteStartObject();
-                            writer.WriteString("color", FormatColorCached(s.Color));
-                            writer.WriteNumber("baseThickness", SafeRound(s.BaseThickness, 2, fallback: 6.0));
-                            writer.WriteBoolean("isHighlighter", s.IsHighlighter);
-                            writer.WriteNumber("shapeKind", (int)s.ShapeKind);
-                            writer.WriteNumber("brush", (int)s.Brush);
-                            writer.WriteNumber("textureSeed", s.TextureSeed);
-                            writer.WriteStartArray("points");
-                            var pts = s.Points;
-                            for (int k = 0; k < pts.Length; k++)
-                            {
-                                var pt = pts[k];
-                                writer.WriteNumberValue(SafeRound(pt.X, 2));
-                                writer.WriteNumberValue(SafeRound(pt.Y, 2));
-                                writer.WriteNumberValue(SafeRound(pt.Pressure, 3, fallback: 1.0));
-                            }
-                            writer.WriteEndArray();
-                            writer.WriteEndObject();
-                            if (writer.BytesPending > 32768) writer.Flush();
-                        }
+                        WritePageStrokesOrdered(writer, page, FormatColorCached, ct);
                         writer.WriteEndArray();
 
                         writer.WriteEndObject();
@@ -501,6 +579,103 @@ public static class OhibDocumentService
             try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
             throw;
         }
+    }
+
+    /// <summary>
+    /// Streams page strokes to JSON on the background thread, preserving exact Z-order (RenderOrder)
+    /// even when O(1) swap-remove during erasing reordered the in-memory list — 0ms UI thread cost!
+    /// </summary>
+    private static void WritePageStrokesOrdered(
+        Utf8JsonWriter writer,
+        OhibPageSnapshot page,
+        Func<Color, string> formatColorCached,
+        CancellationToken ct)
+    {
+        bool needsSort = false;
+        long prevOrder = long.MinValue;
+        for (int c = 0; c < page.StrokeChunks.Count && !needsSort; c++)
+        {
+            var chunk = page.StrokeChunks[c];
+            for (int i = 0; i < chunk.Length; i++)
+            {
+                long ro = chunk[i].RenderOrder;
+                if (ro > 0)
+                {
+                    if (ro < prevOrder) { needsSort = true; break; }
+                    prevOrder = ro;
+                }
+            }
+        }
+
+        if (!needsSort)
+        {
+            int idx = 0;
+            for (int c = 0; c < page.StrokeChunks.Count; c++)
+            {
+                var chunk = page.StrokeChunks[c];
+                for (int i = 0; i < chunk.Length; i++)
+                {
+                    if ((idx++ & 255) == 0) ct.ThrowIfCancellationRequested();
+                    WriteSingleStrokeJson(writer, in chunk[i], formatColorCached);
+                }
+            }
+            return;
+        }
+
+        // Background-thread-only Z-order sort (stable by RenderOrder, then original sequence index)
+        var ordered = new (long Order, int ChunkIdx, int ItemIdx, int Seq)[page.StrokeCount];
+        int w = 0;
+        for (int c = 0; c < page.StrokeChunks.Count; c++)
+        {
+            var chunk = page.StrokeChunks[c];
+            for (int i = 0; i < chunk.Length; i++)
+            {
+                ordered[w] = (chunk[i].RenderOrder, c, i, w);
+                w++;
+            }
+        }
+        Array.Sort(ordered, 0, w, Comparer<(long Order, int ChunkIdx, int ItemIdx, int Seq)>.Create(static (a, b) =>
+        {
+            int cmp = a.Order.CompareTo(b.Order);
+            return cmp != 0 ? cmp : a.Seq.CompareTo(b.Seq);
+        }));
+        for (int i = 0; i < w; i++)
+        {
+            if ((i & 255) == 0) ct.ThrowIfCancellationRequested();
+            var entry = ordered[i];
+            WriteSingleStrokeJson(writer, in page.StrokeChunks[entry.ChunkIdx][entry.ItemIdx], formatColorCached);
+        }
+    }
+
+    private static void WriteSingleStrokeJson(
+        Utf8JsonWriter writer,
+        in OhibStrokeSnapshot s,
+        Func<Color, string> formatColorCached)
+    {
+        if (s.PointChunks == null || s.PointCount == 0) return;
+
+        writer.WriteStartObject();
+        writer.WriteString("color", formatColorCached(s.Color));
+        writer.WriteNumber("baseThickness", SafeRound(s.BaseThickness, 2, fallback: 6.0));
+        writer.WriteBoolean("isHighlighter", s.IsHighlighter);
+        writer.WriteNumber("shapeKind", (int)s.ShapeKind);
+        writer.WriteNumber("brush", (int)s.Brush);
+        writer.WriteNumber("textureSeed", s.TextureSeed);
+        writer.WriteStartArray("points");
+        for (int c = 0; c < s.PointChunks.Count; c++)
+        {
+            var pts = s.PointChunks[c];
+            for (int k = 0; k < pts.Length; k++)
+            {
+                var pt = pts[k];
+                writer.WriteNumberValue(SafeRound(pt.X, 2));
+                writer.WriteNumberValue(SafeRound(pt.Y, 2));
+                writer.WriteNumberValue(SafeRound(pt.Pressure, 3, fallback: 1.0));
+            }
+        }
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+        if (writer.BytesPending > 32768) writer.Flush();
     }
 
     public static (List<BoardPage> Pages, int CurrentPageIndex, OhibWorkspaceConfig? Workspace) Load(string filePath)
@@ -582,12 +757,13 @@ public static class OhibDocumentService
                 stroke.Points.Capacity = ptCount;
                 for (int i = 0; i < ptCount; i++)
                 {
-                    stroke.Points.Add(new StrokePoint(
+                    stroke.AddPoint(new StrokePoint(
                         sDto.Points[i * 3],
                         sDto.Points[i * 3 + 1],
                         (float)sDto.Points[i * 3 + 2]));
                 }
-                stroke.RecomputeBounds();
+                stroke.EnsureBoundsReady();
+                stroke.RenderOrder = page.Strokes.Count + 1;
                 page.Strokes.Add(stroke);
             }
 
@@ -632,18 +808,27 @@ public static class OhibDocumentService
             maxY = Math.Max(maxY, img.Y + img.Height);
             hasBounds = true;
         }
-        foreach (var s in page.Strokes)
+        for (int c = 0; c < page.StrokeChunks.Count; c++)
         {
-            var pts = s.Points;
-            int step = pts.Length > 200 ? 4 : 1;
-            for (int i = 0; i < pts.Length; i += step)
+            var chunk = page.StrokeChunks[c];
+            for (int sIdx = 0; sIdx < chunk.Length; sIdx++)
             {
-                double x = pts[i].X, y = pts[i].Y;
-                if (x < minX) minX = x;
-                if (y < minY) minY = y;
-                if (x > maxX) maxX = x;
-                if (y > maxY) maxY = y;
-                hasBounds = true;
+                var s = chunk[sIdx];
+                if (s.PointChunks == null || s.PointCount == 0) continue;
+                int step = s.PointCount > 200 ? 4 : 1;
+                for (int pc = 0; pc < s.PointChunks.Count; pc++)
+                {
+                    var pts = s.PointChunks[pc];
+                    for (int i = 0; i < pts.Length; i += step)
+                    {
+                        double x = pts[i].X, y = pts[i].Y;
+                        if (x < minX) minX = x;
+                        if (y < minY) minY = y;
+                        if (x > maxX) maxX = x;
+                        if (y > maxY) maxY = y;
+                        hasBounds = true;
+                    }
+                }
             }
         }
 
@@ -684,26 +869,40 @@ public static class OhibDocumentService
             }
 
             // Crisp fast polyline strokes
-            foreach (var s in page.Strokes)
+            for (int c = 0; c < page.StrokeChunks.Count; c++)
             {
-                var pts = s.Points;
-                if (pts.Length == 0) continue;
-                int rad = Math.Clamp((int)Math.Round(s.BaseThickness * scale * 0.55), 0, 3);
-                byte r = s.Color.R, g = s.Color.G, b = s.Color.B, a = s.Color.A;
-                if (pts.Length == 1)
+                var chunk = page.StrokeChunks[c];
+                for (int sIdx = 0; sIdx < chunk.Length; sIdx++)
                 {
-                    PlotDisk(bgra, w, h, stride, (int)(pts[0].X * scale + ox), (int)(pts[0].Y * scale + oy), rad, r, g, b, a);
-                    continue;
-                }
-                int ptStep = pts.Length > 400 ? Math.Max(1, pts.Length / 200) : 1;
-                for (int i = 0; i < pts.Length - 1; i += ptStep)
-                {
-                    int next = Math.Min(pts.Length - 1, i + ptStep);
-                    int x0 = (int)(pts[i].X * scale + ox);
-                    int y0 = (int)(pts[i].Y * scale + oy);
-                    int x1 = (int)(pts[next].X * scale + ox);
-                    int y1 = (int)(pts[next].Y * scale + oy);
-                    DrawBresenham(bgra, w, h, stride, x0, y0, x1, y1, rad, r, g, b, a);
+                    var s = chunk[sIdx];
+                    if (s.PointChunks == null || s.PointCount == 0) continue;
+                    int rad = Math.Clamp((int)Math.Round(s.BaseThickness * scale * 0.55), 0, 3);
+                    byte r = s.Color.R, g = s.Color.G, b = s.Color.B, a = s.Color.A;
+                    if (s.PointCount == 1)
+                    {
+                        var p0 = s.PointChunks[0][0];
+                        PlotDisk(bgra, w, h, stride, (int)(p0.X * scale + ox), (int)(p0.Y * scale + oy), rad, r, g, b, a);
+                        continue;
+                    }
+                    int ptStep = s.PointCount > 400 ? Math.Max(1, s.PointCount / 200) : 1;
+                    bool hasPrev = false;
+                    int prevX = 0, prevY = 0;
+                    int globalIdx = 0;
+                    for (int pc = 0; pc < s.PointChunks.Count; pc++)
+                    {
+                        var pts = s.PointChunks[pc];
+                        for (int i = 0; i < pts.Length; i++, globalIdx++)
+                        {
+                            bool isLast = (globalIdx == s.PointCount - 1);
+                            if (hasPrev && !isLast && (globalIdx % ptStep != 0)) continue;
+                            int cx = (int)(pts[i].X * scale + ox);
+                            int cy = (int)(pts[i].Y * scale + oy);
+                            if (hasPrev) DrawBresenham(bgra, w, h, stride, prevX, prevY, cx, cy, rad, r, g, b, a);
+                            prevX = cx;
+                            prevY = cy;
+                            hasPrev = true;
+                        }
+                    }
                 }
             }
         }

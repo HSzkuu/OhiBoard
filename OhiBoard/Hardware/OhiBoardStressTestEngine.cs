@@ -39,7 +39,11 @@ public sealed record StressScenarioTelemetry(
     int Gc2Delta = 0,
     int Score = 0,
     string PassCriteria = "",
-    IReadOnlyList<KeyValuePair<string, string>>? ExtraMetrics = null);
+    IReadOnlyList<KeyValuePair<string, string>>? ExtraMetrics = null,
+    int HitchesOver50Ms = 0,
+    int HitchesOver100Ms = 0,
+    int SevereStallsOver500Ms = 0,
+    int MaxConsecutiveMissedVsync = 0);
 
 public sealed record StressGlobalTelemetry(
     int TotalFrames = 0,
@@ -66,7 +70,11 @@ public sealed record StressGlobalTelemetry(
     double DwmVsyncMs = 0,
     string PerformanceModeLabel = "",
     int[]? FrameHistogramCounts = null,
-    string InkBackendLabel = "");
+    string InkBackendLabel = "",
+    int HitchesOver50Ms = 0,
+    int HitchesOver100Ms = 0,
+    int SevereStallsOver500Ms = 0,
+    int MaxConsecutiveMissedVsync = 0);
 
 public sealed record StressScenarioResult(
     int Index,
@@ -705,7 +713,7 @@ public static class OhiBoardStressTestEngine
         var hw = SystemPerformanceProfiler.Current;
         var disp = SystemPerformanceProfiler.ActiveDisplay;
         var plan = SystemPerformanceProfiler.ResolveTuningPlan(gt?.PerformanceModeLabel ?? "Auto");
-        double budgetMs = 1000.0 / Math.Max(24, disp.RefreshRateHz);
+        double budgetMs = disp.FrameBudgetMs;
         int passedCount = results.Count(r => r.Passed);
 
         var sb = new StringBuilder(16384);
@@ -737,6 +745,7 @@ public static class OhiBoardStressTestEngine
             {
                 sb.AppendLine($"| 全程采样帧统计 | 共 `{gt.TotalFrames:N0}` 帧 · Avg **{gt.AvgFps:0.0} FPS** · 1% Low **{gt.Low1Fps:0.0} FPS** · 0.1% Low **{gt.Low01Fps:0.0} FPS** |");
                 sb.AppendLine($"| 全程帧时间分布 | P50 `{gt.FrameP50Ms:0.00}ms` · P95 `{gt.FrameP95Ms:0.00}ms` · P99 `{gt.FrameP99Ms:0.00}ms` · Max `{gt.FrameMaxMs:0.00}ms` · 超预算(>1.5×VSync) `{gt.DroppedFramePct:0.00}%` |");
+                sb.AppendLine($"| 卡顿与停顿审计 | >50ms `{gt.HitchesOver50Ms}` 次 · >100ms `{gt.HitchesOver100Ms}` 次 · ≥500ms 严重停顿 `{gt.SevereStallsOver500Ms}` 次 · 最长连续掉帧 `{gt.MaxConsecutiveMissedVsync}` 帧 |");
             }
             sb.AppendLine($"| 进程内存变化 | 起始 `{gt.StartWorkingSetMb:0.0} MB` → 峰值 `{gt.PeakWorkingSetMb:0.0} MB` → 结束 `{gt.EndWorkingSetMb:0.0} MB`（Δ `{gt.EndWorkingSetMb - gt.StartWorkingSetMb:+0.0;-0.0} MB`） |");
             sb.AppendLine($"| 托管堆与 GC | 托管堆 `{gt.StartManagedHeapMb:0.0} MB` → `{gt.EndManagedHeapMb:0.0} MB` · 全程 GC `Gen0={gt.TotalGc0} / Gen1={gt.TotalGc1} / Gen2={gt.TotalGc2}` |");
@@ -810,6 +819,7 @@ public static class OhiBoardStressTestEngine
                 if (t.FrameCount > 0)
                 {
                     sb.AppendLine($"- **帧时间统计（{t.FrameCount:N0} 帧）**: Avg `{t.AvgFps:0.0} FPS` · 1% Low `{t.Low1Fps:0.0} FPS` · 0.1% Low `{t.Low01Fps:0.0} FPS` · P50 `{t.FrameP50Ms:0.00}ms` · P95 `{t.FrameP95Ms:0.00}ms` · P99 `{t.FrameP99Ms:0.00}ms` · Max `{t.FrameMaxMs:0.00}ms` · 超预算掉帧 `{t.DroppedFramePct:0.00}%`");
+                    sb.AppendLine($"- **卡顿与连续掉帧**: >50ms `{t.HitchesOver50Ms}` 次 · >100ms `{t.HitchesOver100Ms}` 次 · ≥500ms `{t.SevereStallsOver500Ms}` 次 · 最长连续错过 VSync `{t.MaxConsecutiveMissedVsync}` 帧");
                 }
                 if (t.MemAfterMb > 0 || t.HandlesAfter > 0)
                 {

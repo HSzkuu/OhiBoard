@@ -52,7 +52,19 @@ public partial class MainWindow
         bool full = mode == ClassroomStressMode.Full;
         const int totalStages = 13;
 
-        // Backup user's real workspace cleanly
+        // 1. Flush any unsaved real teacher board BEFORE isolating workspace for stress testing!
+        if (_settings.AutoSaveEnabled && _documentRevision != _lastAutoSavedRevision && HasAnyDocumentContent())
+        {
+            await TriggerAutoSaveAsync();
+        }
+
+        // 2. Isolate real document workspace & pause real auto-save timers so synthetic stress strokes NEVER touch real backups!
+        _autoSaveTimer.Stop();
+        _autoSaveRetryTimer.Stop();
+        _stressIsolatingAutoSave = true;
+        DetachFrameSamplerHook();
+
+        // Backup user's real workspace cleanly (also stored on fields so Window_Closing mid-stress restores safely!)
         var savedPages = new List<BoardPage>(_pages);
         int savedPageIndex = _currentPageIndex;
         bool savedCameraVisible = _cameraVisible;
@@ -60,6 +72,11 @@ public partial class MainWindow
         var savedColor = BoardCanvas.PenColor;
         var savedBrush = BoardCanvas.PenBrush;
         double savedThickness = BoardCanvas.PenThickness;
+        _stressSavedPagesBackup = savedPages;
+        _stressSavedPageIndexBackup = savedPageIndex;
+        _stressSavedDocRevBackup = _documentRevision;
+        _stressSavedAutoRevBackup = _lastAutoSavedRevision;
+        _stressSavedDocPathBackup = _currentDocumentPath;
 
         ClosePopovers();
         BenchmarkModal.Visibility = Visibility.Collapsed;
@@ -81,8 +98,14 @@ public partial class MainWindow
         int startHandles = proc.HandleCount;
         int g0Base = GC.CollectionCount(0), g1Base = GC.CollectionCount(1), g2Base = GC.CollectionCount(2);
 
-        double vsyncBudgetMs = 1000.0 / Math.Max(24, SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz);
+        double activeExactHz = SystemPerformanceProfiler.ActiveDisplay.ExactHz;
+        double vsyncBudgetMs = SystemPerformanceProfiler.ActiveDisplay.FrameBudgetMs;
         double dropThresholdMs = vsyncBudgetMs * 1.5;
+        // Refresh-rate-aware dynamic motion SLA (30Hz->28.0, 60Hz->33.0, 120Hz->66.0, 144Hz->79.2, 240Hz->132.0)
+        // plus ideal full-rate reference (0.95x Hz / P99 <= 1.5x VSync) and strict 0 severe >=500ms stalls!
+        double dynamicMotionFpsFloor = Math.Max(28.0, Math.Round(activeExactHz * 0.55, 1));
+        double idealMotionFps = Math.Round(activeExactHz * 0.95, 1);
+        double idealP99Ms = Math.Round(vsyncBudgetMs * 1.5, 2);
 
         // Dedicated real foreground frame-time telemetry (RenderingTime dedup + HighResFramePacer boost)
         var allFrameTimes = new List<double>(32768);
@@ -104,7 +127,8 @@ public partial class MainWindow
             long now = Stopwatch.GetTimestamp();
             double dt = (now - lastFrameTicks) * 1000.0 / Stopwatch.Frequency;
             lastFrameTicks = now;
-            if (dt > 0.1 && dt < 500.0)
+            // NEVER silently discard >=500ms stalls! Only ignore impossible >30s OS sleep gaps.
+            if (dt > 0.1 && dt < 30000.0)
             {
                 if (stageFrameTimes.Count < 16384) stageFrameTimes.Add(dt);
                 if (allFrameTimes.Count < 65536) allFrameTimes.Add(dt);
@@ -129,11 +153,11 @@ public partial class MainWindow
                 if (memMb > peakWsMb) peakWsMb = memMb;
                 if (LiveStressMetricsText != null)
                 {
-                    int hz = SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz;
+                    string hzLbl = SystemPerformanceProfiler.ActiveDisplay.RefreshRateLabel;
                     int g0 = GC.CollectionCount(0) - g0Base;
                     int g1 = GC.CollectionCount(1) - g1Base;
                     int g2 = GC.CollectionCount(2) - g2Base;
-                    LiveStressMetricsText.Text = $"{liveFps:0} FPS/{hz}Hz · {BoardCanvas.Page.Strokes.Count}笔 · {memMb:0}MB · GC {g0}/{g1}/{g2}";
+                    LiveStressMetricsText.Text = $"{liveFps:0} FPS/{hzLbl} · {BoardCanvas.Page.Strokes.Count}笔 · {memMb:0}MB · GC {g0}/{g1}/{g2}";
                 }
             }
         }
@@ -146,21 +170,35 @@ public partial class MainWindow
             return new StageResourceSnap(mem, proc.HandleCount, GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));
         }
 
-        static (int Count, double AvgFps, double Low1Fps, double Low01Fps, double P50, double P95, double P99, double Max, double DropPct)
+        static (int Count, double AvgFps, double Low1Fps, double Low01Fps, double P50, double P95, double P99, double Max, double DropPct, int H50, int H100, int H500, int MaxConsecMiss)
             CalcFrameMetrics(List<double> v, double dropMs)
         {
-            if (v.Count == 0) return (0, 0, 0, 0, 0, 0, 0, 0, 0);
-            var copy = new double[v.Count];
-            v.CopyTo(copy);
-            Array.Sort(copy);
-            int n = copy.Length;
+            if (v.Count == 0) return (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            int n = v.Count;
             double sum = 0;
-            int dropped = 0;
+            int dropped = 0, h50 = 0, h100 = 0, h500 = 0, consec = 0, maxConsec = 0;
+            // Compute sequential hitch & consecutive-missed-VSync counts BEFORE sorting!
             for (int i = 0; i < n; i++)
             {
-                sum += copy[i];
-                if (copy[i] > dropMs) dropped++;
+                double dt = v[i];
+                sum += dt;
+                if (dt >= 50.0) h50++;
+                if (dt >= 100.0) h100++;
+                if (dt >= 500.0) h500++;
+                if (dt > dropMs)
+                {
+                    dropped++;
+                    consec++;
+                    if (consec > maxConsec) maxConsec = consec;
+                }
+                else
+                {
+                    consec = 0;
+                }
             }
+            var copy = new double[n];
+            v.CopyTo(copy);
+            Array.Sort(copy);
             double avgMs = sum / n;
             double p99Ms = copy[Math.Clamp((int)(n * 0.99), 0, n - 1)];
             double p999Ms = copy[Math.Clamp((int)(n * 0.999), 0, n - 1)];
@@ -173,7 +211,11 @@ public partial class MainWindow
                 copy[Math.Clamp((int)(n * 0.95), 0, n - 1)],
                 p99Ms,
                 copy[n - 1],
-                dropped * 100.0 / n);
+                dropped * 100.0 / n,
+                h50,
+                h100,
+                h500,
+                maxConsec);
         }
 
         static (double P50, double P95, double P99, double Max) CalcPct(List<double> v)
@@ -221,7 +263,11 @@ public partial class MainWindow
                 Gc2Delta: after.Gc2 - before.Gc2,
                 Score: score,
                 PassCriteria: passCriteria,
-                ExtraMetrics: extras);
+                ExtraMetrics: extras,
+                HitchesOver50Ms: fm.H50,
+                HitchesOver100Ms: fm.H100,
+                SevereStallsOver500Ms: fm.H500,
+                MaxConsecutiveMissedVsync: fm.MaxConsecMiss);
         }
 
         using var boostLease = HighResFramePacer.AcquireBoost();
@@ -444,9 +490,9 @@ public partial class MainWindow
                 var (_, cmP95, _, cmMax) = CalcPct(onTopCommit);
                 double vramMb = BoardCanvas.EstimateGpuCacheMemoryMb();
                 int buckets = BoardCanvas.ActiveGpuBucketCount;
-                bool pass = cmP95 <= 8.0 && fm.AvgFps >= 28.0;
-                double sc = 1000.0 * Math.Clamp(fm.AvgFps / Math.Max(30.0, SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz), 0.35, 1.2);
-                var tel = BuildTelemetry(snap0, sc, "写满漫游 Avg FPS ≥ 28 且万笔续写抬笔 P95 ≤ 8.0ms",
+                bool pass = cmP95 <= 8.0 && fm.AvgFps >= dynamicMotionFpsFloor && fm.H500 == 0;
+                double sc = 1000.0 * Math.Clamp(fm.AvgFps / Math.Max(30.0, activeExactHz), 0.35, 1.2);
+                var tel = BuildTelemetry(snap0, sc, $"写满漫游 Avg FPS ≥ {dynamicMotionFpsFloor:0.#}（理想满帧 {idealMotionFps:0.#} / P99 ≤ {idealP99Ms:0.##}ms）、0 次 ≥500ms 停顿且抬笔 P95 ≤ 8.0ms",
                     Kv("满屏挂载负载", $"{boardStrokesTarget:N0} 笔（2.4×宽幅世界）+ 4 张 1080p 贴图"),
                     Kv("全量挂载与建桶耗时", $"{mountMs:0.0} ms · GPU 缓存桶 {buckets} 个（估算显存 {vramMb:0.0} MB）"),
                     Kv("写满漫游与缩放步数", $"宽幅 8 字漫游 {roamSteps} 帧 + {zoomSeq.Length} 轮深度缩放漫游（0.45×–2.6×）"),
@@ -577,9 +623,9 @@ public partial class MainWindow
                 BoardCanvas.TestEndStroke();
 
                 var fm = CalcFrameMetrics(stageFrameTimes, dropThresholdMs);
-                bool pass = fm.AvgFps >= 28.0 && selectHits == 6 && mainTestPage.Images.Count == 6;
-                double sc = 1000.0 * Math.Clamp(fm.AvgFps / Math.Max(30.0, SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz), 0.35, 1.2);
-                var tel = BuildTelemetry(snap0, sc, "全部 6 张贴图命中选中且交互 Avg FPS ≥ 28",
+                bool pass = fm.AvgFps >= dynamicMotionFpsFloor && fm.H500 == 0 && selectHits == 6 && mainTestPage.Images.Count == 6;
+                double sc = 1000.0 * Math.Clamp(fm.AvgFps / Math.Max(30.0, activeExactHz), 0.35, 1.2);
+                var tel = BuildTelemetry(snap0, sc, $"全部 6 张贴图命中选中、Avg FPS ≥ {dynamicMotionFpsFloor:0.#}（理想满帧 {idealMotionFps:0.#}）且 0 次 ≥500ms 停顿",
                     Kv("选择工具命中选中 / 图层切换", $"{selectHits}/6 张命中选中 · 置顶/置底切换 {layerToggles} 次"),
                     Kv("贴图规格与连续变换帧数", $"3×1080p + 3×2K 贴图 · {animSteps} 帧同步平移/360°旋转/缩放 + 空白区拖动画布漫游"));
                 AddResult(new StressScenarioResult(5, "白板选择与 6 高清贴图 360° 互动", pass,
@@ -780,7 +826,7 @@ public partial class MainWindow
                         {
                             ct.ThrowIfCancellationRequested();
                             long vt0 = Stopwatch.GetTimestamp();
-                            var vr = PaperAutoFitDetector.DetectAndComputeTransform(b, w, h, stride, 1920, 1080, 0, false, 220);
+                            var vr = PaperAutoFitDetector.DetectAndComputeTransform(b, w, h, stride, 1920, 1080, 0, false, 220, allowAiModels: false);
                             visionTimes.Add((Stopwatch.GetTimestamp() - vt0) * 1000.0 / Stopwatch.Frequency);
                             if (vr.Success) visionOk++;
                         }
@@ -894,9 +940,9 @@ public partial class MainWindow
                 HideCameraStage(toRight: true);
                 await Task.Delay(300, ct);
 
-                bool pass = fm.AvgFps >= 28.0 && toolSwitchOk && camUndoOk;
-                double sc = 1000.0 * Math.Clamp(fm.AvgFps / Math.Max(30.0, SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz), 0.35, 1.2);
-                var tel = BuildTelemetry(snap0, sc, "展台带批注漫游/旋转 Avg FPS ≥ 28 且工具切换/撤销正常",
+                bool pass = fm.AvgFps >= dynamicMotionFpsFloor && fm.H500 == 0 && toolSwitchOk && camUndoOk;
+                double sc = 1000.0 * Math.Clamp(fm.AvgFps / Math.Max(30.0, activeExactHz), 0.35, 1.2);
+                var tel = BuildTelemetry(snap0, sc, $"展台带批注漫游/旋转 Avg FPS ≥ {dynamicMotionFpsFloor:0.#}（理想满帧 {idealMotionFps:0.#}）、0 次 ≥500ms 停顿且工具切换/撤销正常",
                     Kv("展台笔迹随动挂载量", $"{camBeforeErase:N0} 笔随展台实时平移/缩放/旋转/镜像"),
                     Kv("变换范围与总帧数", $"{camTransformFrames} 步（0.6×–3.2× 缩放 · 宽幅 8 字漫游 · 0°→360° 自由旋转 · 水平镜像）"),
                     Kv("展台工具/选择切换与擦除撤销", $"画笔→荧光笔→橡皮({camBeforeErase}→{camAfterErase}笔)→Undo({(camUndoOk ? "一致" : "异常")})→漫游/选择({(toolSwitchOk ? "就绪" : "异常")})"));
@@ -1093,7 +1139,11 @@ public partial class MainWindow
                 DwmVsyncMs: dwmVsyncMs,
                 PerformanceModeLabel: _settings.PerformanceMode,
                 FrameHistogramCounts: histogram,
-                InkBackendLabel: BoardCanvas.ActiveInkBackendLabel);
+                InkBackendLabel: BoardCanvas.ActiveInkBackendLabel,
+                HitchesOver50Ms: overallFm.H50,
+                HitchesOver100Ms: overallFm.H100,
+                SevereStallsOver500Ms: overallFm.H500,
+                MaxConsecutiveMissedVsync: overallFm.MaxConsecMiss);
 
             string reportPath = OhiBoardStressTestEngine.ExportReport(mode, totalSw.Elapsed.TotalSeconds, results, overallScore, headline, globalTel);
             var report = new ClassroomStressReport(
@@ -1130,11 +1180,16 @@ public partial class MainWindow
             CameraStage.TestResetTransform();
             OhibLibraryModal.Close();
 
-            // Restore user's original workspace 100% cleanly!
+            // Restore user's original workspace & real document revision 100% cleanly!
             _pages.Clear();
             _pages.AddRange(savedPages);
             if (_pages.Count == 0) _pages.Add(new BoardPage());
             _currentPageIndex = Math.Clamp(savedPageIndex, 0, _pages.Count - 1);
+            _documentRevision = _stressSavedDocRevBackup;
+            _lastAutoSavedRevision = _stressSavedAutoRevBackup;
+            _currentDocumentPath = _stressSavedDocPathBackup;
+            _stressSavedPagesBackup = null;
+
             BoardCanvas.Page = _pages[_currentPageIndex];
             BoardCanvas.CurrentTool = savedTool;
             BoardCanvas.PenColor = savedColor;
@@ -1152,6 +1207,9 @@ public partial class MainWindow
             _realStressCts?.Dispose();
             _realStressCts = null;
             _realStressRunning = false;
+            _stressIsolatingAutoSave = false;
+            ConfigureAutoSaveTimer();
+            if (_settings.DebugShowPerfHud) ConfigurePerfStatusHud(true);
         }
     }
 
@@ -1177,10 +1235,10 @@ public partial class MainWindow
                 ang += (rng.NextDouble() - 0.5) * 0.45;
                 x += Math.Cos(ang) * 5.0;
                 y += Math.Sin(ang) * 5.0;
-                s.Points.Add(new StrokePoint(x, y, 0.9f + (p % 4) * 0.05f));
+                s.AddPoint(new StrokePoint(x, y, 0.9f + (p % 4) * 0.05f));
             }
-            s.RecomputeBounds();
-            s.GetOrCreateSnapshotPoints();
+            s.EnsureBoundsReady();
+            s.GetOrCreateSnapshotChunks();
             list.Add(s);
         }
         return list;

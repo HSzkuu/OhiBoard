@@ -44,10 +44,18 @@ public sealed record DisplayEnvironmentInfo(
     int PhysicalWidth,
     int PhysicalHeight,
     int RefreshRateHz,
-    double DpiScale)
+    double DpiScale,
+    double ExactRefreshRateHz = 0.0)
 {
+    public double ExactHz => ExactRefreshRateHz >= 23.5 && ExactRefreshRateHz <= 540.0
+        ? ExactRefreshRateHz
+        : Math.Clamp(RefreshRateHz, 24, 540);
+    public double FrameBudgetMs => 1000.0 / Math.Clamp(ExactHz, 23.5, 540.0);
     public long PixelCount => (long)PhysicalWidth * PhysicalHeight;
-    public string ShortLabel => $"{PhysicalWidth}×{PhysicalHeight}@{RefreshRateHz}Hz (DPI {DpiScale * 100:0}%)";
+    public string RefreshRateLabel => Math.Abs(ExactHz - Math.Round(ExactHz)) > 0.02
+        ? $"{ExactHz:0.00}Hz"
+        : $"{RefreshRateHz}Hz";
+    public string ShortLabel => $"{PhysicalWidth}×{PhysicalHeight}@{RefreshRateLabel} (DPI {DpiScale * 100:0}%)";
 }
 
 public sealed record HardwareTuningPlan(
@@ -134,16 +142,20 @@ public static class SystemPerformanceProfiler
         return prev.PhysicalWidth != next.PhysicalWidth
             || prev.PhysicalHeight != next.PhysicalHeight
             || prev.RefreshRateHz != next.RefreshRateHz
+            || Math.Abs(prev.ExactHz - next.ExactHz) > 0.02
             || Math.Abs(prev.DpiScale - next.DpiScale) > 0.01;
     }
 
     /// <summary>
-    /// Continuous refresh-rate &amp; CPU-aware live ink flush interval (30Hz–240Hz+ — never hardcodes fixed tiers,
+    /// Continuous refresh-rate &amp; CPU-aware live ink flush interval (29.97Hz–240Hz+ — never hardcodes fixed tiers,
     /// decouples high-Hz touch sampling from low-Hz displays, and never demotes PC tier just because screen is 30Hz!).
     /// </summary>
     public static double ComputeLiveInkFlushIntervalMs(int refreshRateHz, PerformanceTier tier, int logicalCores, bool isSoftwareGpu)
+        => ComputeLiveInkFlushIntervalMs((double)refreshRateHz, tier, logicalCores, isSoftwareGpu);
+
+    public static double ComputeLiveInkFlushIntervalMs(double refreshRateHz, PerformanceTier tier, int logicalCores, bool isSoftwareGpu)
     {
-        int hz = Math.Clamp(refreshRateHz, 24, 540);
+        double hz = Math.Clamp(refreshRateHz, 23.5, 540.0);
         double baseMs;
         if (hz <= 35)
         {
@@ -430,8 +442,8 @@ public static class SystemPerformanceProfiler
         bool isLowResDisplay = display.PhysicalHeight <= 900;   // 720p / 768p / 900p
         bool isHighResDisplay = display.PhysicalHeight >= 1400; // 2K / 1440p / 4K
 
-        // Continuous 30Hz–240Hz+ & CPU-aware live ink flush interval (never demotes PC tier due to 30Hz monitor!)
-        double flushMs = ComputeLiveInkFlushIntervalMs(hz, tier, cores, gpu.IsSoftware);
+        // Continuous 29.97Hz–240Hz+ & CPU-aware live ink flush interval (never demotes PC tier due to 30Hz monitor!)
+        double flushMs = ComputeLiveInkFlushIntervalMs(display.ExactHz, tier, cores, gpu.IsSoftware);
 
         // Display-aware GPU texture cache budget (never waste 4K VRAM on a 1080p/768p screen, and scale cleanly up to 4K!)
         double ultraLightTex = gpu.IsSoftware ? 1600.0 : (isLowResDisplay ? 1600.0 : 2048.0);
@@ -861,7 +873,9 @@ public static class SystemPerformanceProfiler
                         catch { }
                     }
 
-                    return new DisplayEnvironmentInfo(w, h, Math.Clamp(hz, 24, 540), dpiScale);
+                    double exactHz = TryQueryExactRefreshRateHz(mi.szDevice);
+                    int roundedHz = exactHz >= 23.5 ? Math.Clamp((int)Math.Round(exactHz), 24, 540) : Math.Clamp(hz, 24, 540);
+                    return new DisplayEnvironmentInfo(w, h, roundedHz, dpiScale, exactHz >= 23.5 ? exactHz : roundedHz);
                 }
             }
         }
@@ -907,8 +921,148 @@ public static class SystemPerformanceProfiler
         catch { }
 
         // Support 29.97/30Hz..240Hz+ natively — NEVER clamp 30Hz/50Hz up to 60Hz!
-        return new DisplayEnvironmentInfo(w, h, Math.Clamp(hz, 24, 540), dpiScale);
+        double exactHz = TryQueryExactRefreshRateHz(null);
+        int roundedHz = exactHz >= 23.5 ? Math.Clamp((int)Math.Round(exactHz), 24, 540) : Math.Clamp(hz, 24, 540);
+        return new DisplayEnvironmentInfo(w, h, roundedHz, dpiScale, exactHz >= 23.5 ? exactHz : roundedHz);
     }
+
+    /// <summary>
+    /// Queries exact rational refresh rate (e.g. 29.97003Hz = 30000/1001, 59.94006Hz = 60000/1001, 144.000Hz)
+    /// from Windows CCD QueryDisplayConfig for the specified GDI monitor name (or primary monitor when null).
+    /// </summary>
+    private static double TryQueryExactRefreshRateHz(string? gdiDeviceName)
+    {
+        try
+        {
+            if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out uint pathCount, out uint modeCount) != 0 || pathCount == 0)
+                return 0.0;
+
+            var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
+            var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
+            if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero) != 0)
+                return 0.0;
+
+            double primaryFallback = 0.0;
+            for (int i = 0; i < pathCount; i++)
+            {
+                var rate = paths[i].targetInfo.refreshRate;
+                if (rate.Denominator == 0 || rate.Numerator == 0) continue;
+                double hz = (double)rate.Numerator / rate.Denominator;
+                if (hz < 23.5 || hz > 540.0) continue;
+
+                var srcName = new DISPLAYCONFIG_SOURCE_DEVICE_NAME
+                {
+                    header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
+                    {
+                        type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                        size = (uint)Marshal.SizeOf<DISPLAYCONFIG_SOURCE_DEVICE_NAME>(),
+                        adapterId = paths[i].sourceInfo.adapterId,
+                        id = paths[i].sourceInfo.id
+                    }
+                };
+                if (DisplayConfigGetDeviceInfo(ref srcName) == 0 && !string.IsNullOrWhiteSpace(srcName.viewGdiDeviceName))
+                {
+                    if (!string.IsNullOrWhiteSpace(gdiDeviceName) &&
+                        string.Equals(srcName.viewGdiDeviceName.TrimEnd('\0'), gdiDeviceName.TrimEnd('\0'), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return hz;
+                    }
+                    if (primaryFallback <= 0.0) primaryFallback = hz;
+                }
+                else if (primaryFallback <= 0.0)
+                {
+                    primaryFallback = hz;
+                }
+            }
+            return string.IsNullOrWhiteSpace(gdiDeviceName) ? primaryFallback : 0.0;
+        }
+        catch
+        {
+            return 0.0;
+        }
+    }
+
+    private const uint QDC_ONLY_ACTIVE_PATHS = 2;
+    private const uint DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LUID { public uint LowPart; public int HighPart; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_RATIONAL { public uint Numerator; public uint Denominator; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_SOURCE_INFO
+    {
+        public LUID adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_TARGET_INFO
+    {
+        public LUID adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint outputTechnology;
+        public uint rotation;
+        public uint scaling;
+        public DISPLAYCONFIG_RATIONAL refreshRate;
+        public uint scanLineOrdering;
+        public int targetAvailable;
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_INFO
+    {
+        public DISPLAYCONFIG_PATH_SOURCE_INFO sourceInfo;
+        public DISPLAYCONFIG_PATH_TARGET_INFO targetInfo;
+        public uint flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_MODE_INFO
+    {
+        public uint infoType;
+        public uint id;
+        public LUID adapterId;
+        public ulong pad0, pad1, pad2, pad3, pad4, pad5;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_DEVICE_INFO_HEADER
+    {
+        public uint type;
+        public uint size;
+        public LUID adapterId;
+        public uint id;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DISPLAYCONFIG_SOURCE_DEVICE_NAME
+    {
+        public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string viewGdiDeviceName;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
+
+    [DllImport("user32.dll")]
+    private static extern int QueryDisplayConfig(
+        uint flags,
+        ref uint numPathArrayElements,
+        [Out] DISPLAYCONFIG_PATH_INFO[] pathArray,
+        ref uint numModeInfoArrayElements,
+        [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray,
+        IntPtr currentTopologyId);
+
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DEVICE_NAME requestPacket);
 
     private const int ENUM_CURRENT_SETTINGS = -1;
     private const uint MONITOR_DEFAULTTONEAREST = 2;

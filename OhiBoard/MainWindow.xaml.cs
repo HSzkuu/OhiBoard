@@ -54,6 +54,14 @@ public partial class MainWindow : Window
     private long _lastAutoSavedRevision;
     private bool _autoSaveCoalescePending;
     private DateTime _autoSaveDeferredSinceUtc = DateTime.MinValue;
+    private bool _stressIsolatingAutoSave;
+    private List<BoardPage>? _stressSavedPagesBackup;
+    private int _stressSavedPageIndexBackup;
+    private long _stressSavedDocRevBackup;
+    private long _stressSavedAutoRevBackup;
+    private string? _stressSavedDocPathBackup;
+    private bool _isExitFlushComplete;
+    private bool _isExitFlushInProgress;
     private IntPtr _lastMonitorHandle;
 
     // Live rendered FPS counter (ONLY subscribed to CompositionTarget.Rendering when status HUD is ON -> 0ns cost when OFF!)
@@ -150,16 +158,30 @@ public partial class MainWindow : Window
         BoardCanvas.ViewportChanged += () =>
         {
             ZoomText.Text = $"{BoardCanvas.Page.Zoom * 100:0}%";
+            EnsureLightweightFrameSamplerAttached();
         };
         BoardCanvas.DocumentChanged += () =>
         {
             BumpDocumentRevision();
+            EnsureLightweightFrameSamplerAttached();
             _pluginManager?.NotifyBoardContentChanged();
         };
         // Auto-dismiss any open popover when touching/writing/erasing on canvas WITHOUT swallowing the stroke!
-        BoardCanvas.PreviewMouseDown += (_, _) => { if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers(); };
-        BoardCanvas.PreviewTouchDown += (_, _) => { if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers(); };
-        BoardCanvas.PreviewStylusDown += (_, _) => { if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers(); };
+        BoardCanvas.PreviewMouseDown += (_, _) =>
+        {
+            if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers();
+            EnsureLightweightFrameSamplerAttached();
+        };
+        BoardCanvas.PreviewTouchDown += (_, _) =>
+        {
+            if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers();
+            EnsureLightweightFrameSamplerAttached();
+        };
+        BoardCanvas.PreviewStylusDown += (_, _) =>
+        {
+            if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers();
+            EnsureLightweightFrameSamplerAttached();
+        };
 
         // Wire color pickers & Procreate brush picker (with automatic debounced persistence!)
         PenColorPicker.ColorSelected += c =>
@@ -1138,6 +1160,7 @@ public partial class MainWindow : Window
                 // Temporarily GPU-cache the 4K CameraFullscreenHost so slide+fade blends ONE VRAM texture at 144Hz+!
                 HighResFramePacer.PulseActivityBoost(600);
                 _transitionActiveUntilTicks = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 0.35);
+                EnsureLightweightFrameSamplerAttached();
                 CameraFullscreenHost.CacheMode = new BitmapCache { RenderAtScale = 1.0, EnableClearType = false };
                 int nativeHz = Math.Clamp(SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz, 24, 360);
                 Timeline.SetDesiredFrameRate(slideIn, nativeHz);
@@ -1184,7 +1207,7 @@ public partial class MainWindow : Window
         CameraStage.PausePresentationForTransition();
         _pluginManager?.NotifyCameraVisibilityChanged(false);
 
-        var hideTuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings);
+        var hideTuning = _perfScheduler.ApplyDegradation(SystemPerformanceProfiler.ResolveTuningPlan(_settings));
         if (_cameraDocked || CameraFullscreenHost.Visibility != Visibility.Visible || !hideTuning.EnableSlideAnimations)
         {
             DockedCameraBorder.Visibility = Visibility.Collapsed;

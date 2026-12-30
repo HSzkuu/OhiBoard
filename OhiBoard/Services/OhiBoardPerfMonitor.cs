@@ -97,9 +97,56 @@ public static class OhiBoardPerfMonitor
     }
 
     /// <summary>
-    /// Fast volatile flag: when false, callers skip Stopwatch/recording with zero allocations.
+    /// Layer 1 (default ON): ultra-lightweight active-window sampling powering RuntimePerformanceScheduler
+    /// even when Debug HUD and Debug Logging are OFF. Zero idle CPU cost (only records during active writing/motion).
+    /// </summary>
+    public static volatile bool LightweightSamplingEnabled = true;
+
+    /// <summary>
+    /// Layer 2 (default OFF): full 8-metric ring buffers, GC/alloc rate, HUD &amp; report export.
     /// </summary>
     public static volatile bool Enabled;
+
+    public readonly struct SchedulerWindowSnapshot
+    {
+        public readonly int FrameCount;
+        public readonly double FrameP95Ms;
+        public readonly double MaxFrameMs;
+        public readonly double DroppedFrameRatio;
+        public readonly int MaxConsecutiveMissedVsync;
+        public readonly int LiveFlushCount;
+        public readonly double LiveFlushP95Ms;
+
+        public SchedulerWindowSnapshot(
+            int frameCount,
+            double frameP95Ms,
+            double maxFrameMs,
+            double droppedFrameRatio,
+            int maxConsecutiveMissedVsync,
+            int liveFlushCount,
+            double liveFlushP95Ms)
+        {
+            FrameCount = frameCount;
+            FrameP95Ms = frameP95Ms;
+            MaxFrameMs = maxFrameMs;
+            DroppedFrameRatio = droppedFrameRatio;
+            MaxConsecutiveMissedVsync = maxConsecutiveMissedVsync;
+            LiveFlushCount = liveFlushCount;
+            LiveFlushP95Ms = liveFlushP95Ms;
+        }
+    }
+
+    // Dedicated independent per-window buffers drained by RuntimePerformanceScheduler on each evaluation tick
+    // so historical stalls from minutes ago NEVER keep re-triggering degradation!
+    private static readonly object _schedSync = new();
+    private static readonly double[] _schedFrameBuf = new double[512];
+    private static int _schedFrameCount;
+    private static int _schedDroppedFrames;
+    private static int _schedConsecMissed;
+    private static int _schedMaxConsecMissed;
+    private static double _schedMaxFrameMs;
+    private static readonly double[] _schedLiveBuf = new double[512];
+    private static int _schedLiveCount;
 
     private static readonly RingMetric _inputMs = new(2048);
     private static readonly RingMetric _liveFlushMs = new(2048);
@@ -141,6 +188,15 @@ public static class OhiBoardPerfMonitor
         _autoSaveUiBlockMs.Reset();
         _autoSaveBgMs.Reset();
         _cameraPresentMs.Reset();
+        lock (_schedSync)
+        {
+            _schedFrameCount = 0;
+            _schedDroppedFrames = 0;
+            _schedConsecMissed = 0;
+            _schedMaxConsecMissed = 0;
+            _schedMaxFrameMs = 0;
+            _schedLiveCount = 0;
+        }
         lock (_stallSync) _maxUiStallMs = 0;
         _sessionStartTicks = Stopwatch.GetTimestamp();
         _sessionStartAllocBytes = GC.GetTotalAllocatedBytes(false);
@@ -158,6 +214,16 @@ public static class OhiBoardPerfMonitor
 
     public static void RecordLiveFlush(double ms)
     {
+        if (LightweightSamplingEnabled && ms >= 0 && !double.IsNaN(ms) && !double.IsInfinity(ms))
+        {
+            lock (_schedSync)
+            {
+                if (_schedLiveCount < _schedLiveBuf.Length)
+                    _schedLiveBuf[_schedLiveCount++] = ms;
+                else
+                    _schedLiveBuf[_schedLiveCount % _schedLiveBuf.Length] = ms;
+            }
+        }
         if (!Enabled) return;
         _liveFlushMs.Record(ms);
         TrackUiStall(ms);
@@ -177,11 +243,85 @@ public static class OhiBoardPerfMonitor
         TrackUiStall(ms);
     }
 
-    public static void RecordFrameTime(double ms)
+    public static void RecordFrameTime(double ms, double vsyncBudgetMs = 0.0)
     {
+        if (LightweightSamplingEnabled && ms > 0.1 && !double.IsNaN(ms) && !double.IsInfinity(ms))
+        {
+            double budget = vsyncBudgetMs > 0.5 ? vsyncBudgetMs : SystemPerformanceProfiler.ActiveDisplay.FrameBudgetMs;
+            lock (_schedSync)
+            {
+                if (_schedFrameCount < _schedFrameBuf.Length)
+                    _schedFrameBuf[_schedFrameCount++] = ms;
+                if (ms > _schedMaxFrameMs) _schedMaxFrameMs = ms;
+                if (ms > budget * 1.40)
+                {
+                    _schedDroppedFrames++;
+                    _schedConsecMissed++;
+                    if (_schedConsecMissed > _schedMaxConsecMissed) _schedMaxConsecMissed = _schedConsecMissed;
+                }
+                else
+                {
+                    _schedConsecMissed = 0;
+                }
+            }
+        }
         if (!Enabled) return;
         _frameTimeMs.Record(ms);
         if (ms > 35.0) TrackUiStall(ms);
+    }
+
+    /// <summary>
+    /// Atomically drains the current independent sampling window for RuntimePerformanceScheduler.
+    /// Guarantees every scheduler tick evaluates ONLY fresh activity since the previous tick.
+    /// </summary>
+    public static SchedulerWindowSnapshot ConsumeSchedulerWindow()
+    {
+        int fc, lc, dropped, maxConsec;
+        double maxFrame;
+        double[]? fCopy = null;
+        double[]? lCopy = null;
+
+        lock (_schedSync)
+        {
+            fc = _schedFrameCount;
+            lc = _schedLiveCount;
+            dropped = _schedDroppedFrames;
+            maxConsec = _schedMaxConsecMissed;
+            maxFrame = _schedMaxFrameMs;
+
+            if (fc > 0)
+            {
+                fCopy = new double[fc];
+                Array.Copy(_schedFrameBuf, 0, fCopy, 0, fc);
+            }
+            if (lc > 0)
+            {
+                lCopy = new double[lc];
+                Array.Copy(_schedLiveBuf, 0, lCopy, 0, lc);
+            }
+
+            _schedFrameCount = 0;
+            _schedDroppedFrames = 0;
+            _schedConsecMissed = 0;
+            _schedMaxConsecMissed = 0;
+            _schedMaxFrameMs = 0;
+            _schedLiveCount = 0;
+        }
+
+        double fP95 = 0;
+        if (fCopy != null)
+        {
+            Array.Sort(fCopy);
+            fP95 = fCopy[Math.Clamp((int)(fCopy.Length * 0.95), 0, fCopy.Length - 1)];
+        }
+        double lP95 = 0;
+        if (lCopy != null)
+        {
+            Array.Sort(lCopy);
+            lP95 = lCopy[Math.Clamp((int)(lCopy.Length * 0.95), 0, lCopy.Length - 1)];
+        }
+        double dropRatio = fc > 0 ? (double)dropped / fc : 0.0;
+        return new SchedulerWindowSnapshot(fc, fP95, maxFrame, dropRatio, maxConsec, lc, lP95);
     }
 
     public static void RecordAutoSaveUiBlock(double ms)
@@ -260,7 +400,7 @@ public static class OhiBoardPerfMonitor
         sb.AppendLine($"- **版本**: `v{UpdateService.CurrentVersionString}`");
         sb.AppendLine($"- **CPU**: {hw.CpuName} ({hw.LogicalCores} 线程, RAM {hw.TotalRamGb:0.#} GB)");
         sb.AppendLine($"- **GPU**: {hw.PrimaryGpu.Name} (VRAM {hw.PrimaryGpu.DedicatedVramMb} MB)");
-        sb.AppendLine($"- **当前屏幕**: {disp.ShortLabel} (单帧预算 {1000.0 / Math.Max(24, disp.RefreshRateHz):0.00} ms)");
+        sb.AppendLine($"- **当前屏幕**: {disp.ShortLabel} (单帧预算 {disp.FrameBudgetMs:0.00} ms)");
         sb.AppendLine($"- **当前画布**: {pageCount} 页 / {totalStrokes} 笔 / GPU分桶 {activeGpuBuckets} (缩放 {gpuCacheScale:0.00}x, 估算显存 ~{estimatedGpuCacheMb:0.0} MB)");
         sb.AppendLine($"- **内存与 GC**: 工作集 {mem.WorkingSetMb:0.0} MB · 分配速率 {mem.AllocMbPerSec:0.00} MB/s · Gen0={mem.Gen0} / Gen1={mem.Gen1} / Gen2={mem.Gen2}");
         sb.AppendLine($"- **最长 UI 阻塞**: {GetMaxUiStallMs():0.00} ms");

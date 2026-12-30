@@ -62,10 +62,130 @@ public sealed class StrokeItem
     public int TextureSeed { get; set; } = Random.Shared.Next(1, 100000);
     public List<StrokePoint> Points { get; } = new();
 
+    public const int SnapshotChunkSize = 1024;
     internal StrokePoint[]? FrozenSnapshotPoints;
     internal int FrozenSnapshotCount;
+    private List<StrokePoint[]>? _frozenPointChunks;
+    private int _frozenChunkPointCursor;
+    private double _incMinX = double.MaxValue, _incMinY = double.MaxValue;
+    private double _incMaxX = double.MinValue, _incMaxY = double.MinValue;
+    private int _boundsPointCount;
     internal int SpatialQueryStamp;
     internal long RenderOrder;
+
+    /// <summary>
+    /// Appends a point while incrementally maintaining Bounds in O(1) and sealing completed 1024-pt
+    /// immutable snapshot chunks (<=24 KB each, ZERO LOH allocations even for 100,000-pt strokes!).
+    /// </summary>
+    public void AddPoint(StrokePoint pt)
+    {
+        int prevCount = Points.Count;
+        Points.Add(pt);
+
+        if (prevCount == 0 || _boundsPointCount != prevCount)
+        {
+            if (prevCount == 0)
+            {
+                _incMinX = _incMaxX = pt.X;
+                _incMinY = _incMaxY = pt.Y;
+                _boundsPointCount = 1;
+                double pad = BaseThickness * 2.0 + 4.0;
+                Bounds = new Rect(_incMinX - pad, _incMinY - pad, pad * 2, pad * 2);
+            }
+            else
+            {
+                // Fallback if Points was mutated externally without AddPoint
+                _boundsPointCount = 0;
+            }
+        }
+        else
+        {
+            if (pt.X < _incMinX) _incMinX = pt.X;
+            if (pt.X > _incMaxX) _incMaxX = pt.X;
+            if (pt.Y < _incMinY) _incMinY = pt.Y;
+            if (pt.Y > _incMaxY) _incMaxY = pt.Y;
+            _boundsPointCount = prevCount + 1;
+            double pad = BaseThickness * 2.0 + 4.0;
+            Bounds = new Rect(_incMinX - pad, _incMinY - pad, (_incMaxX - _incMinX) + pad * 2, (_incMaxY - _incMinY) + pad * 2);
+        }
+
+        // Seal completed 1024-pt chunks incrementally during writing so pen-up is strictly O(1)!
+        if (Points.Count - _frozenChunkPointCursor >= SnapshotChunkSize)
+        {
+            SealAvailableFullChunks();
+        }
+    }
+
+    private void SealAvailableFullChunks()
+    {
+        _frozenPointChunks ??= new List<StrokePoint[]>(4);
+        while (Points.Count - _frozenChunkPointCursor >= SnapshotChunkSize)
+        {
+            var chunk = new StrokePoint[SnapshotChunkSize];
+            Points.CopyTo(_frozenChunkPointCursor, chunk, 0, SnapshotChunkSize);
+            _frozenPointChunks.Add(chunk);
+            _frozenChunkPointCursor += SnapshotChunkSize;
+        }
+    }
+
+    /// <summary>
+    /// Invalidates any sealed chunk at or after modifiedFromIndex (e.g. after calligraphic exit taper).
+    /// </summary>
+    public void InvalidateTailSnapshotChunk(int modifiedFromIndex)
+    {
+        if (modifiedFromIndex < 0) modifiedFromIndex = 0;
+        if (_frozenPointChunks != null && modifiedFromIndex < _frozenChunkPointCursor)
+        {
+            int keepChunks = modifiedFromIndex / SnapshotChunkSize;
+            if (keepChunks < _frozenPointChunks.Count)
+            {
+                _frozenPointChunks.RemoveRange(keepChunks, _frozenPointChunks.Count - keepChunks);
+                _frozenChunkPointCursor = keepChunks * SnapshotChunkSize;
+            }
+        }
+        FrozenSnapshotPoints = null;
+        FrozenSnapshotCount = 0;
+    }
+
+    /// <summary>
+    /// O(1) segmented immutable snapshot chunks (<=24 KB each, zero LOH).
+    /// On pen-up of a 40,000-pt stroke, copies ONLY the remaining <1024 tail points!
+    /// </summary>
+    public IReadOnlyList<StrokePoint[]> GetOrCreateSnapshotChunks()
+    {
+        int n = Points.Count;
+        if (n == 0) return Array.Empty<StrokePoint[]>();
+        if (_frozenPointChunks != null && _frozenChunkPointCursor == n)
+        {
+            return _frozenPointChunks;
+        }
+
+        // If points shrunk externally, rebuild cleanly
+        if (_frozenPointChunks != null && _frozenChunkPointCursor > n)
+        {
+            _frozenPointChunks.Clear();
+            _frozenChunkPointCursor = 0;
+        }
+
+        _frozenPointChunks ??= new List<StrokePoint[]>(Math.Max(1, (n + SnapshotChunkSize - 1) / SnapshotChunkSize));
+        // If previous last chunk was a partial tail (e.g. stroke was extended after earlier seal), re-seal that partial tail
+        if (_frozenPointChunks.Count > 0 && _frozenPointChunks[^1].Length < SnapshotChunkSize)
+        {
+            _frozenChunkPointCursor -= _frozenPointChunks[^1].Length;
+            _frozenPointChunks.RemoveAt(_frozenPointChunks.Count - 1);
+        }
+
+        SealAvailableFullChunks();
+        int rem = n - _frozenChunkPointCursor;
+        if (rem > 0)
+        {
+            var tail = new StrokePoint[rem];
+            Points.CopyTo(_frozenChunkPointCursor, tail, 0, rem);
+            _frozenPointChunks.Add(tail);
+            _frozenChunkPointCursor = n;
+        }
+        return _frozenPointChunks;
+    }
 
     public StrokePoint[] GetOrCreateSnapshotPoints()
     {
@@ -84,11 +204,24 @@ public sealed class StrokeItem
     public Rect Bounds { get; private set; } = Rect.Empty;
     public StreamGeometry? CachedGeometry { get; set; }
 
+    /// <summary>
+    /// O(1) fast path when Bounds was already maintained incrementally via AddPoint().
+    /// </summary>
+    public void EnsureBoundsReady()
+    {
+        if (Points.Count > 0 && _boundsPointCount == Points.Count && !Bounds.IsEmpty)
+            return;
+        RecomputeBounds();
+    }
+
     public void RecomputeBounds()
     {
         if (Points.Count == 0)
         {
             Bounds = Rect.Empty;
+            _boundsPointCount = 0;
+            _incMinX = _incMinY = double.MaxValue;
+            _incMaxX = _incMaxY = double.MinValue;
             return;
         }
         double minX = double.MaxValue, minY = double.MaxValue;
@@ -101,6 +234,11 @@ public sealed class StrokeItem
             if (p.X > maxX) maxX = p.X;
             if (p.Y > maxY) maxY = p.Y;
         }
+        _incMinX = minX;
+        _incMinY = minY;
+        _incMaxX = maxX;
+        _incMaxY = maxY;
+        _boundsPointCount = Points.Count;
         double pad = BaseThickness * 2.0 + 4.0;
         Bounds = new Rect(minX - pad, minY - pad, (maxX - minX) + pad * 2, (maxY - minY) + pad * 2);
     }
@@ -477,12 +615,19 @@ public sealed class BoardPage
 {
     public Guid Id { get; } = Guid.NewGuid();
     public long Revision { get; private set; }
+    public long StructuralMutationRevision { get; private set; }
     internal long CachedSnapshotRevision = -1;
+    internal long CachedSnapshotMutationRevision = -1;
     internal object? CachedPageSnapshot;
     public Color BackgroundColor { get; set; } = (Color)ColorConverter.ConvertFromString("#1B4332");
     public BackgroundPattern Pattern { get; set; } = BackgroundPattern.None;
 
     public void Touch() => Revision++;
+    public void MarkStructuralMutation()
+    {
+        StructuralMutationRevision++;
+        Revision++;
+    }
 
     // Infinite canvas camera transform: screen = world * Zoom + (OffsetX, OffsetY)
     public double OffsetX { get; set; } = 0;

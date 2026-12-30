@@ -31,7 +31,7 @@ public sealed partial class InfiniteBoardCanvas
             ShapeKind = CurrentTool,
             Brush = brush
         };
-        stroke.Points.Add(new StrokePoint(worldPt.X, worldPt.Y, initPressure));
+        stroke.AddPoint(new StrokePoint(worldPt.X, worldPt.Y, initPressure));
         return stroke;
     }
 
@@ -121,7 +121,7 @@ public sealed partial class InfiniteBoardCanvas
         float prevPressure = stroke.Points.Count > 0 ? stroke.Points[^1].Pressure : 1.0f;
         float smoothPressure = prevPressure + (targetPressure - prevPressure) * smoothing;
 
-        stroke.Points.Add(new StrokePoint(worldPt.X, worldPt.Y, smoothPressure));
+        stroke.AddPoint(new StrokePoint(worldPt.X, worldPt.Y, smoothPressure));
         if (OhiBoardPerfMonitor.Enabled)
         {
             OhiBoardPerfMonitor.RecordInput((Stopwatch.GetTimestamp() - nowTicks) * InvTimestampFreqMs);
@@ -139,7 +139,7 @@ public sealed partial class InfiniteBoardCanvas
         {
             Point w = ScreenToWorld(finalRawScreen);
             float p = stroke.Points.Count > 0 ? stroke.Points[^1].Pressure : 1.0f;
-            stroke.Points.Add(new StrokePoint(w.X, w.Y, p));
+            stroke.AddPoint(new StrokePoint(w.X, w.Y, p));
         }
     }
 
@@ -180,6 +180,7 @@ public sealed partial class InfiniteBoardCanvas
                         var p = stroke.Points[idx];
                         stroke.Points[idx] = new StrokePoint(p.X, p.Y, Math.Min(p.Pressure, p.Pressure * factor));
                     }
+                    stroke.InvalidateTailSnapshotChunk(stroke.Points.Count - tail);
                 }
                 else if (stroke.Brush == BrushStyle.Calligraphy)
                 {
@@ -191,18 +192,19 @@ public sealed partial class InfiniteBoardCanvas
                         var p = stroke.Points[idx];
                         stroke.Points[idx] = new StrokePoint(p.X, p.Y, Math.Min(p.Pressure, p.Pressure * factor));
                     }
+                    stroke.InvalidateTailSnapshotChunk(stroke.Points.Count - tail);
                 }
             }
         }
 
         long commitT0 = Stopwatch.GetTimestamp();
-        stroke.RecomputeBounds();
-        stroke.GetOrCreateSnapshotPoints();
+        stroke.EnsureBoundsReady();
+        stroke.GetOrCreateSnapshotChunks();
         stroke.RenderOrder = ++_renderOrderCounter;
-        _page.Strokes.Add(stroke);
+        AddPageStrokeO1(stroke);
         _page.PushUndo(new AddStrokeAction(stroke));
 
-        // Route-A Direct2D 1.1 Zero-Copy GPU Commit: O(1) hardware append (~0.2ms), ZERO WPF DrawingVisuals!
+        // Route-A Direct2D 1.1 Zero-Copy GPU Commit: O(1) hardware append (~0.15ms) with VSync-coalesced present!
         if (_d2dBackendActive && EnsureD2DSurfaceReady())
         {
             FlushPendingD2DEraseDirtyNow();
@@ -211,15 +213,20 @@ public sealed partial class InfiniteBoardCanvas
             if (promotedLiveState != null && promotedLiveState.D2DStreamedEndIndex > 0 && promotedLiveState.D2DStreamedEndIndex < stroke.Points.Count)
             {
                 // Marathon stroke fast commit: prior chunks are ALREADY on GPU VRAM — append ONLY the final <=64 pts!
-                appended = _d2dRenderer!.AppendStrokeRange(stroke, promotedLiveState.D2DStreamedEndIndex, stroke.Points.Count - 1, _page.OffsetX, _page.OffsetY, _page.Zoom);
+                appended = _d2dRenderer!.AppendStrokeRange(stroke, promotedLiveState.D2DStreamedEndIndex, stroke.Points.Count - 1, _page.OffsetX, _page.OffsetY, _page.Zoom, deferPresent: true);
+                if (appended) _d2dRenderer.NotifyStrokeCommittedDuringRebuild(stroke);
             }
             else
             {
-                appended = _d2dRenderer!.AppendStroke(stroke, _page.OffsetX, _page.OffsetY, _page.Zoom);
+                appended = _d2dRenderer!.AppendStroke(stroke, _page.OffsetX, _page.OffsetY, _page.Zoom, deferPresent: true);
             }
-            if (!appended)
+            if (appended)
             {
-                _d2dRenderer!.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom, allowProgressive: true);
+                ScheduleRender();
+            }
+            else
+            {
+                _d2dRenderer!.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom, allowProgressive: true, keepCurrentVisualWhileRebuilding: true, stepBudgetMs: ComputeD2DRebuildStepBudgetMs());
                 ScheduleD2DProgressivePump();
             }
 
@@ -335,12 +342,7 @@ public sealed partial class InfiniteBoardCanvas
             var runs = CutStrokeWithSweptCapsule(s, prevWorld, worldPt, worldRadius, sampleStep, _eraserScratch, out bool anyErasedPoint);
             if (!anyErasedPoint) continue;
 
-            int pageIdx = _page.Strokes.IndexOf(s);
-            if (pageIdx < 0) continue;
-            // O(1) swap-remove avoids shifting 10,000 stroke references on every erased hit!
-            int lastPageIdx = _page.Strokes.Count - 1;
-            if (pageIdx != lastPageIdx) _page.Strokes[pageIdx] = _page.Strokes[lastPageIdx];
-            _page.Strokes.RemoveAt(lastPageIdx);
+            if (!RemovePageStrokeO1(s)) continue;
             _spatialIndex.Remove(s);
 
             if (useD2D)
@@ -368,7 +370,7 @@ public sealed partial class InfiniteBoardCanvas
                     };
                     frag.Points.AddRange(run);
                     frag.RecomputeBounds();
-                    _page.Strokes.Add(frag);
+                    AddPageStrokeO1(frag);
                     session.CreatedFragments.Add(frag);
                     _spatialIndex.Insert(frag);
                 }
@@ -415,7 +417,7 @@ public sealed partial class InfiniteBoardCanvas
                 frag.Points.AddRange(run);
                 frag.RecomputeBounds();
                 if (frag.Points.Count <= 1500) frag.CachedGeometry = BuildStrokeGeometry(frag);
-                _page.Strokes.Add(frag);
+                AddPageStrokeO1(frag);
                 session.CreatedFragments.Add(frag);
 
                 var fragDv = CreateCommittedStrokeVisual(frag);
