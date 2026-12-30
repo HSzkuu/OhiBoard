@@ -1163,6 +1163,7 @@ public partial class MainWindow
         _settings.Save();
         OhiBoardDebugLogger.Log("SHUTDOWN", "OhiBoard closing cleanly.");
         ConfigurePerfStatusHud(false);
+        try { _fullscreenReassertCts?.Cancel(); _fullscreenReassertCts?.Dispose(); } catch { }
         HighResFramePacer.Shutdown();
         OhiBoardDebugLogger.FlushAndStop();
         NativeGpuContext.Instance.Dispose();

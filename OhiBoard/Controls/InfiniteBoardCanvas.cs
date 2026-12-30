@@ -785,17 +785,54 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     private EraseSession? _testEraseSession;
 
     public void TestBeginStroke(Point screenPt, Color color, BrushStyle brush, double thickness)
+        => TestBeginToolStroke(BoardTool.Pen, screenPt, color, brush, thickness);
+
+    public void TestBeginToolStroke(BoardTool tool, Point screenPt, Color color, BrushStyle brush, double thickness)
     {
-        CurrentTool = BoardTool.Pen;
-        PenColor = color;
-        PenBrush = brush;
-        PenThickness = thickness;
+        CurrentTool = tool;
+        if (tool == BoardTool.Highlighter)
+        {
+            HighlighterColor = color;
+            HighlighterThickness = thickness;
+        }
+        else
+        {
+            PenColor = color;
+            PenBrush = brush;
+            PenThickness = thickness;
+        }
         _testLastScreen = screenPt;
         _testLastAccepted = screenPt;
         _testStabilizer.Reset(screenPt);
         _testLastTicks = Stopwatch.GetTimestamp();
         _testLiveStroke = CreateStrokeAt(ScreenToWorld(screenPt), null);
         StartLiveStroke(_testLiveStroke);
+    }
+
+    public void TestTransformAllImages(double dx, double dy, double deltaRotDeg, double scaleFactor, bool toggleLayer)
+    {
+        for (int i = 0; i < _page.Images.Count; i++)
+        {
+            var img = _page.Images[i];
+            img.X += dx;
+            img.Y += dy;
+            img.RotationDegrees = ((img.RotationDegrees + deltaRotDeg) % 360.0 + 360.0) % 360.0;
+            if (Math.Abs(scaleFactor - 1.0) > 0.001)
+            {
+                double cx = img.X + img.Width * 0.5;
+                double cy = img.Y + img.Height * 0.5;
+                img.Width = Math.Clamp(img.Width * scaleFactor, 90, 900);
+                img.Height = Math.Clamp(img.Height * scaleFactor, 60, 600);
+                img.X = cx - img.Width * 0.5;
+                img.Y = cy - img.Height * 0.5;
+            }
+            if (toggleLayer) img.IsAboveStrokes = !img.IsAboveStrokes;
+        }
+        _dirtyImages = true;
+        _dirtyOverlay = true;
+        MarkCanvasActive();
+        ScheduleRender();
+        DocumentChanged?.Invoke();
     }
 
     public void TestMoveStroke(Point screenPt)

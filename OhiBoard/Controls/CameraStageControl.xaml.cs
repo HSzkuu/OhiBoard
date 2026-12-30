@@ -62,6 +62,7 @@ public partial class CameraStageControl : UserControl, IDisposable
     private volatile bool _isFrozen;
     private volatile bool _stageVisible;
     private int _startGeneration;
+    private long _lastEmptyEnumTicks;
     private readonly SemaphoreSlim _cameraOpLock = new(1, 1);
 
     private double _zoom = 1.0;
@@ -360,12 +361,24 @@ public partial class CameraStageControl : UserControl, IDisposable
         CamInkCanvas.PalmEraserThresholdPx = Settings.PalmEraserThresholdPx;
         if (_devices.Count == 0)
         {
-            RefreshDevices(autoStart: true);
+            // Throttle repeated empty-device MediaFoundation enumerations during rapid stage toggles (re-scan at most once per 3s unless manual)
+            long now = Stopwatch.GetTimestamp();
+            if (_lastEmptyEnumTicks == 0 || (now - _lastEmptyEnumTicks) / (double)Stopwatch.Frequency >= 3.0)
+            {
+                _lastEmptyEnumTicks = now;
+                RefreshDevices(autoStart: true);
+            }
         }
         else if (!_camera.IsRunning && CameraCombo.SelectedItem is CameraDeviceDescriptor dev)
         {
             StartSelectedCamera(dev);
         }
+    }
+
+    public async Task WaitForCameraIdleAsync()
+    {
+        await _cameraOpLock.WaitAsync();
+        _cameraOpLock.Release();
     }
 
     public async void DeactivateCamera(bool keepWarm)
@@ -431,5 +444,6 @@ public partial class CameraStageControl : UserControl, IDisposable
         _camera.Dispose();
         _d3dSurface?.Dispose();
         _d3dSurface = null;
+        _cameraOpLock.Dispose();
     }
 }

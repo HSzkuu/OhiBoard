@@ -154,9 +154,9 @@
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
                             <Button Content="重新检测" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#475569"
                                     Height="34" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Click="StartBenchmark_Click"/>
-                            <Button Content="短压测" Style="{StaticResource PillButtonStyle}" Background="#ECFDF5" Foreground="#059669" FontWeight="SemiBold"
+                            <Button Content="实机短测" Style="{StaticResource PillButtonStyle}" Background="#ECFDF5" Foreground="#059669" FontWeight="SemiBold"
                                     Height="34" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Click="StartShortStress_Click"/>
-                            <Button Content="完整压测" Style="{StaticResource PillButtonStyle}" Background="#FEF3C7" Foreground="#B45309" FontWeight="SemiBold"
+                            <Button Content="极限跑分" Style="{StaticResource PillButtonStyle}" Background="#FEF3C7" Foreground="#B45309" FontWeight="SemiBold"
                                     Height="34" Padding="10,4" FontSize="11.5" Click="StartFullStress_Click"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
@@ -182,7 +182,7 @@
                         </Grid>
                     </Border>
 
-                    <ScrollViewer MaxHeight="290" VerticalScrollBarVisibility="Auto" Margin="0,0,0,12">
+                    <ScrollViewer MaxHeight="330" VerticalScrollBarVisibility="Auto" Margin="0,0,0,12">
                         <StackPanel x:Name="StressRowsHost"/>
                     </ScrollViewer>
 
@@ -190,9 +190,9 @@
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
                             <Button Content="返回评分" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#475569"
                                     Height="34" Padding="11,4" FontSize="11.5" Margin="0,0,6,0" Click="BackToScore_Click"/>
-                            <Button Content="短压测" Style="{StaticResource PillButtonStyle}" Background="#ECFDF5" Foreground="#059669" FontWeight="SemiBold"
+                            <Button Content="实机短测" Style="{StaticResource PillButtonStyle}" Background="#ECFDF5" Foreground="#059669" FontWeight="SemiBold"
                                     Height="34" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Click="StartShortStress_Click"/>
-                            <Button Content="完整压测" Style="{StaticResource PillButtonStyle}" Background="#FEF3C7" Foreground="#B45309" FontWeight="SemiBold"
+                            <Button Content="极限跑分" Style="{StaticResource PillButtonStyle}" Background="#FEF3C7" Foreground="#B45309" FontWeight="SemiBold"
                                     Height="34" Padding="10,4" FontSize="11.5" Click="StartFullStress_Click"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

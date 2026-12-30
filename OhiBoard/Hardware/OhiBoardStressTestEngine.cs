@@ -34,7 +34,9 @@ public sealed record ClassroomStressReport(
     int PassedCount,
     int TotalCount,
     IReadOnlyList<StressScenarioResult> Scenarios,
-    string ReportFilePath);
+    string ReportFilePath,
+    int OverallScore = 0,
+    string SummaryHeadline = "");
 
 public sealed record StressProgress(
     int StepIndex,
@@ -620,10 +622,10 @@ public static class OhiBoardStressTestEngine
             sw.Elapsed.TotalSeconds);
     }
 
-    public static string ExportReport(ClassroomStressMode mode, double totalSec, IReadOnlyList<StressScenarioResult> results)
-        => WriteMarkdownReport(mode, totalSec, results);
+    public static string ExportReport(ClassroomStressMode mode, double totalSec, IReadOnlyList<StressScenarioResult> results, int overallScore = 0, string headline = "")
+        => WriteMarkdownReport(mode, totalSec, results, overallScore, headline);
 
-    private static string WriteMarkdownReport(ClassroomStressMode mode, double totalSec, IReadOnlyList<StressScenarioResult> results)
+    private static string WriteMarkdownReport(ClassroomStressMode mode, double totalSec, IReadOnlyList<StressScenarioResult> results, int overallScore = 0, string headline = "")
     {
         Directory.CreateDirectory(AppSettings.LogsDir);
         string tag = mode == ClassroomStressMode.Full ? "full" : "short";
@@ -631,13 +633,14 @@ public static class OhiBoardStressTestEngine
         var hw = SystemPerformanceProfiler.Current;
         var disp = SystemPerformanceProfiler.ActiveDisplay;
 
-        var sb = new StringBuilder(2048);
-        sb.AppendLine($"# OhiBoard 真实课堂压力测试报告（{(mode == ClassroomStressMode.Full ? "完整压测" : "短时间压测")}）");
+        var sb = new StringBuilder(4096);
+        sb.AppendLine($"# OhiBoard 全功能实机高压跑分报告（{(mode == ClassroomStressMode.Full ? "极限全面跑分" : "标准实机压测")}）");
         sb.AppendLine();
         sb.AppendLine($"- **时间**: {DateTime.Now:yyyy-MM-dd HH:mm:ss} · 总耗时 {totalSec:0.0} s");
         sb.AppendLine($"- **版本**: `v{UpdateService.CurrentVersionString}`");
         sb.AppendLine($"- **硬件**: {hw.CpuName} ({hw.LogicalCores} 线程 / {hw.TotalRamGb:0.#} GB) + {hw.PrimaryGpu.Name}");
         sb.AppendLine($"- **屏幕**: {disp.ShortLabel}");
+        if (overallScore > 0) sb.AppendLine($"- **综合实机跑分**: **{overallScore} 分** · {headline}");
         sb.AppendLine($"- **结论**: **{results.Count(r => r.Passed)} / {results.Count} 项通过**");
         sb.AppendLine();
         sb.AppendLine("| # | 测试场景 | 结论 | 核心指标 | 详情 | 耗时 |");

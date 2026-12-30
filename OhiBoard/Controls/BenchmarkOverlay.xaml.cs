@@ -182,8 +182,11 @@ public partial class BenchmarkOverlay : UserControl
         StressResultPanel.Visibility = Visibility.Visible;
 
         bool allPass = report.PassedCount == report.TotalCount;
-        TxtStressBannerTitle.Text = report.Mode == ClassroomStressMode.Full ? "实机完整课堂压测完成" : "实机短时间课堂压测完成";
-        TxtStressBannerSub.Text = $"总耗时 {report.TotalDurationSec:0.0}s · 报告已导出至 data\\logs\\{Path.GetFileName(report.ReportFilePath)}";
+        string scoreSuffix = report.OverallScore > 0 ? $" · 综合实机跑分 {report.OverallScore} 分" : "";
+        TxtStressBannerTitle.Text = (report.Mode == ClassroomStressMode.Full ? "极限全面实机跑分完成" : "标准实机高压压测完成") + scoreSuffix;
+        TxtStressBannerSub.Text = string.IsNullOrWhiteSpace(report.SummaryHeadline)
+            ? $"总耗时 {report.TotalDurationSec:0.0}s · 报告：data\\logs\\{Path.GetFileName(report.ReportFilePath)}"
+            : $"{report.SummaryHeadline} · 耗时 {report.TotalDurationSec:0.0}s";
         TxtStressPassCount.Text = $"{report.PassedCount} / {report.TotalCount} 通过";
         StressPassBadge.Background = new SolidColorBrush(allPass ? Color.FromRgb(5, 150, 105) : Color.FromRgb(217, 119, 6));
 

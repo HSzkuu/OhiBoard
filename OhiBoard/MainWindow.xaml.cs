@@ -66,6 +66,7 @@ public partial class MainWindow : Window
     private double _measuredFrameMs;
     private bool _hudShowingIdle;
     private long _transitionActiveUntilTicks;
+    private CancellationTokenSource? _fullscreenReassertCts;
 
     // Bottom edge-swipe gesture tracking (right edge is now a click-only button!)
     private Point? _bottomEdgeStart;
@@ -891,22 +892,33 @@ public partial class MainWindow : Window
     private void SchedulePostCameraFullscreenReassert()
     {
         if (!_isFullscreen || !_settings.AutoReassertFullscreen) return;
-        // If Huorong Security or Windows briefly popped a camera-access toast, re-assert fullscreen after it clears so ClassIsland auto-hides!
+        // Cancel any previous pending reassert task so rapid camera switches never pile up timers/handles!
+        try { _fullscreenReassertCts?.Cancel(); _fullscreenReassertCts?.Dispose(); } catch { }
+        var cts = new CancellationTokenSource();
+        _fullscreenReassertCts = cts;
+        var ct = cts.Token;
+
         _ = Task.Run(async () =>
         {
-            await Task.Delay(1200);
-            await Dispatcher.InvokeAsync(() =>
+            try
             {
-                if (_isFullscreen && IsActive && WindowState != WindowState.Minimized)
-                    ApplyTrueFullscreenBounds();
-            });
-            await Task.Delay(1600);
-            await Dispatcher.InvokeAsync(() =>
-            {
-                if (_isFullscreen && IsActive && WindowState != WindowState.Minimized)
-                    ApplyTrueFullscreenBounds();
-            });
-        });
+                await Task.Delay(1200, ct);
+                if (ct.IsCancellationRequested) return;
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    if (!ct.IsCancellationRequested && _isFullscreen && IsActive && WindowState != WindowState.Minimized)
+                        ApplyTrueFullscreenBounds();
+                });
+                await Task.Delay(1600, ct);
+                if (ct.IsCancellationRequested) return;
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    if (!ct.IsCancellationRequested && _isFullscreen && IsActive && WindowState != WindowState.Minimized)
+                        ApplyTrueFullscreenBounds();
+                });
+            }
+            catch (OperationCanceledException) { }
+        }, ct);
     }
 
     private void Window_StateChanged(object? sender, EventArgs e)
