@@ -7,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using OhiBoard.Camera;
 using OhiBoard.Hardware;
 using OhiBoard.Models;
 using OhiBoard.Services;
@@ -15,7 +16,8 @@ namespace OhiBoard.Controls;
 
 public partial class CameraStageControl : UserControl, IDisposable
 {
-    private readonly MediaFoundationCamera _camera = new();
+    // R6 Single lifecycle & frame-buffer owner for document camera pipeline
+    private readonly CameraSession _cameraSession;
     private List<CameraDeviceDescriptor> _devices = new();
     private List<CameraResolutionOption> _resolutions = new();
     private bool _suppressSelection;
@@ -24,33 +26,11 @@ public partial class CameraStageControl : UserControl, IDisposable
     private D3D11SharedSurface? _d3dSurface;
     private bool _d3dBridgeDisabled;
     public bool IsGpuD3DImageActive => !_d3dBridgeDisabled && _d3dSurface != null && _d3dSurface.IsValid;
-    // Race-free 3-buffer pool: capture writes _writeBuf -> swaps into _readyBuf -> UI swaps into _displayBuf
-    private byte[]? _writeBuf;
-    private byte[]? _readyBuf;
-    private byte[]? _displayBuf;
-    private readonly object _frameLock = new();
-    private int _readyW, _readyH, _readyStride;
-    private int _displayW, _displayH, _displayStride;
     private bool _pendingAutoFitPaperOnFrame;
-    private volatile bool _frameDirty;
-
-    // Adaptive motion-gated presentation (saves >90% RAM/GPU bandwidth on stationary paper, <33ms instant wakeup on motion!)
-    private const int MotionGridW = 48;
-    private const int MotionGridH = 36;
-    private readonly byte[] _prevMotionGrid = new byte[MotionGridW * MotionGridH];
-    private readonly byte[] _currMotionGrid = new byte[MotionGridW * MotionGridH];
-    private bool _motionGridValid;
-    private long _lastMotionTicks;
-    private long _lastPresentTicks;
-    private volatile bool _forceNextFramePresent = true;
-    private volatile bool _isStationaryPowerSave;
-    private volatile bool _focusWatcherActive;
     private volatile bool _isCapturingStill;
-    private TaskCompletionSource<BitmapSource?>? _stillCaptureTcs;
-    private int _stillCaptureSkipFrames;
     private HardwareTuningPlan _activeTuning = SystemPerformanceProfiler.Current.AutoTuning;
 
-    // Post-focus whole-paper auto-fit watcher + async vision/album cancellation (Phase 5)
+    // Post-focus whole-paper auto-fit watcher + async album cancellation
     private System.Windows.Threading.DispatcherTimer? _focusWatchTimer;
     private CancellationTokenSource? _visionCts;
     private CancellationTokenSource? _albumCts;
@@ -59,11 +39,7 @@ public partial class CameraStageControl : UserControl, IDisposable
     private double _focusPeakSharpness;
     private int _focusStableTicks;
     private int _renderQueued;
-    private volatile bool _isFrozen;
-    private volatile bool _stageVisible;
-    private int _startGeneration;
     private long _lastEmptyEnumTicks;
-    private readonly SemaphoreSlim _cameraOpLock = new(1, 1);
 
     private double _zoom = 1.0;
     private double _rotation = 0.0;
@@ -106,11 +82,11 @@ public partial class CameraStageControl : UserControl, IDisposable
     private int _frameCount;
     private DateTime _fpsTime = DateTime.UtcNow;
     public double CurrentCameraFps { get; private set; }
-    public int CurrentCameraWidth => _camera.Width;
-    public int CurrentCameraHeight => _camera.Height;
-    public string CurrentCameraFormat => _camera.ActiveFormatName;
-    public bool IsCameraHardwareAccel => _camera.UsingHardwareGpu;
-    public bool IsStationaryPowerSaveActive => _isStationaryPowerSave;
+    public int CurrentCameraWidth => _cameraSession.Width;
+    public int CurrentCameraHeight => _cameraSession.Height;
+    public string CurrentCameraFormat => _cameraSession.ActiveFormatName;
+    public bool IsCameraHardwareAccel => _cameraSession.UsingHardwareGpu;
+    public bool IsStationaryPowerSaveActive => _cameraSession.IsStationaryPowerSaveActive;
 
     // Hardware slider suppression
     private bool _suppressPropEvents;
@@ -192,8 +168,10 @@ public partial class CameraStageControl : UserControl, IDisposable
             ToastMessage?.Invoke("已清空展台批注（可点撤销恢复）");
         };
 
-        _camera.FrameReady += Camera_FrameReady;
-        _camera.ErrorOccurred += msg => Dispatcher.BeginInvoke(() =>
+        _cameraSession = new CameraSession(isActivelyAnnotating: () => CamInkCanvas?.IsActivelyWriting == true);
+        _cameraSession.LatestFrameAvailable += OnSessionLatestFrameAvailable;
+        _cameraSession.StreamingStateChanged += (streaming, transitioning) => StreamingStateChanged?.Invoke(streaming, transitioning);
+        _cameraSession.ErrorOccurred += msg => Dispatcher.BeginInvoke(() =>
         {
             StatusOverlay.Visibility = Visibility.Visible;
             StatusText.Text = msg;
@@ -216,6 +194,7 @@ public partial class CameraStageControl : UserControl, IDisposable
     {
         if (plan == null) return;
         _activeTuning = plan;
+        _cameraSession.SetTuning(plan);
         CamInkCanvas?.ApplyHardwareTuning(plan);
         if (VideoImage != null)
         {
@@ -277,8 +256,7 @@ public partial class CameraStageControl : UserControl, IDisposable
     /// </summary>
     public void PausePresentationForTransition()
     {
-        _stageVisible = false;
-        _frameDirty = false;
+        _cameraSession.StageVisible = false;
         StopPostFocusWatcher();
         ResetTouchGestureState();
         CloseCamPopovers();
@@ -324,7 +302,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         _mirrorH = Settings.CameraMirrorH;
         ApplyTransform();
 
-        if (_camera.IsRunning)
+        if (_cameraSession.IsRunning)
         {
             if (Settings.AutoSelectCameraResolution)
             {
@@ -332,14 +310,14 @@ public partial class CameraStageControl : UserControl, IDisposable
                 var optimal = SystemPerformanceProfiler.PickBestResolution(_resolutions, Settings.PerformanceMode);
                 int targetW = optimal?.Width ?? plan.RecommendedCamWidth;
                 int targetH = optimal?.Height ?? plan.RecommendedCamHeight;
-                if ((_camera.Width != targetW || _camera.Height != targetH) &&
+                if ((_cameraSession.Width != targetW || _cameraSession.Height != targetH) &&
                     CameraCombo.SelectedItem is CameraDeviceDescriptor autoDev)
                 {
                     StartSelectedCamera(autoDev, targetW, targetH, allowAutoRefine: false);
                     return;
                 }
             }
-            else if (_camera.Width != Settings.PreferredCameraWidth || _camera.Height != Settings.PreferredCameraHeight)
+            else if (_cameraSession.Width != Settings.PreferredCameraWidth || _cameraSession.Height != Settings.PreferredCameraHeight)
             {
                 if (CameraCombo.SelectedItem is CameraDeviceDescriptor dev)
                 {
@@ -353,10 +331,7 @@ public partial class CameraStageControl : UserControl, IDisposable
 
     public void ActivateCamera()
     {
-        _stageVisible = true;
-        _forceNextFramePresent = true;
-        _motionGridValid = false;
-        _lastMotionTicks = Stopwatch.GetTimestamp();
+        _cameraSession.StageVisible = true;
         _pendingAutoFitPaperOnFrame = Settings.AutoFitPaperOnCameraOpen;
         CamInkCanvas.PalmEraserThresholdPx = Settings.PalmEraserThresholdPx;
         if (_devices.Count == 0)
@@ -369,26 +344,17 @@ public partial class CameraStageControl : UserControl, IDisposable
                 RefreshDevices(autoStart: true);
             }
         }
-        else if (!_camera.IsRunning && CameraCombo.SelectedItem is CameraDeviceDescriptor dev)
+        else if (!_cameraSession.IsRunning && CameraCombo.SelectedItem is CameraDeviceDescriptor dev)
         {
             StartSelectedCamera(dev);
         }
     }
 
-    public async Task WaitForCameraIdleAsync()
-    {
-        var enumTask = _activeEnumTask;
-        if (enumTask != null)
-        {
-            try { await enumTask; } catch { }
-        }
-        await _cameraOpLock.WaitAsync();
-        _cameraOpLock.Release();
-    }
+    public Task WaitForCameraIdleAsync() => _cameraSession.WaitForIdleAsync();
 
     public async void DeactivateCamera(bool keepWarm)
     {
-        _stageVisible = false;
+        _cameraSession.StageVisible = false;
         _pendingAutoFitPaperOnFrame = false;
         StopPostFocusWatcher();
         ResetTouchGestureState();
@@ -396,21 +362,7 @@ public partial class CameraStageControl : UserControl, IDisposable
         CamInkCanvas.ResetActiveInput();
         if (!keepWarm)
         {
-            int gen = Interlocked.Increment(ref _startGeneration);
-            StreamingStateChanged?.Invoke(false, true);
-            await _cameraOpLock.WaitAsync();
-            try
-            {
-                if (gen == _startGeneration)
-                {
-                    await Task.Run(() => _camera.Stop());
-                }
-            }
-            finally
-            {
-                _cameraOpLock.Release();
-                StreamingStateChanged?.Invoke(_camera.IsRunning, false);
-            }
+            await _cameraSession.StopAsync();
         }
     }
 
@@ -463,7 +415,7 @@ public partial class CameraStageControl : UserControl, IDisposable
             VideoImage.Source = frame;
             if (StatusOverlay != null) StatusOverlay.Visibility = Visibility.Collapsed;
         }
-        else if (!_camera.IsRunning)
+        else if (!_cameraSession.IsRunning)
         {
             VideoImage.Source = null;
             if (StatusOverlay != null) StatusOverlay.Visibility = Visibility.Visible;
@@ -475,19 +427,12 @@ public partial class CameraStageControl : UserControl, IDisposable
 
     public BitmapSource? GetCurrentDisplayBitmap()
     {
-        lock (_frameLock)
-        {
-            if (_displayBuf != null && _displayW > 0 && _displayH > 0 && _displayStride > 0)
-            {
-                var snap = BitmapSource.Create(_displayW, _displayH, 96, 96, PixelFormats.Bgr32, null, _displayBuf, _displayStride);
-                snap.Freeze();
-                return ApplyCurrentTransformToBitmap(snap);
-            }
-            if (_writeableBitmap == null) return null;
-            var clone = _writeableBitmap.Clone();
-            clone.Freeze();
-            return ApplyCurrentTransformToBitmap(clone);
-        }
+        var snap = _cameraSession.GrabCurrentDisplayBitmapFrozen();
+        if (snap != null) return ApplyCurrentTransformToBitmap(snap);
+        if (_writeableBitmap == null) return null;
+        var clone = _writeableBitmap.Clone();
+        clone.Freeze();
+        return ApplyCurrentTransformToBitmap(clone);
     }
 
     public void Dispose()
@@ -495,9 +440,9 @@ public partial class CameraStageControl : UserControl, IDisposable
         StopPostFocusWatcher();
         try { _albumCts?.Cancel(); _albumCts?.Dispose(); } catch { }
         _albumCts = null;
-        _camera.Dispose();
+        _cameraSession.LatestFrameAvailable -= OnSessionLatestFrameAvailable;
+        _cameraSession.Dispose();
         _d3dSurface?.Dispose();
         _d3dSurface = null;
-        _cameraOpLock.Dispose();
     }
 }

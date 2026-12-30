@@ -234,36 +234,36 @@ public partial class CameraStageControl
     private void LoadHardwareProps(bool applyStartupDefaults = false)
     {
         _suppressPropEvents = true;
-        _brightnessRange = _camera.GetVideoProcAmp(0);
-        _contrastRange = _camera.GetVideoProcAmp(1);
-        _exposureRange = _camera.GetCameraControl(4);
-        _focusRange = _camera.GetCameraControl(6);
+        _brightnessRange = _cameraSession.GetVideoProcAmp(0);
+        _contrastRange = _cameraSession.GetVideoProcAmp(1);
+        _exposureRange = _cameraSession.GetCameraControl(4);
+        _focusRange = _cameraSession.GetCameraControl(6);
 
         if (applyStartupDefaults && Settings != null)
         {
             if (_exposureRange.Supported)
             {
-                _camera.SetCameraControl(4, _exposureRange.Current, auto: Settings.CameraStartupAutoExposure);
-                _exposureRange = _camera.GetCameraControl(4);
+                _cameraSession.SetCameraControl(4, _exposureRange.Current, auto: Settings.CameraStartupAutoExposure);
+                _exposureRange = _cameraSession.GetCameraControl(4);
             }
             if (_focusRange.Supported)
             {
-                _camera.SetCameraControl(6, _focusRange.Current, auto: Settings.CameraStartupAutoFocus);
-                _focusRange = _camera.GetCameraControl(6);
+                _cameraSession.SetCameraControl(6, _focusRange.Current, auto: Settings.CameraStartupAutoFocus);
+                _focusRange = _cameraSession.GetCameraControl(6);
             }
             if (Settings.CameraStartupApplyImageTuning)
             {
                 if (_brightnessRange.Supported && _brightnessRange.Max > _brightnessRange.Min)
                 {
                     int bv = _brightnessRange.Min + (int)Math.Round((_brightnessRange.Max - _brightnessRange.Min) * Math.Clamp(Settings.CameraStartupBrightness, 0, 100) / 100.0);
-                    _camera.SetVideoProcAmp(0, bv);
-                    _brightnessRange = _camera.GetVideoProcAmp(0);
+                    _cameraSession.SetVideoProcAmp(0, bv);
+                    _brightnessRange = _cameraSession.GetVideoProcAmp(0);
                 }
                 if (_contrastRange.Supported && _contrastRange.Max > _contrastRange.Min)
                 {
                     int cv = _contrastRange.Min + (int)Math.Round((_contrastRange.Max - _contrastRange.Min) * Math.Clamp(Settings.CameraStartupContrast, 0, 100) / 100.0);
-                    _camera.SetVideoProcAmp(1, cv);
-                    _contrastRange = _camera.GetVideoProcAmp(1);
+                    _cameraSession.SetVideoProcAmp(1, cv);
+                    _contrastRange = _cameraSession.GetVideoProcAmp(1);
                 }
             }
         }
@@ -294,12 +294,12 @@ public partial class CameraStageControl
 
     private void BrightnessSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (!_suppressPropEvents && _brightnessRange.Supported) _camera.SetVideoProcAmp(0, (int)e.NewValue);
+        if (!_suppressPropEvents && _brightnessRange.Supported) _cameraSession.SetVideoProcAmp(0, (int)e.NewValue);
     }
 
     private void ContrastSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (!_suppressPropEvents && _contrastRange.Supported) _camera.SetVideoProcAmp(1, (int)e.NewValue);
+        if (!_suppressPropEvents && _contrastRange.Supported) _cameraSession.SetVideoProcAmp(1, (int)e.NewValue);
     }
 
     private void ExposureSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -309,7 +309,7 @@ public partial class CameraStageControl
             _suppressPropEvents = true;
             AutoExposureBox.IsChecked = false;
             _suppressPropEvents = false;
-            _camera.SetCameraControl(4, (int)e.NewValue, auto: false);
+            _cameraSession.SetCameraControl(4, (int)e.NewValue, auto: false);
         }
     }
 
@@ -320,28 +320,28 @@ public partial class CameraStageControl
             _suppressPropEvents = true;
             AutoFocusBox.IsChecked = false;
             _suppressPropEvents = false;
-            _camera.SetCameraControl(6, (int)e.NewValue, auto: false);
+            _cameraSession.SetCameraControl(6, (int)e.NewValue, auto: false);
         }
     }
 
     private void AutoExposure_Changed(object sender, RoutedEventArgs e)
     {
         if (!_suppressPropEvents && _exposureRange.Supported)
-            _camera.SetCameraControl(4, (int)ExposureSlider.Value, auto: AutoExposureBox.IsChecked == true);
+            _cameraSession.SetCameraControl(4, (int)ExposureSlider.Value, auto: AutoExposureBox.IsChecked == true);
     }
 
     private void AutoFocus_Changed(object sender, RoutedEventArgs e)
     {
         if (!_suppressPropEvents && _focusRange.Supported)
-            _camera.SetCameraControl(6, (int)FocusSlider.Value, auto: AutoFocusBox.IsChecked == true);
+            _cameraSession.SetCameraControl(6, (int)FocusSlider.Value, auto: AutoFocusBox.IsChecked == true);
     }
 
     private void ResetCameraProps_Click(object sender, RoutedEventArgs e)
     {
-        if (_brightnessRange.Supported) _camera.SetVideoProcAmp(0, _brightnessRange.Default);
-        if (_contrastRange.Supported) _camera.SetVideoProcAmp(1, _contrastRange.Default);
-        if (_exposureRange.Supported) _camera.SetCameraControl(4, _exposureRange.Default, auto: true);
-        if (_focusRange.Supported) _camera.SetCameraControl(6, _focusRange.Default, auto: true);
+        if (_brightnessRange.Supported) _cameraSession.SetVideoProcAmp(0, _brightnessRange.Default);
+        if (_contrastRange.Supported) _cameraSession.SetVideoProcAmp(1, _contrastRange.Default);
+        if (_exposureRange.Supported) _cameraSession.SetCameraControl(4, _exposureRange.Default, auto: true);
+        if (_focusRange.Supported) _cameraSession.SetCameraControl(6, _focusRange.Default, auto: true);
         LoadHardwareProps();
     }
 
@@ -374,64 +374,40 @@ public partial class CameraStageControl
         RunAutoFitPaper(silentOnFail: false);
     }
 
-    public void RunAutoFitPaper(bool silentOnFail = false)
+    public async void RunAutoFitPaper(bool silentOnFail = false)
     {
-        byte[]? rentedBuf;
-        int w, h, stride;
-        lock (_frameLock)
+        if (!_cameraSession.HasDisplayFrame)
         {
-            if (_displayBuf == null || _displayW <= 0 || _displayH <= 0)
-            {
-                if (!silentOnFail) ToastMessage?.Invoke("当前暂无展台画面，请等待画面就绪后再识纸");
-                return;
-            }
-            w = _displayW;
-            h = _displayH;
-            stride = _displayStride;
-            rentedBuf = ArrayPool<byte>.Shared.Rent(_displayBuf.Length);
-            Buffer.BlockCopy(_displayBuf, 0, rentedBuf, 0, _displayBuf.Length);
+            if (!silentOnFail) ToastMessage?.Invoke("当前暂无展台画面，请等待画面就绪后再识纸");
+            return;
         }
 
         double vw = Math.Max(320, VideoStageHost.ActualWidth);
         double vh = Math.Max(240, VideoStageHost.ActualHeight);
-        double curRot = _rotation;
-        bool curMirror = _mirrorH;
-        int gridW = _activeTuning.PaperDetectorGridWidth;
-
-        // Phase 5.3: Run paper vision completely off the UI thread & return pooled buffer cleanly!
-        _ = Task.Run(() =>
+        try
         {
-            try
-            {
-                var res = PaperAutoFitDetector.DetectAndComputeTransform(
-                    rentedBuf, w, h, stride, vw, vh, curRot, curMirror, gridW);
-                OhiBoardDebugLogger.LogCamera($"PaperFit ok={res.Success} whole={res.IsWholePaper} area={res.PaperAreaRatio:0.00} rot={res.RotationDeg:0.#} zoom={res.Zoom:0.00} msg='{res.Message}'");
+            var (valid, res) = await _cameraSession.RunPaperFitAsync(
+                vw, vh, _rotation, _mirrorH, _activeTuning.PaperDetectorGridWidth);
+            if (!valid || res == null) return;
 
-                Dispatcher.BeginInvoke(() =>
-                {
-                    if (!res.Success)
-                    {
-                        if (!silentOnFail) ToastMessage?.Invoke(res.Message);
-                        return;
-                    }
-                    ResetTouchGestureState();
-                    _rotation = NormalizeAngle(res.RotationDeg);
-                    _zoom = res.Zoom;
-                    _panX = res.PanX;
-                    _panY = res.PanY;
-                    ApplyTransform();
-                    ToastMessage?.Invoke(res.Message);
-                });
-            }
-            catch (Exception ex)
+            OhiBoardDebugLogger.LogCamera($"PaperFit ok={res.Success} whole={res.IsWholePaper} area={res.PaperAreaRatio:0.00} rot={res.RotationDeg:0.#} zoom={res.Zoom:0.00} msg='{res.Message}'");
+            if (!res.Success)
             {
-                OhiBoardDebugLogger.LogError("CAMERA", "RunAutoFitPaper failed", ex);
+                if (!silentOnFail) ToastMessage?.Invoke(res.Message);
+                return;
             }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(rentedBuf);
-            }
-        });
+            ResetTouchGestureState();
+            _rotation = NormalizeAngle(res.RotationDeg);
+            _zoom = res.Zoom;
+            _panX = res.PanX;
+            _panY = res.PanY;
+            ApplyTransform();
+            ToastMessage?.Invoke(res.Message);
+        }
+        catch (Exception ex)
+        {
+            OhiBoardDebugLogger.LogError("CAMERA", "RunAutoFitPaper failed", ex);
+        }
     }
 
     private void RefreshCameras_Click(object sender, RoutedEventArgs e) => RefreshDevices(autoStart: true);
@@ -450,15 +426,8 @@ public partial class CameraStageControl
 
     private BitmapSource? GrabCurrentRawSensorBitmap()
     {
-        lock (_frameLock)
-        {
-            if (_displayBuf == null || _displayW <= 0 || _displayH <= 0) return null;
-            byte[] copy = new byte[_displayBuf.Length];
-            Buffer.BlockCopy(_displayBuf, 0, copy, 0, _displayBuf.Length);
-            var raw = BitmapSource.Create(_displayW, _displayH, 96, 96, PixelFormats.Bgr32, null, copy, _displayStride);
-            raw.Freeze();
-            return ApplyCurrentTransformToBitmap(raw);
-        }
+        var raw = _cameraSession.GrabCurrentDisplayBitmapFrozen();
+        return raw != null ? ApplyCurrentTransformToBitmap(raw) : null;
     }
 
     private async Task<BitmapSource?> CaptureFullResolutionStillAsync()
@@ -470,50 +439,17 @@ public partial class CameraStageControl
             .FirstOrDefault();
 
         bool alreadyAtMax = maxRes == null ||
-                            (_camera.Width == maxRes.Width && _camera.Height == maxRes.Height) ||
+                            (_cameraSession.Width == maxRes.Width && _cameraSession.Height == maxRes.Height) ||
                             CameraCombo.SelectedItem is not CameraDeviceDescriptor;
 
-        if (alreadyAtMax || _isFrozen)
+        if (alreadyAtMax || _cameraSession.IsFrozen)
         {
             return GrabCurrentRawSensorBitmap();
         }
 
         var dev = (CameraDeviceDescriptor)CameraCombo.SelectedItem!;
-        int prevW = _camera.Width;
-        int prevH = _camera.Height;
-        BitmapSource? captured = null;
-
-        await _cameraOpLock.WaitAsync();
-        try
-        {
-            var tcs = new TaskCompletionSource<BitmapSource?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _stillCaptureSkipFrames = 3; // Let sensor AE settle cleanly on 3rd full-res frame
-            _stillCaptureTcs = tcs;
-
-            bool switched = await Task.Run(() => _camera.Start(dev.SymbolicLink, maxRes!.Width, maxRes.Height));
-            if (switched)
-            {
-                var done = await Task.WhenAny(tcs.Task, Task.Delay(2500));
-                if (done == tcs.Task)
-                {
-                    captured = await tcs.Task;
-                }
-            }
-            _stillCaptureTcs = null;
-
-            // Immediately restore smooth preview resolution
-            await Task.Run(() => _camera.Start(dev.SymbolicLink, prevW, prevH));
-            _forceNextFramePresent = true;
-            _motionGridValid = false;
-        }
-        catch
-        {
-            _stillCaptureTcs = null;
-        }
-        finally
-        {
-            _cameraOpLock.Release();
-        }
+        var captured = await _cameraSession.CaptureFullResolutionStillAsync(
+            dev, maxRes!.Width, maxRes.Height, _activeTuning.EnableCameraHardwareMft, TimeSpan.FromMilliseconds(2500), skipWarmupFrames: 3);
 
         return captured != null ? ApplyCurrentTransformToBitmap(captured) : GrabCurrentRawSensorBitmap();
     }
@@ -521,7 +457,7 @@ public partial class CameraStageControl
     private async void CaptureSnapshot_Click(object sender, RoutedEventArgs e)
     {
         if (_isCapturingStill) return;
-        if (_displayBuf == null || _displayW <= 0)
+        if (!_cameraSession.HasDisplayFrame)
         {
             ToastMessage?.Invoke("当前暂无展台画面");
             return;
@@ -533,7 +469,7 @@ public partial class CameraStageControl
         {
             PlayShutterFlash();
             var maxRes = _resolutions.OrderByDescending(r => (long)r.Width * r.Height).FirstOrDefault();
-            if (maxRes != null && (maxRes.Width != _camera.Width || maxRes.Height != _camera.Height) && !_isFrozen)
+            if (maxRes != null && (maxRes.Width != _cameraSession.Width || maxRes.Height != _cameraSession.Height) && !_cameraSession.IsFrozen)
             {
                 ToastMessage?.Invoke($"正在拍摄全幅最高分辨率原图 ({maxRes.Width}×{maxRes.Height})...");
             }
@@ -565,9 +501,10 @@ public partial class CameraStageControl
 
     private void FreezeBtn_Click(object sender, RoutedEventArgs e)
     {
-        _isFrozen = FreezeBtn.IsChecked == true;
-        if (!_isFrozen) _forceNextFramePresent = true;
-        FreezeBadge.Visibility = _isFrozen ? Visibility.Visible : Visibility.Collapsed;
+        bool frozen = FreezeBtn.IsChecked == true;
+        _cameraSession.IsFrozen = frozen;
+        if (!frozen) _cameraSession.ResetMotionAndForceNextFrame();
+        FreezeBadge.Visibility = frozen ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ToggleRotatePopover_Click(object sender, RoutedEventArgs e)

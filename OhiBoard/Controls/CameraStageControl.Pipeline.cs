@@ -15,28 +15,22 @@ namespace OhiBoard.Controls;
 
 public partial class CameraStageControl
 {
-    private int _enumGeneration;
-    private Task? _activeEnumTask;
-
     private async void RefreshDevices(bool autoStart)
     {
-        int enumGen = Interlocked.Increment(ref _enumGeneration);
-        var enumTask = Task.Run(() => MediaFoundationCamera.EnumerateDevices());
-        _activeEnumTask = enumTask;
-        List<CameraDeviceDescriptor> scanned;
+        (bool isLatest, List<CameraDeviceDescriptor> scanned) res;
         try
         {
-            scanned = await enumTask;
+            res = await _cameraSession.EnumerateDevicesAsync();
         }
         catch (Exception ex)
         {
             OhiBoardDebugLogger.LogError("CAMERA", "Async EnumerateDevices failed", ex);
             return;
         }
-        if (enumGen != _enumGeneration) return;
+        if (!res.isLatest) return;
 
         _suppressSelection = true;
-        _devices = scanned;
+        _devices = res.scanned;
         CameraCombo.ItemsSource = _devices;
 
         if (_devices.Count == 0)
@@ -67,7 +61,7 @@ public partial class CameraStageControl
         CameraCombo.SelectedIndex = idx;
         _suppressSelection = false;
 
-        if (autoStart && _stageVisible)
+        if (autoStart && _cameraSession.StageVisible)
         {
             StartSelectedCamera(_devices[idx]);
         }
@@ -75,10 +69,9 @@ public partial class CameraStageControl
 
     private async void StartSelectedCamera(CameraDeviceDescriptor dev, int? reqW = null, int? reqH = null, bool allowAutoRefine = true)
     {
-        int gen = Interlocked.Increment(ref _startGeneration);
         StatusOverlay.Visibility = Visibility.Visible;
         StatusText.Text = $"正在切换 {dev.FriendlyName} ...";
-        _isFrozen = false;
+        _cameraSession.IsFrozen = false;
         FreezeBtn.IsChecked = false;
         FreezeBadge.Visibility = Visibility.Collapsed;
 
@@ -86,39 +79,27 @@ public partial class CameraStageControl
         var hwProfile = SystemPerformanceProfiler.Current;
         var tuningPlan = SystemPerformanceProfiler.ResolveTuningPlan(Settings);
         _activeTuning = tuningPlan;
+        _cameraSession.SetTuning(tuningPlan);
         int w = reqW ?? (usingAutoRes ? tuningPlan.RecommendedCamWidth : Settings.PreferredCameraWidth);
         int h = reqH ?? (usingAutoRes ? tuningPlan.RecommendedCamHeight : Settings.PreferredCameraHeight);
 
-        StreamingStateChanged?.Invoke(false, true);
-        bool ok = false;
-        await _cameraOpLock.WaitAsync();
-        try
-        {
-            if (gen != _startGeneration) return;
-            ok = await Task.Run(() => _camera.Start(dev.SymbolicLink, w, h, tuningPlan.EnableCameraHardwareMft));
-        }
-        finally
-        {
-            _cameraOpLock.Release();
-        }
+        var startRes = await _cameraSession.StartAsync(dev, w, h, tuningPlan.EnableCameraHardwareMft);
+        if (startRes.SupersededOrCancelled) return;
 
-        if (gen != _startGeneration) return;
-        StreamingStateChanged?.Invoke(ok, false);
-
-        if (!ok)
+        if (!startRes.Succeeded)
         {
             StatusOverlay.Visibility = Visibility.Visible;
             return;
         }
 
-        _resolutions = _camera.GetSupportedResolutions();
+        _resolutions = startRes.Resolutions;
 
         // Hardware-adaptive resolution refinement: if the negotiated mode is suboptimal for this PC's tier,
         // automatically switch once to the best smooth 4:3 mode within the machine's performance budget!
         if (usingAutoRes && allowAutoRefine && _resolutions.Count > 1)
         {
             var optimal = SystemPerformanceProfiler.PickBestResolution(_resolutions, Settings.PerformanceMode);
-            if (optimal != null && (optimal.Width != _camera.Width || optimal.Height != _camera.Height))
+            if (optimal != null && (optimal.Width != startRes.Width || optimal.Height != startRes.Height))
             {
                 StartSelectedCamera(dev, optimal.Width, optimal.Height, allowAutoRefine: false);
                 return;
@@ -128,196 +109,32 @@ public partial class CameraStageControl
         Settings.PreferredCameraName = dev.FriendlyName;
         if (!Settings.AutoSelectCameraResolution)
         {
-            Settings.PreferredCameraWidth = _camera.Width;
-            Settings.PreferredCameraHeight = _camera.Height;
+            Settings.PreferredCameraWidth = startRes.Width;
+            Settings.PreferredCameraHeight = startRes.Height;
         }
         Settings.SaveDebounced();
-        OhiBoardDebugLogger.LogCamera($"CameraStarted dev='{dev.FriendlyName}' req={w}x{h} actual={_camera.Width}x{_camera.Height} fmt={_camera.ActiveFormatName} hwMft={_camera.UsingHardwareGpu} autoRes={Settings.AutoSelectCameraResolution}");
+        OhiBoardDebugLogger.LogCamera($"CameraStarted dev='{dev.FriendlyName}' req={w}x{h} actual={startRes.Width}x{startRes.Height} fmt={startRes.FormatName} hwMft={startRes.UsingHardwareGpu} autoRes={Settings.AutoSelectCameraResolution}");
         StatusOverlay.Visibility = Visibility.Visible;
         string modeHint = Settings.AutoSelectCameraResolution ? $" · {hwProfile.TierLabel}" : "";
-        StatusText.Text = $"已连接 {dev.FriendlyName} ({_camera.Width}×{_camera.Height} {_camera.ActiveFormatName}{modeHint})，等待视频画面...";
-        FpsLabel.Text = $"{_camera.Width}×{_camera.Height}{modeHint}";
+        StatusText.Text = $"已连接 {dev.FriendlyName} ({startRes.Width}×{startRes.Height} {startRes.FormatName}{modeHint})，等待视频画面...";
+        FpsLabel.Text = $"{startRes.Width}×{startRes.Height}{modeHint}";
 
         _suppressSelection = true;
         ResCombo.ItemsSource = _resolutions;
-        int resIdx = _resolutions.FindIndex(r => r.Width == _camera.Width && r.Height == _camera.Height);
+        int resIdx = _resolutions.FindIndex(r => r.Width == startRes.Width && r.Height == startRes.Height);
         if (resIdx >= 0) ResCombo.SelectedIndex = resIdx;
         _suppressSelection = false;
 
         LoadHardwareProps(applyStartupDefaults: true);
     }
 
-    private void Camera_FrameReady(byte[] bgra, int w, int h, int stride)
+    private void OnSessionLatestFrameAvailable()
     {
-        // One-shot full-resolution still photo capture interceptor (captures uncropped full-sensor max-res frame!)
-        var stillTcs = _stillCaptureTcs;
-        if (stillTcs != null)
-        {
-            if (Interlocked.Decrement(ref _stillCaptureSkipFrames) <= 0)
-            {
-                if (Interlocked.CompareExchange(ref _stillCaptureTcs, null, stillTcs) == stillTcs)
-                {
-                    try
-                    {
-                        int byteLen = stride * h;
-                        byte[] copy = new byte[byteLen];
-                        Buffer.BlockCopy(bgra, 0, copy, 0, byteLen);
-                        var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr32, null, copy, stride);
-                        bmp.Freeze();
-                        stillTcs.TrySetResult(bmp);
-                    }
-                    catch
-                    {
-                        stillTcs.TrySetResult(null);
-                    }
-                }
-            }
-            return;
-        }
-
-        // Skip all CPU copies & GPU uploads whenever frozen OR camera stage is hidden
-        if (_isFrozen || !_stageVisible) return;
-
-        long now = Stopwatch.GetTimestamp();
-        // Phase 5.2 P0 Ink Priority: while teacher is actively annotating on camera stage,
-        // cap preview frame uploads to ~20 FPS (50ms) so live handwriting NEVER competes with 4K camera copies!
-        if (CamInkCanvas.IsActivelyWriting)
-        {
-            double sinceInkPresentMs = (now - _lastPresentTicks) * 1000.0 / Stopwatch.Frequency;
-            if (sinceInkPresentMs < 50.0) return;
-        }
-
-        bool hasMotion = DetectFrameMotionFast(bgra, w, h, stride);
-
-        if (hasMotion || _forceNextFramePresent || _focusWatcherActive || !_activeTuning.EnableCameraStationaryPowerSave)
-        {
-            if (hasMotion) _lastMotionTicks = now;
-            _forceNextFramePresent = false;
-            if (_isStationaryPowerSave)
-            {
-                OhiBoardDebugLogger.LogCamera("MotionWakeup -> full FPS resumed (<33ms)");
-            }
-            _isStationaryPowerSave = false;
-        }
-        else
-        {
-            // Adaptive stationary power-save driven by active tuning plan (Aggressive / Standard / Gentle)
-            double stillSec = (now - _lastMotionTicks) / (double)Stopwatch.Frequency;
-            double sincePresentMs = (now - _lastPresentTicks) * 1000.0 / Stopwatch.Frequency;
-            if (stillSec >= _activeTuning.CameraPowerSaveDeepSec)
-            {
-                if (!_isStationaryPowerSave) OhiBoardDebugLogger.LogCamera($"StationaryPowerSave DEEP ({1000.0 / Math.Max(1, _activeTuning.CameraPowerSaveDeepIntervalMs):0.#} FPS)");
-                _isStationaryPowerSave = true;
-                if (sincePresentMs < _activeTuning.CameraPowerSaveDeepIntervalMs) return;
-            }
-            else if (stillSec >= _activeTuning.CameraPowerSaveShortSec)
-            {
-                if (!_isStationaryPowerSave) OhiBoardDebugLogger.LogCamera("StationaryPowerSave SHORT (8 FPS)");
-                _isStationaryPowerSave = true;
-                if (sincePresentMs < 125.0) return; // 8 FPS settle phase
-            }
-            else
-            {
-                _isStationaryPowerSave = false;
-            }
-        }
-
-        _lastPresentTicks = now;
-        int len = stride * h;
-        if (_writeBuf == null || _writeBuf.Length != len)
-        {
-            _writeBuf = new byte[len];
-        }
-        // Copy outside lock into dedicated capture-owned buffer
-        Buffer.BlockCopy(bgra, 0, _writeBuf, 0, len);
-
-        lock (_frameLock)
-        {
-            (_readyBuf, _writeBuf) = (_writeBuf, _readyBuf);
-            _readyW = w;
-            _readyH = h;
-            _readyStride = stride;
-            _frameDirty = true;
-        }
-
         // Event-driven UI present (zero idle CompositionTarget.Rendering spin!)
         if (Interlocked.CompareExchange(ref _renderQueued, 1, 0) == 0)
         {
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, PresentLatestFrame);
         }
-    }
-
-    /// <summary>
-    /// Ultra-fast 48x36 sparse tile motion detector (~0.05ms on capture thread, zero heap allocations).
-    /// Evaluates 8x6 local tiles so even a small moving pen tip or hand corner wakes full FPS immediately!
-    /// </summary>
-    private bool DetectFrameMotionFast(byte[] bgra, int w, int h, int stride)
-    {
-        if (w < 64 || h < 64 || stride < w * 4) return true;
-
-        unsafe
-        {
-            fixed (byte* src = bgra)
-            {
-                for (int gy = 0; gy < MotionGridH; gy++)
-                {
-                    int sy = (int)((long)gy * h / MotionGridH);
-                    byte* row = src + sy * stride;
-                    int dstRow = gy * MotionGridW;
-                    for (int gx = 0; gx < MotionGridW; gx++)
-                    {
-                        int sx = (int)((long)gx * w / MotionGridW);
-                        byte* p = row + sx * 4;
-                        _currMotionGrid[dstRow + gx] = (byte)((p[2] + (p[1] << 1) + p[0]) >> 2);
-                    }
-                }
-            }
-        }
-
-        if (!_motionGridValid)
-        {
-            Buffer.BlockCopy(_currMotionGrid, 0, _prevMotionGrid, 0, _currMotionGrid.Length);
-            _motionGridValid = true;
-            return true;
-        }
-
-        int totalDiff = 0;
-        double maxTileMean = 0;
-        const int tileW = 6;
-        const int tileH = 6;
-        const int tilesX = MotionGridW / tileW; // 8
-        const int tilesY = MotionGridH / tileH; // 6
-
-        for (int ty = 0; ty < tilesY; ty++)
-        {
-            int yStart = ty * tileH;
-            for (int tx = 0; tx < tilesX; tx++)
-            {
-                int xStart = tx * tileW;
-                int tileSum = 0;
-                for (int dy = 0; dy < tileH; dy++)
-                {
-                    int row = (yStart + dy) * MotionGridW + xStart;
-                    for (int dx = 0; dx < tileW; dx++)
-                    {
-                        int d = _currMotionGrid[row + dx] - _prevMotionGrid[row + dx];
-                        if (d < 0) d = -d;
-                        tileSum += d;
-                    }
-                }
-                totalDiff += tileSum;
-                double tileMean = tileSum / (double)(tileW * tileH);
-                if (tileMean > maxTileMean) maxTileMean = tileMean;
-            }
-        }
-
-        double globalMean = totalDiff / (double)_currMotionGrid.Length;
-        bool moved = maxTileMean >= 10.0 || globalMean >= 2.8;
-        if (moved)
-        {
-            Buffer.BlockCopy(_currMotionGrid, 0, _prevMotionGrid, 0, _currMotionGrid.Length);
-        }
-        return moved;
     }
 
     private void StartPostFocusAutoFitWatcher()
@@ -326,8 +143,8 @@ public partial class CameraStageControl
         _focusWatchStartTicks = Stopwatch.GetTimestamp();
         _focusPeakSharpness = 0;
         _focusStableTicks = 0;
-        _focusWatcherActive = true;
-        _forceNextFramePresent = true;
+        _cameraSession.FocusWatcherActive = true;
+        long capturedDevGen = _cameraSession.CurrentGeneration;
 
         _focusWatchTimer = new System.Windows.Threading.DispatcherTimer
         {
@@ -335,7 +152,7 @@ public partial class CameraStageControl
         };
         _focusWatchTimer.Tick += (_, _) =>
         {
-            if (!_stageVisible || _isFrozen)
+            if (!_cameraSession.StageVisible || _cameraSession.IsFrozen || capturedDevGen != _cameraSession.CurrentGeneration)
             {
                 StopPostFocusWatcher();
                 return;
@@ -350,28 +167,17 @@ public partial class CameraStageControl
             }
 
             // Wait for initial camera AE/AF warm-up AND scene stability (no hand moving paper)
-            double stillSec = (now - _lastMotionTicks) / (double)Stopwatch.Frequency;
+            double stillSec = (now - _cameraSession.LastMotionTicks) / (double)Stopwatch.Frequency;
             if (elapsedSec < 0.7 || stillSec < 0.35) return;
 
             // Phase 5.3: Defer paper-vision while teacher is actively writing; avoid overlapping jobs
             if (CamInkCanvas.IsActivelyWriting) return;
             if (Interlocked.CompareExchange(ref _visionBusy, 1, 0) != 0) return;
 
-            byte[]? rentedBuf = null;
-            int fw, fh, fstride, byteLen;
-            lock (_frameLock)
+            if (!_cameraSession.TryRentReadOnlyFrameCopy(out var copy) || copy == null)
             {
-                if (_displayBuf == null || _displayW <= 0 || _displayH <= 0)
-                {
-                    Interlocked.Exchange(ref _visionBusy, 0);
-                    return;
-                }
-                fw = _displayW;
-                fh = _displayH;
-                fstride = _displayStride;
-                byteLen = _displayBuf.Length;
-                rentedBuf = ArrayPool<byte>.Shared.Rent(byteLen);
-                Buffer.BlockCopy(_displayBuf, 0, rentedBuf, 0, byteLen);
+                Interlocked.Exchange(ref _visionBusy, 0);
+                return;
             }
 
             double vw = Math.Max(320, VideoStageHost.ActualWidth);
@@ -386,53 +192,55 @@ public partial class CameraStageControl
             {
                 try
                 {
-                    if (ct.IsCancellationRequested) return;
-                    double sharpness = PaperAutoFitDetector.ComputeFocusSharpness(rentedBuf, fw, fh, fstride);
-                    if (ct.IsCancellationRequested) return;
-
-                    if (sharpness > _focusPeakSharpness * 1.05)
+                    using (copy)
                     {
-                        _focusPeakSharpness = sharpness;
-                        _focusStableTicks = 0;
-                        return;
-                    }
+                        if (ct.IsCancellationRequested || capturedDevGen != _cameraSession.CurrentGeneration) return;
+                        double sharpness = PaperAutoFitDetector.ComputeFocusSharpness(copy.Buffer, copy.Width, copy.Height, copy.Stride);
+                        if (ct.IsCancellationRequested) return;
 
-                    if (sharpness >= _focusPeakSharpness * 0.88 && sharpness > 10.0)
-                    {
-                        _focusStableTicks++;
-                    }
-                    else
-                    {
-                        _focusStableTicks = 0;
-                        _focusPeakSharpness = sharpness;
-                        return;
-                    }
-
-                    if (_focusStableTicks < 3 || ct.IsCancellationRequested) return;
-
-                    var res = PaperAutoFitDetector.DetectAndComputeTransform(
-                        rentedBuf, fw, fh, fstride, vw, vh, curRot, curMirror, gridW);
-
-                    if (!ct.IsCancellationRequested && res.Success && res.IsWholePaper)
-                    {
-                        Dispatcher.BeginInvoke(() =>
+                        if (sharpness > _focusPeakSharpness * 1.05)
                         {
-                            if (!_focusWatcherActive || !_stageVisible || _isFrozen) return;
-                            StopPostFocusWatcher();
-                            ResetTouchGestureState();
-                            _rotation = NormalizeAngle(res.RotationDeg);
-                            _zoom = res.Zoom;
-                            _panX = res.PanX;
-                            _panY = res.PanY;
-                            ApplyTransform();
-                            ToastMessage?.Invoke($"对焦完成，已识别纸张并满屏适配：旋转 {_rotation:0.#}° · 缩放 {_zoom * 100:0}%");
-                        });
+                            _focusPeakSharpness = sharpness;
+                            _focusStableTicks = 0;
+                            return;
+                        }
+
+                        if (sharpness >= _focusPeakSharpness * 0.88 && sharpness > 10.0)
+                        {
+                            _focusStableTicks++;
+                        }
+                        else
+                        {
+                            _focusStableTicks = 0;
+                            _focusPeakSharpness = sharpness;
+                            return;
+                        }
+
+                        if (_focusStableTicks < 3 || ct.IsCancellationRequested) return;
+
+                        var res = PaperAutoFitDetector.DetectAndComputeTransform(
+                            copy.Buffer, copy.Width, copy.Height, copy.Stride, vw, vh, curRot, curMirror, gridW);
+
+                        if (!ct.IsCancellationRequested && capturedDevGen == _cameraSession.CurrentGeneration && res.Success && res.IsWholePaper)
+                        {
+                            Dispatcher.BeginInvoke(() =>
+                            {
+                                if (!_cameraSession.FocusWatcherActive || !_cameraSession.StageVisible || _cameraSession.IsFrozen || capturedDevGen != _cameraSession.CurrentGeneration) return;
+                                StopPostFocusWatcher();
+                                ResetTouchGestureState();
+                                _rotation = NormalizeAngle(res.RotationDeg);
+                                _zoom = res.Zoom;
+                                _panX = res.PanX;
+                                _panY = res.PanY;
+                                ApplyTransform();
+                                ToastMessage?.Invoke($"对焦完成，已识别纸张并满屏适配：旋转 {_rotation:0.#}° · 缩放 {_zoom * 100:0}%");
+                            });
+                        }
                     }
                 }
                 catch { }
                 finally
                 {
-                    ArrayPool<byte>.Shared.Return(rentedBuf);
                     Interlocked.Exchange(ref _visionBusy, 0);
                 }
             }, ct);
@@ -445,7 +253,7 @@ public partial class CameraStageControl
 
     private void StopPostFocusWatcher()
     {
-        _focusWatcherActive = false;
+        _cameraSession.FocusWatcherActive = false;
         try { _visionCts?.Cancel(); _visionCts?.Dispose(); } catch { }
         _visionCts = null;
         if (_focusWatchTimer != null)
@@ -458,23 +266,8 @@ public partial class CameraStageControl
     private void PresentLatestFrame()
     {
         Interlocked.Exchange(ref _renderQueued, 0);
-        if (!_frameDirty || _isFrozen) return;
-
-        int w, h, stride;
-        lock (_frameLock)
-        {
-            if (!_frameDirty || _readyBuf == null || _readyW <= 0 || _readyH <= 0) return;
-            (_displayBuf, _readyBuf) = (_readyBuf, _displayBuf);
-            w = _readyW;
-            h = _readyH;
-            stride = _readyStride;
-            _displayW = w;
-            _displayH = h;
-            _displayStride = stride;
-            _frameDirty = false;
-        }
-
-        if (_displayBuf == null) return;
+        if (!_cameraSession.TryAcquireDisplayFrame(out byte[]? displayBuf, out int w, out int h, out int stride) || displayBuf == null)
+            return;
 
         long presentT0 = OhiBoardPerfMonitor.Enabled ? Stopwatch.GetTimestamp() : 0;
         bool presentedViaD3D11 = false;
@@ -504,7 +297,7 @@ public partial class CameraStageControl
             {
                 if (VideoImage.Source != _d3dSurface.ImageSource)
                     VideoImage.Source = _d3dSurface.ImageSource;
-                presentedViaD3D11 = _d3dSurface.UploadBgraFrameAndPresent(_displayBuf, stride);
+                presentedViaD3D11 = _d3dSurface.UploadBgraFrameAndPresent(displayBuf, stride);
             }
         }
 
@@ -525,7 +318,7 @@ public partial class CameraStageControl
             {
                 unsafe
                 {
-                    fixed (byte* src = _displayBuf)
+                    fixed (byte* src = displayBuf)
                     {
                         long byteCount = (long)stride * h;
                         Buffer.MemoryCopy(src, _writeableBitmap.BackBuffer.ToPointer(), byteCount, byteCount);
@@ -561,9 +354,9 @@ public partial class CameraStageControl
         {
             double fps = _frameCount / elapsed;
             CurrentCameraFps = fps;
-            string accel = _camera.UsingHardwareGpu ? "·硬件加速" : "";
-            string stateTag = _isStationaryPowerSave ? " · 静止节能(移动瞬时唤醒)" : "";
-            FpsLabel.Text = $"{w}×{h}  {fps:0.0} FPS ({_camera.ActiveFormatName}{accel}{stateTag})";
+            string accel = _cameraSession.UsingHardwareGpu ? "·硬件加速" : "";
+            string stateTag = _cameraSession.IsStationaryPowerSaveActive ? " · 静止节能(移动瞬时唤醒)" : "";
+            FpsLabel.Text = $"{w}×{h}  {fps:0.0} FPS ({_cameraSession.ActiveFormatName}{accel}{stateTag})";
             _frameCount = 0;
             _fpsTime = DateTime.UtcNow;
         }
