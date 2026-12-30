@@ -888,6 +888,59 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         OnViewportTransformChanged();
     }
 
+    public void TestSelectTool(BoardTool tool)
+    {
+        CurrentTool = tool;
+    }
+
+    public bool TestSelectImageAtIndex(int imageIndex)
+    {
+        if (imageIndex < 0 || imageIndex >= _page.Images.Count) return false;
+        var img = _page.Images[imageIndex];
+        Point centerScreen = WorldToScreen(new Point(img.X + img.Width * 0.5, img.Y + img.Height * 0.5));
+        CurrentTool = BoardTool.PanSelect;
+        BeginSelectOrPanAt(centerScreen);
+        return _selectedImage != null;
+    }
+
+    public void TestDragSelectionOrPan(Point fromScreen, Point toScreen)
+    {
+        MoveSelectOrPan(toScreen, fromScreen);
+    }
+
+    public void TestBeginSelectOrPan(Point screenPt)
+    {
+        CurrentTool = BoardTool.PanSelect;
+        BeginSelectOrPanAt(screenPt);
+    }
+
+    public void TestEndSelectOrPan()
+    {
+        FinishImageDragIfNeeded();
+    }
+
+    public void TestToggleSelectedImageLayer()
+    {
+        if (_selectedImage != null) ToggleSelectedImageLayer();
+    }
+
+    public void TestRotateSelectedImage(double deltaDeg)
+    {
+        if (_selectedImage != null) RotateSelectedImage(deltaDeg);
+    }
+
+    public void TestClearSelection()
+    {
+        if (_selectedImage != null)
+        {
+            _selectedImage = null;
+            _dirtyOverlay = true;
+            ScheduleRender();
+        }
+    }
+
+    public BoardImageItem? TestSelectedImage => _selectedImage;
+
     public void TestStopAll()
     {
         _testLiveStroke = null;

@@ -196,7 +196,9 @@
                                     Height="34" Padding="10,4" FontSize="11.5" Click="StartFullStress_Click"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                            <Button Content="打开报告" Style="{StaticResource PrimaryPillButtonStyle}"
+                            <Button Content="定位文件" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#475569"
+                                    Height="34" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Click="RevealStressReport_Click"/>
+                            <Button Content="打开详细报告" Style="{StaticResource PrimaryPillButtonStyle}"
                                     Height="34" Padding="14,4" FontSize="12" FontWeight="SemiBold" Click="OpenStressReport_Click"/>
                         </StackPanel>
                     </Grid>

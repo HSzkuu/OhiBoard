@@ -19,13 +19,62 @@ public enum ClassroomStressMode
     Full = 1   // ~1.5-2.5min deep endurance stress suite (30-min equivalent writing, 100x camera toggle, 500-file library, 4K cam+ink)
 }
 
+public sealed record StressScenarioTelemetry(
+    int FrameCount = 0,
+    double AvgFps = 0,
+    double Low1Fps = 0,
+    double Low01Fps = 0,
+    double FrameP50Ms = 0,
+    double FrameP95Ms = 0,
+    double FrameP99Ms = 0,
+    double FrameMaxMs = 0,
+    double DroppedFramePct = 0,
+    double MemBeforeMb = 0,
+    double MemAfterMb = 0,
+    double ManagedHeapAfterMb = 0,
+    int HandlesBefore = 0,
+    int HandlesAfter = 0,
+    int Gc0Delta = 0,
+    int Gc1Delta = 0,
+    int Gc2Delta = 0,
+    int Score = 0,
+    string PassCriteria = "",
+    IReadOnlyList<KeyValuePair<string, string>>? ExtraMetrics = null);
+
+public sealed record StressGlobalTelemetry(
+    int TotalFrames = 0,
+    double AvgFps = 0,
+    double Low1Fps = 0,
+    double Low01Fps = 0,
+    double FrameP50Ms = 0,
+    double FrameP95Ms = 0,
+    double FrameP99Ms = 0,
+    double FrameMaxMs = 0,
+    double DroppedFramePct = 0,
+    double StartWorkingSetMb = 0,
+    double PeakWorkingSetMb = 0,
+    double EndWorkingSetMb = 0,
+    double StartManagedHeapMb = 0,
+    double EndManagedHeapMb = 0,
+    int StartHandles = 0,
+    int EndHandles = 0,
+    int TotalGc0 = 0,
+    int TotalGc1 = 0,
+    int TotalGc2 = 0,
+    int ThreadCount = 0,
+    double DwmVsyncFps = 0,
+    double DwmVsyncMs = 0,
+    string PerformanceModeLabel = "",
+    int[]? FrameHistogramCounts = null);
+
 public sealed record StressScenarioResult(
     int Index,
     string Name,
     bool Passed,
     string SummaryMetric,
     string DetailText,
-    double DurationSec);
+    double DurationSec,
+    StressScenarioTelemetry? Telemetry = null);
 
 public sealed record ClassroomStressReport(
     ClassroomStressMode Mode,
@@ -36,7 +85,8 @@ public sealed record ClassroomStressReport(
     IReadOnlyList<StressScenarioResult> Scenarios,
     string ReportFilePath,
     int OverallScore = 0,
-    string SummaryHeadline = "");
+    string SummaryHeadline = "",
+    StressGlobalTelemetry? GlobalTelemetry = null);
 
 public sealed record StressProgress(
     int StepIndex,
@@ -622,32 +672,222 @@ public static class OhiBoardStressTestEngine
             sw.Elapsed.TotalSeconds);
     }
 
-    public static string ExportReport(ClassroomStressMode mode, double totalSec, IReadOnlyList<StressScenarioResult> results, int overallScore = 0, string headline = "")
-        => WriteMarkdownReport(mode, totalSec, results, overallScore, headline);
+    public static string ExportReport(
+        ClassroomStressMode mode,
+        double totalSec,
+        IReadOnlyList<StressScenarioResult> results,
+        int overallScore = 0,
+        string headline = "",
+        StressGlobalTelemetry? globalTelemetry = null)
+        => WriteMarkdownReport(mode, totalSec, results, overallScore, headline, globalTelemetry);
 
-    private static string WriteMarkdownReport(ClassroomStressMode mode, double totalSec, IReadOnlyList<StressScenarioResult> results, int overallScore = 0, string headline = "")
+    private static string ResolveScoreGrade(int score) => score switch
+    {
+        >= 1080 => "S+（旗舰满刷无压力）",
+        >= 950 => "S（卓越流畅）",
+        >= 820 => "A（高负载流畅）",
+        >= 680 => "B（标准课堂可用）",
+        _ => "C（建议切换轻量档位）"
+    };
+
+    private static string WriteMarkdownReport(
+        ClassroomStressMode mode,
+        double totalSec,
+        IReadOnlyList<StressScenarioResult> results,
+        int overallScore = 0,
+        string headline = "",
+        StressGlobalTelemetry? gt = null)
     {
         Directory.CreateDirectory(AppSettings.LogsDir);
         string tag = mode == ClassroomStressMode.Full ? "full" : "short";
         string path = Path.Combine(AppSettings.LogsDir, $"OhiBoard_stress_{tag}_{DateTime.Now:yyyyMMdd_HHmmss}.md");
         var hw = SystemPerformanceProfiler.Current;
         var disp = SystemPerformanceProfiler.ActiveDisplay;
+        var plan = SystemPerformanceProfiler.ResolveTuningPlan(gt?.PerformanceModeLabel ?? "Auto");
+        double budgetMs = 1000.0 / Math.Max(24, disp.RefreshRateHz);
+        int passedCount = results.Count(r => r.Passed);
 
-        var sb = new StringBuilder(4096);
-        sb.AppendLine($"# OhiBoard 全功能实机高压跑分报告（{(mode == ClassroomStressMode.Full ? "极限全面跑分" : "标准实机压测")}）");
+        var sb = new StringBuilder(16384);
+        sb.AppendLine($"# OhiBoard 全功能实机高压跑分详细报告（{(mode == ClassroomStressMode.Full ? "极限跑分 Full" : "实机短测 Short")}）");
         sb.AppendLine();
-        sb.AppendLine($"- **时间**: {DateTime.Now:yyyy-MM-dd HH:mm:ss} · 总耗时 {totalSec:0.0} s");
-        sb.AppendLine($"- **版本**: `v{UpdateService.CurrentVersionString}`");
-        sb.AppendLine($"- **硬件**: {hw.CpuName} ({hw.LogicalCores} 线程 / {hw.TotalRamGb:0.#} GB) + {hw.PrimaryGpu.Name}");
-        sb.AppendLine($"- **屏幕**: {disp.ShortLabel}");
-        if (overallScore > 0) sb.AppendLine($"- **综合实机跑分**: **{overallScore} 分** · {headline}");
-        sb.AppendLine($"- **结论**: **{results.Count(r => r.Passed)} / {results.Count} 项通过**");
+
+        // =========================================================================
+        // 1. Executive Summary
+        // =========================================================================
+        sb.AppendLine("## 一、测试总览与综合评分");
         sb.AppendLine();
-        sb.AppendLine("| # | 测试场景 | 结论 | 核心指标 | 详情 | 耗时 |");
-        sb.AppendLine("|---:|---|---|---|---|---:|");
+        sb.AppendLine("| 项目 | 实测结果 |");
+        sb.AppendLine("|---|---|");
+        sb.AppendLine($"| 测试完成时间 | {DateTime.Now:yyyy-MM-dd HH:mm:ss} |");
+        sb.AppendLine($"| 测试模式 / 总耗时 | {(mode == ClassroomStressMode.Full ? "极限跑分（Full）" : "实机短测（Short）")} · **{totalSec:0.0} s** |");
+        sb.AppendLine($"| 软件版本 | `v{UpdateService.CurrentVersionString}` |");
+        sb.AppendLine($"| 通过率 | **{passedCount} / {results.Count} 项通过**（{(passedCount == results.Count ? "全部达标" : $"{results.Count - passedCount} 项需关注")}） |");
+        if (overallScore > 0)
+        {
+            sb.AppendLine($"| 综合实机评分 | **{overallScore} / 1200 分** · **{ResolveScoreGrade(overallScore)}** |");
+        }
+        if (!string.IsNullOrWhiteSpace(headline))
+        {
+            sb.AppendLine($"| 实机帧率概览 | {headline} |");
+        }
+        if (gt != null)
+        {
+            if (gt.TotalFrames > 0)
+            {
+                sb.AppendLine($"| 全程采样帧统计 | 共 `{gt.TotalFrames:N0}` 帧 · Avg **{gt.AvgFps:0.0} FPS** · 1% Low **{gt.Low1Fps:0.0} FPS** · 0.1% Low **{gt.Low01Fps:0.0} FPS** |");
+                sb.AppendLine($"| 全程帧时间分布 | P50 `{gt.FrameP50Ms:0.00}ms` · P95 `{gt.FrameP95Ms:0.00}ms` · P99 `{gt.FrameP99Ms:0.00}ms` · Max `{gt.FrameMaxMs:0.00}ms` · 超预算(>1.5×VSync) `{gt.DroppedFramePct:0.00}%` |");
+            }
+            sb.AppendLine($"| 进程内存变化 | 起始 `{gt.StartWorkingSetMb:0.0} MB` → 峰值 `{gt.PeakWorkingSetMb:0.0} MB` → 结束 `{gt.EndWorkingSetMb:0.0} MB`（Δ `{gt.EndWorkingSetMb - gt.StartWorkingSetMb:+0.0;-0.0} MB`） |");
+            sb.AppendLine($"| 托管堆与 GC | 托管堆 `{gt.StartManagedHeapMb:0.0} MB` → `{gt.EndManagedHeapMb:0.0} MB` · 全程 GC `Gen0={gt.TotalGc0} / Gen1={gt.TotalGc1} / Gen2={gt.TotalGc2}` |");
+            sb.AppendLine($"| 操作系统句柄与线程 | 句柄 `{gt.StartHandles}` → `{gt.EndHandles}`（Δ `{gt.EndHandles - gt.StartHandles:+0;-0}`）· 活跃线程 `{gt.ThreadCount}` |");
+        }
+        sb.AppendLine();
+
+        // =========================================================================
+        // 2. Full Hardware, Display & Pipeline Environment
+        // =========================================================================
+        sb.AppendLine("## 二、测试环境与渲染管线配置");
+        sb.AppendLine();
+        sb.AppendLine("| 维度 | 配置详情 |");
+        sb.AppendLine("|---|---|");
+        sb.AppendLine($"| 处理器 (CPU) | {hw.CpuName}（{hw.CpuVendor} · {hw.LogicalCores} 逻辑核心 · {(hw.HasAvx2 ? "支持 AVX2" : "基础指令集")}） |");
+        sb.AppendLine($"| 系统内存 (RAM) | {hw.TotalRamGb:0.#} GB |");
+        sb.AppendLine($"| 图形处理器 (GPU) | {hw.PrimaryGpu.Name}（显存 {hw.PrimaryGpu.DedicatedVramMb} MB · WPF Tier {RenderCapability.Tier >> 16}） |");
+        sb.AppendLine($"| 原生 GPU 引擎状态 | D3D11={(NativeGpuContext.Instance.IsAvailable ? "就绪" : "不可用")} · D3DImage={(NativeGpuContext.Instance.HasD3DImageBridge ? "就绪" : "回退")} · Direct2D={(NativeGpuContext.Instance.HasDirect2D ? "就绪" : "不可用")} · 设备健康={(!NativeGpuContext.Instance.IsAvailable || !NativeGpuContext.Instance.IsDeviceLost() ? "健康" : "异常")} |");
+        sb.AppendLine($"| 显示器与刷新率 | {disp.ShortLabel} · 单帧 VSync 预算 `{budgetMs:0.00} ms` |");
+        if (gt != null && gt.DwmVsyncFps > 1.0)
+        {
+            sb.AppendLine($"| DWM 硬件 VSync 实测 | `{gt.DwmVsyncFps:0.0} FPS`（实测周期 `{gt.DwmVsyncMs:0.00} ms`） |");
+        }
+        sb.AppendLine($"| 系统与运行时 | {Environment.OSVersion} · .NET `{Environment.Version}` · 64 位进程 |");
+        sb.AppendLine($"| 性能档位与渲染参数 | 档位 `{plan.ModeLabel}` · 每 GPU 分桶 `{plan.StrokesPerGpuBucket}` 笔 · 缓存上限 `{plan.CommittedCacheMaxDimPx:0}px` · 显存预算 `{plan.GpuCacheVramBudgetMb:0}MB` · 活笔同步间隔 `{plan.LiveInkFlushIntervalMs:0.0}ms` · 推荐展台 `{plan.RecommendedCamWidth}×{plan.RecommendedCamHeight}` |");
+        sb.AppendLine();
+
+        // =========================================================================
+        // 3. Per-Scenario Overview Table
+        // =========================================================================
+        sb.AppendLine("## 三、全场景实机跑分总表");
+        sb.AppendLine();
+        sb.AppendLine("| # | 测试场景 | 状态 | 单项分 | 核心指标 | Avg FPS | 1% Low | 帧 P95 | 帧 P99 | 帧 Max | 内存(MB) | 句柄Δ | GC(0/1/2) | 耗时 |");
+        sb.AppendLine("|---:|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---:|");
         foreach (var r in results)
         {
-            sb.AppendLine($"| {r.Index} | {r.Name} | {(r.Passed ? "PASS" : "WARN")} | {r.SummaryMetric} | {r.DetailText} | {r.DurationSec:0.0}s |");
+            var t = r.Telemetry;
+            string scoreStr = t != null && t.Score > 0 ? t.Score.ToString() : "-";
+            string avgFps = t != null && t.FrameCount > 0 ? $"{t.AvgFps:0.0}" : "-";
+            string low1 = t != null && t.FrameCount > 0 ? $"{t.Low1Fps:0.0}" : "-";
+            string fP95 = t != null && t.FrameCount > 0 ? $"{t.FrameP95Ms:0.0}ms" : "-";
+            string fP99 = t != null && t.FrameCount > 0 ? $"{t.FrameP99Ms:0.0}ms" : "-";
+            string fMax = t != null && t.FrameCount > 0 ? $"{t.FrameMaxMs:0.0}ms" : "-";
+            string memStr = t != null && t.MemAfterMb > 0 ? $"{t.MemAfterMb:0.0} ({t.MemAfterMb - t.MemBeforeMb:+0.0;-0.0})" : "-";
+            string hdlStr = t != null && t.HandlesAfter > 0 ? $"{t.HandlesAfter - t.HandlesBefore:+0;-0}" : "-";
+            string gcStr = t != null ? $"{t.Gc0Delta}/{t.Gc1Delta}/{t.Gc2Delta}" : "-";
+            sb.AppendLine($"| {r.Index} | {r.Name} | {(r.Passed ? "PASS" : "WARN")} | {scoreStr} | {r.SummaryMetric} | {avgFps} | {low1} | {fP95} | {fP99} | {fMax} | {memStr} | {hdlStr} | {gcStr} | {r.DurationSec:0.0}s |");
+        }
+        sb.AppendLine();
+
+        // =========================================================================
+        // 4. Deep-Dive Per-Scenario Breakdown
+        // =========================================================================
+        sb.AppendLine("## 四、逐项深度实测明细");
+        sb.AppendLine();
+        foreach (var r in results)
+        {
+            var t = r.Telemetry;
+            sb.AppendLine($"### {r.Index}. {r.Name} — {(r.Passed ? "PASS" : "WARN")}{(t != null && t.Score > 0 ? $"（{t.Score} 分）" : "")}");
+            sb.AppendLine();
+            sb.AppendLine($"- **核心摘要**: {r.SummaryMetric}（耗时 `{r.DurationSec:0.00} s`）");
+            sb.AppendLine($"- **实测详情**: {r.DetailText}");
+            if (t != null)
+            {
+                if (!string.IsNullOrWhiteSpace(t.PassCriteria))
+                    sb.AppendLine($"- **验收标准 (SLA)**: {t.PassCriteria}");
+                if (t.FrameCount > 0)
+                {
+                    sb.AppendLine($"- **帧时间统计（{t.FrameCount:N0} 帧）**: Avg `{t.AvgFps:0.0} FPS` · 1% Low `{t.Low1Fps:0.0} FPS` · 0.1% Low `{t.Low01Fps:0.0} FPS` · P50 `{t.FrameP50Ms:0.00}ms` · P95 `{t.FrameP95Ms:0.00}ms` · P99 `{t.FrameP99Ms:0.00}ms` · Max `{t.FrameMaxMs:0.00}ms` · 超预算掉帧 `{t.DroppedFramePct:0.00}%`");
+                }
+                if (t.MemAfterMb > 0 || t.HandlesAfter > 0)
+                {
+                    sb.AppendLine($"- **资源与 GC 快照**: WorkingSet `{t.MemBeforeMb:0.0} → {t.MemAfterMb:0.0} MB`（Δ `{t.MemAfterMb - t.MemBeforeMb:+0.0;-0.0} MB`）· 托管堆 `{t.ManagedHeapAfterMb:0.0} MB` · OS 句柄 `{t.HandlesBefore} → {t.HandlesAfter}`（Δ `{t.HandlesAfter - t.HandlesBefore:+0;-0}`）· GC `Gen0={t.Gc0Delta} / Gen1={t.Gc1Delta} / Gen2={t.Gc2Delta}`");
+                }
+                if (t.ExtraMetrics != null && t.ExtraMetrics.Count > 0)
+                {
+                    sb.AppendLine();
+                    sb.AppendLine("| 细分指标 | 实测数值 |");
+                    sb.AppendLine("|---|---|");
+                    foreach (var kv in t.ExtraMetrics)
+                    {
+                        sb.AppendLine($"| {kv.Key} | {kv.Value} |");
+                    }
+                }
+            }
+            sb.AppendLine();
+        }
+
+        // =========================================================================
+        // 5. Global Frame-Time Distribution Histogram
+        // =========================================================================
+        if (gt?.FrameHistogramCounts != null && gt.FrameHistogramCounts.Length == 7 && gt.TotalFrames > 0)
+        {
+            sb.AppendLine("## 五、全程帧时间分布直方图");
+            sb.AppendLine();
+            string[] labels =
+            [
+                "< 4.2 ms（≥240Hz 级）",
+                "4.2 – 7.0 ms（144Hz 级）",
+                "7.0 – 8.5 ms（120Hz 级）",
+                "8.5 – 17.0 ms（60Hz 级）",
+                "17.0 – 33.4 ms（30Hz 级）",
+                "33.4 – 50.0 ms（轻微卡顿）",
+                "> 50.0 ms（明显卡顿）"
+            ];
+            sb.AppendLine("| 帧耗时区间 | 帧数 | 占比 | 分布 |");
+            sb.AppendLine("|---|---:|---:|---|");
+            for (int i = 0; i < 7; i++)
+            {
+                int cnt = gt.FrameHistogramCounts[i];
+                double pct = cnt * 100.0 / gt.TotalFrames;
+                int bars = (int)Math.Round(pct / 4.0);
+                string barStr = bars > 0 ? new string('█', Math.Min(25, bars)) : "·";
+                sb.AppendLine($"| {labels[i]} | {cnt:N0} | {pct:0.0}% | `{barStr}` |");
+            }
+            sb.AppendLine();
+        }
+
+        // =========================================================================
+        // 6. Automated Bottleneck Diagnostics
+        // =========================================================================
+        sb.AppendLine("## 六、自动瓶颈诊断与课堂稳定性评估");
+        sb.AppendLine();
+        var warns = results.Where(r => !r.Passed).ToList();
+        if (warns.Count == 0)
+        {
+            sb.AppendLine($"- **总体结论**：全部 **{results.Count} 项**真实场景均满足课堂流畅度 SLA，书写、写满漫游、展台漫游/旋转/选择、异步保存与资源回收均表现稳定。");
+        }
+        else
+        {
+            sb.AppendLine($"- **告警项目（{warns.Count} 项）**：");
+            foreach (var w in warns)
+            {
+                sb.AppendLine($"  - `#{w.Index} {w.Name}`：{w.SummaryMetric}（{w.DetailText}）");
+            }
+        }
+
+        var withFrames = results.Where(r => r.Telemetry != null && r.Telemetry.FrameCount >= 10).ToList();
+        if (withFrames.Count > 0)
+        {
+            var lowest1Pct = withFrames.OrderBy(r => r.Telemetry!.Low1Fps).First();
+            var worstMax = withFrames.OrderByDescending(r => r.Telemetry!.FrameMaxMs).First();
+            sb.AppendLine($"- **最低 1% Low FPS 场景**：`#{lowest1Pct.Index} {lowest1Pct.Name}`（1% Low `{lowest1Pct.Telemetry!.Low1Fps:0.0} FPS`，Avg `{lowest1Pct.Telemetry!.AvgFps:0.0} FPS`）");
+            sb.AppendLine($"- **最大单帧峰值场景**：`#{worstMax.Index} {worstMax.Name}`（Max `{worstMax.Telemetry!.FrameMaxMs:0.0}ms`，P99 `{worstMax.Telemetry!.FrameP99Ms:0.0}ms`）");
+        }
+        var withGc = results.Where(r => r.Telemetry != null).ToList();
+        if (withGc.Count > 0)
+        {
+            var worstMem = withGc.OrderByDescending(r => r.Telemetry!.MemAfterMb - r.Telemetry!.MemBeforeMb).First();
+            var worstGc2 = withGc.OrderByDescending(r => r.Telemetry!.Gc2Delta).First();
+            sb.AppendLine($"- **内存净增最高场景**：`#{worstMem.Index} {worstMem.Name}`（Δ `{worstMem.Telemetry!.MemAfterMb - worstMem.Telemetry!.MemBeforeMb:+0.0;-0.0} MB`）");
+            sb.AppendLine($"- **Gen2 GC 触发最多场景**：`#{worstGc2.Index} {worstGc2.Name}`（Gen2 `{worstGc2.Telemetry!.Gc2Delta}` 次，Gen0/1 `{worstGc2.Telemetry!.Gc0Delta}/{worstGc2.Telemetry!.Gc1Delta}` 次）");
         }
 
         File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));

@@ -249,6 +249,22 @@ public partial class BenchmarkOverlay : UserControl
                 TextWrapping = TextWrapping.Wrap
             });
 
+            if (s.Telemetry is { } tel)
+            {
+                string fpsPart = tel.FrameCount > 0
+                    ? $"帧率 {tel.AvgFps:0} FPS（1% Low {tel.Low1Fps:0} · P95 {tel.FrameP95Ms:0.0}ms · Max {tel.FrameMaxMs:0.0}ms）"
+                    : "后台核心算法";
+                string resPart = $"内存 {tel.MemAfterMb:0}MB ({tel.MemAfterMb - tel.MemBeforeMb:+0.0;-0.0}) · 句柄 {tel.HandlesAfter - tel.HandlesBefore:+0;-0} · GC {tel.Gc0Delta}/{tel.Gc1Delta}/{tel.Gc2Delta}";
+                stack.Children.Add(new TextBlock
+                {
+                    Text = $"{(tel.Score > 0 ? $"[{tel.Score}分] " : "")}{fpsPart} · {resPart}",
+                    Foreground = new SolidColorBrush(Color.FromRgb(71, 85, 105)),
+                    FontSize = 9.5,
+                    Margin = new Thickness(0, 2, 0, 0),
+                    TextWrapping = TextWrapping.Wrap
+                });
+            }
+
             row.Child = stack;
             StressRowsHost.Children.Add(row);
         }
@@ -274,6 +290,24 @@ public partial class BenchmarkOverlay : UserControl
         catch (Exception ex)
         {
             ToastMessage?.Invoke("打开压测报告失败: " + ex.Message);
+        }
+    }
+
+    private void RevealStressReport_Click(object sender, RoutedEventArgs e)
+    {
+        if (_latestStressReport == null || !File.Exists(_latestStressReport.ReportFilePath)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = $"/select,\"{_latestStressReport.ReportFilePath}\"",
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            ToastMessage?.Invoke("打开报告目录失败: " + ex.Message);
         }
     }
 

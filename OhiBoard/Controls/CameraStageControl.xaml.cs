@@ -419,6 +419,55 @@ public partial class CameraStageControl : UserControl, IDisposable
     public void TriggerZoomOut() => ZoomOut_Click(this, new RoutedEventArgs());
     public void TriggerSnapshot() => CaptureSnapshot_Click(this, new RoutedEventArgs());
 
+    /// <summary>
+    /// Real foreground benchmark hooks for CameraStage: exercise the exact CameraTransformLayer
+    /// (zoom, pan, 360° rotation, mirror) and toolbar mode switching without mutating user settings.
+    /// </summary>
+    public void TestSetTransform(double zoom, double panX, double panY, double rotationDeg, bool mirrorH = false)
+    {
+        _zoom = Math.Clamp(zoom, 0.5, 8.0);
+        _panX = panX;
+        _panY = panY;
+        _rotation = NormalizeAngle(rotationDeg);
+        _mirrorH = mirrorH;
+        HighResFramePacer.PulseActivityBoost();
+        ApplyTransform();
+    }
+
+    public void TestResetTransform()
+    {
+        ResetTouchGestureState();
+        _zoom = 1.0;
+        _panX = 0;
+        _panY = 0;
+        _rotation = NormalizeAngle(Settings?.DefaultCameraRotation ?? 0);
+        _mirrorH = Settings?.CameraMirrorH ?? false;
+        ApplyTransform();
+    }
+
+    public void TestSelectCamTool(BoardTool tool, bool annotate)
+    {
+        SelectCamTool(tool, annotate);
+    }
+
+    public void TestSetSyntheticVideoFrame(BitmapSource? frame)
+    {
+        if (VideoImage == null) return;
+        if (frame != null)
+        {
+            VideoImage.Source = frame;
+            if (StatusOverlay != null) StatusOverlay.Visibility = Visibility.Collapsed;
+        }
+        else if (!_camera.IsRunning)
+        {
+            VideoImage.Source = null;
+            if (StatusOverlay != null) StatusOverlay.Visibility = Visibility.Visible;
+        }
+    }
+
+    public (double Zoom, double PanX, double PanY, double RotationDeg, bool MirrorH, bool IsAnnotating) TestGetTransformState()
+        => (_zoom, _panX, _panY, _rotation, _mirrorH, _isAnnotating);
+
     public BitmapSource? GetCurrentDisplayBitmap()
     {
         lock (_frameLock)
