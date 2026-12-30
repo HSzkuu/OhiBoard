@@ -15,16 +15,38 @@ namespace OhiBoard.Controls;
 
 public partial class CameraStageControl
 {
-    private void RefreshDevices(bool autoStart)
+    private int _enumGeneration;
+    private Task? _activeEnumTask;
+
+    private async void RefreshDevices(bool autoStart)
     {
+        int enumGen = Interlocked.Increment(ref _enumGeneration);
+        var enumTask = Task.Run(() => MediaFoundationCamera.EnumerateDevices());
+        _activeEnumTask = enumTask;
+        List<CameraDeviceDescriptor> scanned;
+        try
+        {
+            scanned = await enumTask;
+        }
+        catch (Exception ex)
+        {
+            OhiBoardDebugLogger.LogError("CAMERA", "Async EnumerateDevices failed", ex);
+            return;
+        }
+        if (enumGen != _enumGeneration) return;
+
         _suppressSelection = true;
-        _devices = MediaFoundationCamera.EnumerateDevices();
+        _devices = scanned;
         CameraCombo.ItemsSource = _devices;
 
         if (_devices.Count == 0)
         {
-            StatusOverlay.Visibility = Visibility.Visible;
-            StatusText.Text = "未检测到可用摄像头/展台，请检查 USB 连接";
+            // Keep synthetic test preview visible if active during benchmark
+            if (VideoImage?.Source == null)
+            {
+                StatusOverlay.Visibility = Visibility.Visible;
+                StatusText.Text = "未检测到可用摄像头/展台，请检查 USB 连接";
+            }
             _suppressSelection = false;
             return;
         }
@@ -45,7 +67,7 @@ public partial class CameraStageControl
         CameraCombo.SelectedIndex = idx;
         _suppressSelection = false;
 
-        if (autoStart)
+        if (autoStart && _stageVisible)
         {
             StartSelectedCamera(_devices[idx]);
         }

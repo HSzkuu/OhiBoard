@@ -377,6 +377,11 @@ public partial class CameraStageControl : UserControl, IDisposable
 
     public async Task WaitForCameraIdleAsync()
     {
+        var enumTask = _activeEnumTask;
+        if (enumTask != null)
+        {
+            try { await enumTask; } catch { }
+        }
         await _cameraOpLock.WaitAsync();
         _cameraOpLock.Release();
     }

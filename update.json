@@ -1,25 +1,25 @@
 {
     "version":  "1.12.02-20261230",
     "tag":  "v1.12.02-20261230",
-    "publishedAt":  "2026-12-30T12:52:58+08:00",
+    "publishedAt":  "2026-12-30T13:07:10+08:00",
     "releasePageUrl":  "https://github.com/HSzkuu/OhiBoard/releases/tag/v1.12.02-20261230",
-    "notes":  "• 高刷屏真 VSync 帧率解锁与平滑动效：新增 HighResFramePacer 按需 1ms 高精度时钟 + 滚轮时间驱动平滑缩放 + 展台 4K 过渡动画临时 GPU 缓存，严格贴合 DWM 原生 VSync（144Hz 屏实测 144.0 FPS / 6.94ms），静止 1.5s 自动省电\n• 性能 HUD 升级：按 RenderingTime 帧去重、200ms 短窗统计真实活跃帧率、静止显示「静止省电 · NHz VSync 就绪」，并完整展示 P99 帧时间、Max 最大卡顿与 GC 次数\n• 升级 13 项全真高压实机跑分套件（支持「实机短测」与「极限跑分」+ 0–1200 综合评分 + 六段式超详细 Markdown 报告与帧时间直方图）：直接驱动真实白板/展台/文件库界面完成全 6 笔刷、单笔 40,000 点、万笔写满宽幅漫游与深度缩放、满屏掌擦撤销、白板选择工具与 6 高清贴图 360° 互动、多页高负载快翻、边写边异步自动保存、4K 全景导出、真实 4K 展台+识纸+Direct2D 批注、展台漫游/360°自由旋转/缩放/选择与笔迹随动、500 份文件库冷热缓存、连续切展台泄漏审计与课堂续航测试\n• 修复展台高频连续切换时的句柄累积（取消重叠的 2.8s 全屏重申任务 + 节流无设备重复枚举 + 释放 D3D11/COM 同步句柄）",
+    "notes":  "• 高刷屏真 VSync 帧率解锁与平滑动效：新增 HighResFramePacer 按需 1ms 高精度时钟 + 滚轮时间驱动平滑缩放 + 展台 4K 过渡动画临时 GPU 缓存，严格贴合 DWM 原生 VSync（144Hz 屏实测 144.0 FPS / 6.94ms），静止 1.5s 自动省电\n• 性能 HUD 升级：按 RenderingTime 帧去重、200ms 短窗统计真实活跃帧率、静止显示「静止省电 · NHz VSync 就绪」，并完整展示 P99 帧时间、Max 最大卡顿与 GC 次数\n• 升级 13 项全真高压实机跑分套件（支持「实机短测」与「极限跑分」+ 0–1200 综合评分 + 六段式超详细 Markdown 报告与帧时间直方图）：直接驱动真实白板/展台/文件库界面完成全 6 笔刷、单笔 40,000 点、万笔写满宽幅漫游与深度缩放、满屏掌擦撤销、白板选择工具与 6 高清贴图 360° 互动、多页高负载快翻、边写边异步自动保存、4K 全景导出、真实 4K 展台+识纸+Direct2D 批注、展台漫游/360°自由旋转/缩放/选择与笔迹随动、500 份文件库冷热缓存、连续切展台泄漏审计与课堂续航测试\n• 修复展台高频连续切换时的句柄累积（取消重叠的 2.8s 全屏重申任务 + 节流无设备重复枚举 + 异步 MediaFoundation 枚举消除首次滑入展台卡顿 + 释放 D3D11/COM 同步句柄）\n• 空间瓦片 GPU 缓存与零 GC 流式保存：白板已提交笔迹升级为 1024×1024 空间瓦片分桶 + 硬性显存上限封顶 + 16 笔热尾缓冲 + 分帧重光栅化，彻底杜绝万笔写满漫游显存/内存暴涨；.ohib 异步保存升级为零 DTO 流式 Utf8JsonWriter，万笔撤销升级为 O(1) 精准增量更新，文件库改为每帧 12 卡分批构建",
     "setup":  {
                   "fileName":  "OhiBoard-Setup-1.12.02-20261230.exe",
                   "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.12.02-20261230/OhiBoard-Setup-1.12.02-20261230.exe",
-                  "sizeBytes":  78500864,
-                  "sha256":  "9231013441637b249f2a4753aeee5ee9a2c395c026eaf905cd61c203f899ce05"
+                  "sizeBytes":  78512128,
+                  "sha256":  "6879460bf91aef161e1067cbbef3c46fad374515a00e3b96241834c92fe44022"
               },
     "portable":  {
                      "fileName":  "OhiBoard-Portable-1.12.02-20261230-win-x64.zip",
                      "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.12.02-20261230/OhiBoard-Portable-1.12.02-20261230-win-x64.zip",
-                     "sizeBytes":  75177650,
-                     "sha256":  "22707bac09356b753b81bd7969800a9740dde327f84435c8a4b504b765f2bde3"
+                     "sizeBytes":  75189064,
+                     "sha256":  "8aba1a40b872b8431c46d8db173ef97c5bac97f200629560d85ae2409a03bcc6"
                  },
     "singleFile":  {
                        "fileName":  "OhiBoard-SingleFile-1.12.02-20261230-win-x64.exe",
                        "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.12.02-20261230/OhiBoard-SingleFile-1.12.02-20261230-win-x64.exe",
-                       "sizeBytes":  65737186,
-                       "sha256":  "f79c82da08cf348a64cd9091d96acd92c3fbba7accc165673b5bae002e0fff9d"
+                       "sizeBytes":  65740115,
+                       "sha256":  "17ae3a5a1e3e997e9e82c73e9a0a6a8e67ecee28c6147160848eae7feb932e52"
                    }
 }

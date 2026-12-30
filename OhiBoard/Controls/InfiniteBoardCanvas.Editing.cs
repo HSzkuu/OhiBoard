@@ -365,10 +365,7 @@ public sealed partial class InfiniteBoardCanvas
             {
                 if (hostBucket.Strokes.Count == 0)
                 {
-                    if (hostBucket.CacheActive) _activeCachedBuckets = Math.Max(0, _activeCachedBuckets - 1);
-                    hostBucket.Visual.CacheMode = null;
-                    _committedStrokesLayer.Children.Remove(hostBucket.Visual);
-                    _gpuBuckets.Remove(hostBucket);
+                    RemoveEmptyBucket(hostBucket);
                 }
                 else
                 {

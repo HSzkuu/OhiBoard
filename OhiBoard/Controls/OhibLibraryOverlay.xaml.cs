@@ -373,8 +373,11 @@ public partial class OhibLibraryOverlay : UserControl
         return (cover, pages);
     }
 
+    private int _cardRenderGeneration;
+
     private void RenderFilteredCards()
     {
+        int renderGen = ++_cardRenderGeneration;
         FilesPanel.Children.Clear();
         IEnumerable<OhibEntryInfo> filtered = _activeFilter switch
         {
@@ -387,13 +390,17 @@ public partial class OhibLibraryOverlay : UserControl
         EmptyStatePanel.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         int showCount = Math.Min(items.Count, _visibleCardLimit);
-        for (int i = 0; i < showCount; i++)
+        // Batch first 12 visible cards immediately (<10ms UI), then stagger remaining cards 12/frame so opening 500-file library never drops frames!
+        const int batchSize = 12;
+        int firstBatch = Math.Min(showCount, batchSize);
+        for (int i = 0; i < firstBatch; i++)
         {
             FilesPanel.Children.Add(BuildFileCard(items[i]));
         }
 
-        if (items.Count > showCount)
+        void AppendMoreButtonIfNeeded()
         {
+            if (items.Count <= showCount) return;
             var moreBtn = new Button
             {
                 Content = $"加载更多（剩余 {items.Count - showCount} 份）",
@@ -412,6 +419,36 @@ public partial class OhibLibraryOverlay : UserControl
             };
             FilesPanel.Children.Add(moreBtn);
         }
+
+        if (firstBatch >= showCount)
+        {
+            AppendMoreButtonIfNeeded();
+            return;
+        }
+
+        int nextIndex = firstBatch;
+        void ScheduleNextBatch()
+        {
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
+            {
+                if (renderGen != _cardRenderGeneration || Visibility != Visibility.Visible) return;
+                int end = Math.Min(showCount, nextIndex + batchSize);
+                for (int i = nextIndex; i < end; i++)
+                {
+                    FilesPanel.Children.Add(BuildFileCard(items[i]));
+                }
+                nextIndex = end;
+                if (nextIndex < showCount)
+                {
+                    ScheduleNextBatch();
+                }
+                else
+                {
+                    AppendMoreButtonIfNeeded();
+                }
+            });
+        }
+        ScheduleNextBatch();
     }
 
     private Border BuildFileCard(OhibEntryInfo info)

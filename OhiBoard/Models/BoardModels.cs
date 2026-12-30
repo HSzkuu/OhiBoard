@@ -347,6 +347,7 @@ public interface IBoardUndoAction
 public sealed class AddStrokeAction : IBoardUndoAction
 {
     private readonly StrokeItem _stroke;
+    public StrokeItem Stroke => _stroke;
     public AddStrokeAction(StrokeItem stroke) => _stroke = stroke;
     public long EstimatedBytes => 128 + _stroke.Points.Count * 24L;
     public void Undo(BoardPage page) => page.Strokes.Remove(_stroke);
@@ -356,18 +357,23 @@ public sealed class AddStrokeAction : IBoardUndoAction
 public sealed class RemoveStrokesAction : IBoardUndoAction
 {
     private readonly List<StrokeItem> _removed;
+    public IReadOnlyList<StrokeItem> Removed => _removed;
     public RemoveStrokesAction(List<StrokeItem> removed) => _removed = removed;
     public long EstimatedBytes => EstimateStrokesBytes(_removed);
     public void Undo(BoardPage page)
     {
+        if (_removed.Count == 0) return;
+        var existing = new HashSet<StrokeItem>(page.Strokes);
         foreach (var s in _removed)
         {
-            if (!page.Strokes.Contains(s)) page.Strokes.Add(s);
+            if (existing.Add(s)) page.Strokes.Add(s);
         }
     }
     public void Redo(BoardPage page)
     {
-        foreach (var s in _removed) page.Strokes.Remove(s);
+        if (_removed.Count == 0) return;
+        var remSet = new HashSet<StrokeItem>(_removed);
+        page.Strokes.RemoveAll(s => remSet.Contains(s));
     }
 
     internal static long EstimateStrokesBytes(List<StrokeItem> list)
@@ -382,6 +388,8 @@ public sealed class ReplaceStrokesAction : IBoardUndoAction
 {
     private readonly List<StrokeItem> _removed;
     private readonly List<StrokeItem> _added;
+    public IReadOnlyList<StrokeItem> Removed => _removed;
+    public IReadOnlyList<StrokeItem> Added => _added;
 
     public ReplaceStrokesAction(List<StrokeItem> removed, List<StrokeItem> added)
     {
@@ -393,19 +401,35 @@ public sealed class ReplaceStrokesAction : IBoardUndoAction
 
     public void Undo(BoardPage page)
     {
-        foreach (var a in _added) page.Strokes.Remove(a);
-        foreach (var r in _removed)
+        if (_added.Count > 0)
         {
-            if (!page.Strokes.Contains(r)) page.Strokes.Add(r);
+            var addedSet = new HashSet<StrokeItem>(_added);
+            page.Strokes.RemoveAll(s => addedSet.Contains(s));
+        }
+        if (_removed.Count > 0)
+        {
+            var existing = new HashSet<StrokeItem>(page.Strokes);
+            foreach (var r in _removed)
+            {
+                if (existing.Add(r)) page.Strokes.Add(r);
+            }
         }
     }
 
     public void Redo(BoardPage page)
     {
-        foreach (var r in _removed) page.Strokes.Remove(r);
-        foreach (var a in _added)
+        if (_removed.Count > 0)
         {
-            if (!page.Strokes.Contains(a)) page.Strokes.Add(a);
+            var remSet = new HashSet<StrokeItem>(_removed);
+            page.Strokes.RemoveAll(s => remSet.Contains(s));
+        }
+        if (_added.Count > 0)
+        {
+            var existing = new HashSet<StrokeItem>(page.Strokes);
+            foreach (var a in _added)
+            {
+                if (existing.Add(a)) page.Strokes.Add(a);
+            }
         }
     }
 }

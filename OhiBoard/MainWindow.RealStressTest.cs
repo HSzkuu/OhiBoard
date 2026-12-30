@@ -723,6 +723,9 @@ public partial class MainWindow
                     $"渲染 {renderMs:0}ms · 编码 {encodeMs:0}ms",
                     $"真实导出 {rtb.PixelWidth}×{rtb.PixelHeight} 高清 PNG（{pngKb:N0} KB）· 完整内容无裁切",
                     sw.Elapsed.TotalSeconds, tel));
+
+                // Release the 11 extra multi-page stress buffers before entering CameraStage tests
+                if (_pages.Count > 1) _pages.RemoveRange(1, _pages.Count - 1);
             }
 
             // =========================================================================

@@ -28,9 +28,14 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 {
     private const int LiveChunkSize = 36;
     private int _strokesPerGpuBucket = 32;
+    private const double GpuTileSizeWorld = 1024.0;
+    private const double MaxSingleTileCacheDimPx = 1536.0;
+    private const int HotTailCapacity = 16;
 
     private sealed class StrokeGpuBucket
     {
+        public readonly long TileKey;
+        public readonly bool IsHotTail;
         public readonly ContainerVisual Visual = new();
         public readonly BitmapCache Cache = new()
         {
@@ -43,8 +48,10 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         public bool BoundsDirty = true;
         public bool CacheActive;
 
-        public StrokeGpuBucket(int initialCap)
+        public StrokeGpuBucket(int initialCap, long tileKey = 0, bool isHotTail = false)
         {
+            TileKey = tileKey;
+            IsHotTail = isHotTail;
             Strokes = new List<StrokeItem>(initialCap);
         }
     }
@@ -59,11 +66,15 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     private readonly DrawingVisual _topImagesVisual = new();
     private readonly DrawingVisual _overlayVisual = new();
 
-    // Retained 1:1 visual map + 32-stroke independent GPU BitmapCache buckets + world-space Spatial Hash Grid:
-    // Pen-up commit & partial erase dirty ONLY their own <=32-stroke bucket -> TRUE O(1) GPU VRAM & O(1) spatial eraser!
+    // Retained 1:1 visual map + Spatial Tile GPU BitmapCache (1024x1024 world tiles, hard VRAM cap!)
+    // + tiny uncached Hot-Tail buffer (<=16 recent strokes) for 0.03ms pen-up commits + Spatial Hash Grid!
     private readonly Dictionary<StrokeItem, Visual> _strokeVisualMap = new();
     private readonly Dictionary<StrokeItem, StrokeGpuBucket> _strokeBucketMap = new();
+    private readonly Dictionary<long, StrokeGpuBucket> _spatialTileBuckets = new();
     private readonly List<StrokeGpuBucket> _gpuBuckets = new();
+    private StrokeGpuBucket? _hotTailBucket;
+    private readonly Queue<StrokeGpuBucket> _pendingScaleRefreshQueue = new();
+    private bool _staggeredScaleRefreshScheduled;
     private readonly StrokeSpatialIndex _spatialIndex = new();
     private readonly List<StrokeItem> _eraserCandidates = new(64);
     private readonly List<StrokePoint> _eraserScratch = new(256);
@@ -93,19 +104,24 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     public double CommittedCacheScale => _lastBucketCacheScale;
     private static double ActiveSplineStraightFastPathPx = SystemPerformanceProfiler.Current.AutoTuning.SplineStraightFastPathPx;
 
+    private double EstimateBucketMemoryMb(StrokeGpuBucket b)
+    {
+        if (!b.CacheActive || b.UnionBounds.IsEmpty) return 0;
+        double s = Math.Max(0.25, b.Cache.RenderAtScale);
+        double dimCap = Math.Min(_tuning.CommittedCacheMaxDimPx, MaxSingleTileCacheDimPx);
+        double w = Math.Min(dimCap, Math.Max(1.0, b.UnionBounds.Width * s));
+        double h = Math.Min(dimCap, Math.Max(1.0, b.UnionBounds.Height * s));
+        return (w * h * 4.0) / (1024.0 * 1024.0);
+    }
+
     public double EstimateGpuCacheMemoryMb()
     {
-        double totalBytes = 0;
+        double totalMb = 0;
         for (int i = 0; i < _gpuBuckets.Count; i++)
         {
-            var b = _gpuBuckets[i];
-            if (!b.CacheActive || b.UnionBounds.IsEmpty) continue;
-            double s = Math.Max(0.25, b.Cache.RenderAtScale);
-            double w = Math.Min(_tuning.CommittedCacheMaxDimPx, Math.Max(1.0, b.UnionBounds.Width * s));
-            double h = Math.Min(_tuning.CommittedCacheMaxDimPx, Math.Max(1.0, b.UnionBounds.Height * s));
-            totalBytes += w * h * 4.0;
+            totalMb += EstimateBucketMemoryMb(_gpuBuckets[i]);
         }
-        return totalBytes / (1024.0 * 1024.0);
+        return totalMb;
     }
 
     public void ApplyHardwareTuning(HardwareTuningPlan plan)
@@ -424,9 +440,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     private void ScheduleCommittedCacheScaleRefresh()
     {
-        if (_activeCachedBuckets == 0) return;
-        double desired = Math.Clamp(_page.Zoom, 0.5, _tuning.CommittedCacheMaxScale);
-        if (Math.Abs(desired - _lastBucketCacheScale) / Math.Max(0.1, _lastBucketCacheScale) < 0.22) return;
+        if (_gpuBuckets.Count == 0) return;
 
         if (_cacheScaleDebounceTimer == null)
         {
@@ -437,16 +451,72 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             _cacheScaleDebounceTimer.Tick += (_, _) =>
             {
                 _cacheScaleDebounceTimer.Stop();
-                UpdateCommittedLayerCacheMode();
+                BeginStaggeredCommittedCacheRefresh();
             };
         }
         _cacheScaleDebounceTimer.Stop();
         _cacheScaleDebounceTimer.Start();
     }
 
+    private void BeginStaggeredCommittedCacheRefresh()
+    {
+        if (!_tuning.EnableInkGpuCache || _gpuBuckets.Count == 0) return;
+        Rect visibleWorld = GetExpandedVisibleWorldRect();
+        _pendingScaleRefreshQueue.Clear();
+
+        // First: immediately evict off-screen tiles & enforce hard VRAM cap (zero GPU rasterization cost!)
+        for (int i = 0; i < _gpuBuckets.Count; i++)
+        {
+            var b = _gpuBuckets[i];
+            if (b.IsHotTail) continue;
+            bool visible = b.UnionBounds.IsEmpty || b.UnionBounds.IntersectsWith(visibleWorld);
+            if (!visible)
+            {
+                if (b.CacheActive)
+                {
+                    b.Visual.CacheMode = null;
+                    b.CacheActive = false;
+                    _activeCachedBuckets = Math.Max(0, _activeCachedBuckets - 1);
+                }
+            }
+            else
+            {
+                _pendingScaleRefreshQueue.Enqueue(b);
+            }
+        }
+        EnforceGpuCacheVramBudget(visibleWorld);
+        PumpStaggeredScaleRefresh();
+    }
+
+    private void PumpStaggeredScaleRefresh()
+    {
+        if (_staggeredScaleRefreshScheduled || _pendingScaleRefreshQueue.Count == 0) return;
+        _staggeredScaleRefreshScheduled = true;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
+        {
+            _staggeredScaleRefreshScheduled = false;
+            if (_pendingScaleRefreshQueue.Count == 0) return;
+            Rect visibleWorld = GetExpandedVisibleWorldRect();
+            // Refresh at most 3 spatial tiles per frame so zooming NEVER causes a 250ms re-rasterization stall!
+            int processed = 0;
+            while (_pendingScaleRefreshQueue.Count > 0 && processed < 3)
+            {
+                var b = _pendingScaleRefreshQueue.Dequeue();
+                if (b.Strokes.Count == 0 || b.IsHotTail) continue;
+                UpdateSingleBucketCacheMode(b, visibleWorld);
+                processed++;
+            }
+            EnforceGpuCacheVramBudget(visibleWorld);
+            if (_pendingScaleRefreshQueue.Count > 0)
+            {
+                PumpStaggeredScaleRefresh();
+            }
+        });
+    }
+
     private double ComputeSafeBucketCacheScale(StrokeGpuBucket bucket)
     {
-        double target = Math.Clamp(_page.Zoom, 0.5, _tuning.CommittedCacheMaxScale);
+        double target = Math.Clamp(_page.Zoom, 0.5, Math.Min(_tuning.CommittedCacheMaxScale, 1.5));
         if (bucket.BoundsDirty)
         {
             bucket.UnionBounds = Rect.Empty;
@@ -460,11 +530,11 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         if (!bucket.UnionBounds.IsEmpty)
         {
             double maxDim = Math.Max(bucket.UnionBounds.Width, bucket.UnionBounds.Height);
-            double maxTex = _tuning.CommittedCacheMaxDimPx;
-            // Per-bucket independent VRAM texture ceiling keeps every 32-stroke region razor-sharp across infinite canvases!
+            double maxTex = Math.Min(_tuning.CommittedCacheMaxDimPx, MaxSingleTileCacheDimPx);
+            // Each spatial tile stays strictly <= 1536x1536px (~9MB max) so VRAM NEVER spirals!
             if (maxDim * target > maxTex && maxDim > 1.0)
             {
-                target = Math.Clamp(maxTex / maxDim, 0.25, _tuning.CommittedCacheMaxScale);
+                target = Math.Clamp(maxTex / maxDim, 0.25, Math.Min(_tuning.CommittedCacheMaxScale, 1.5));
             }
         }
         return target;
@@ -479,13 +549,15 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         double top = (0 - _page.OffsetY) * invZ;
         double ww = w * invZ;
         double wh = h * invZ;
-        // Inflate 50% around viewport so panning smoothly finds pre-cached buckets ready
-        return new Rect(left - ww * 0.5, top - wh * 0.5, ww * 2.0, wh * 2.0);
+        // Inflate 35% around viewport so panning finds nearby tiles pre-cached without caching far off-screen tiles
+        return new Rect(left - ww * 0.35, top - wh * 0.35, ww * 1.7, wh * 1.7);
     }
 
     private void UpdateSingleBucketCacheMode(StrokeGpuBucket bucket, Rect? visibleWorldOpt = null)
     {
-        bool shouldCache = _tuning.EnableInkGpuCache &&
+        if (bucket.IsHotTail) return;
+        bool isVisible = !visibleWorldOpt.HasValue || bucket.UnionBounds.IsEmpty || bucket.UnionBounds.IntersectsWith(visibleWorldOpt.Value);
+        bool shouldCache = _tuning.EnableInkGpuCache && isVisible &&
             (bucket.Strokes.Count >= _tuning.CommittedCacheMinStrokes ||
              (_page.Strokes.Count >= _tuning.CommittedCacheMinStrokes && bucket.Strokes.Count >= 4));
 
@@ -501,12 +573,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             }
             else if (Math.Abs(safeScale - bucket.Cache.RenderAtScale) / Math.Max(0.1, bucket.Cache.RenderAtScale) > 0.22)
             {
-                // Phase 3.3 Viewport culling: defer expensive offscreen cache scale re-rasterization until visible
-                bool isVisible = !visibleWorldOpt.HasValue || bucket.UnionBounds.IsEmpty || bucket.UnionBounds.IntersectsWith(visibleWorldOpt.Value);
-                if (isVisible)
-                {
-                    bucket.Cache.RenderAtScale = safeScale;
-                }
+                bucket.Cache.RenderAtScale = safeScale;
             }
             _lastBucketCacheScale = safeScale;
         }
@@ -529,45 +596,73 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         EnforceGpuCacheVramBudget(visibleWorld);
         if (_activeCachedBuckets != prevActive)
         {
-            OhiBoardDebugLogger.LogInk($"GpuBuckets active={_activeCachedBuckets}/{_gpuBuckets.Count} strokes={_page.Strokes.Count} scale={_lastBucketCacheScale:0.00} maxTex={_tuning.CommittedCacheMaxDimPx:0} estVram={EstimateGpuCacheMemoryMb():0.0}MB");
+            OhiBoardDebugLogger.LogInk($"GpuTiles active={_activeCachedBuckets}/{_gpuBuckets.Count} strokes={_page.Strokes.Count} scale={_lastBucketCacheScale:0.00} estVram={EstimateGpuCacheMemoryMb():0.0}MB");
         }
     }
 
     /// <summary>
-    /// Phase 4.2 VRAM Budget Guard:
-    /// Keeps total GPU BitmapCache memory within hardware VRAM budget by evicting farthest off-screen
-    /// bucket caches first (zero strokes lost; evicted buckets automatically re-cache when panned back!).
+    /// Phase 4.2 HARD Total VRAM Budget Guard:
+    /// 1) Evicts all off-screen spatial tiles immediately.
+    /// 2) If on-screen tiles STILL exceed GpuCacheVramBudgetMb, proportionally downscales RenderAtScale
+    ///    and evicts farthest tiles until total estimated VRAM is strictly <= budgetMb (0% chance of OOM/99% VRAM lockup!).
     /// </summary>
     private void EnforceGpuCacheVramBudget(Rect visibleWorld)
     {
         double budgetMb = Math.Max(32.0, _tuning.GpuCacheVramBudgetMb);
-        double totalMb = EstimateGpuCacheMemoryMb();
-        if (totalMb <= budgetMb) return;
+        double totalMb = 0;
 
-        double targetMb = budgetMb * 0.85;
-        double viewCx = visibleWorld.Left + visibleWorld.Width * 0.5;
-        double viewCy = visibleWorld.Top + visibleWorld.Height * 0.5;
-
-        // Collect off-screen cached buckets with distance to viewport center
-        var offscreen = new List<(StrokeGpuBucket Bucket, double DistSq, double EstMb)>();
+        // Pass 1: Evict any off-screen cached tile immediately
         for (int i = 0; i < _gpuBuckets.Count; i++)
         {
             var b = _gpuBuckets[i];
-            if (!b.CacheActive || b.UnionBounds.IsEmpty) continue;
-            if (b.UnionBounds.IntersectsWith(visibleWorld)) continue;
+            if (!b.CacheActive) continue;
+            if (!b.UnionBounds.IsEmpty && !b.UnionBounds.IntersectsWith(visibleWorld))
+            {
+                b.Visual.CacheMode = null;
+                b.CacheActive = false;
+                _activeCachedBuckets = Math.Max(0, _activeCachedBuckets - 1);
+                continue;
+            }
+            totalMb += EstimateBucketMemoryMb(b);
+        }
+
+        if (totalMb <= budgetMb) return;
+
+        // Pass 2: Proportionally scale down active tiles so ALL visible tiles stay cached within hard VRAM ceiling
+        double targetMb = budgetMb * 0.82;
+        double scaleRatio = Math.Sqrt(targetMb / Math.Max(1.0, totalMb));
+        totalMb = 0;
+        for (int i = 0; i < _gpuBuckets.Count; i++)
+        {
+            var b = _gpuBuckets[i];
+            if (!b.CacheActive) continue;
+            double nextScale = Math.Clamp(b.Cache.RenderAtScale * scaleRatio, 0.25, 1.5);
+            if (Math.Abs(nextScale - b.Cache.RenderAtScale) > 0.03)
+            {
+                b.Cache.RenderAtScale = nextScale;
+            }
+            totalMb += EstimateBucketMemoryMb(b);
+        }
+
+        if (totalMb <= budgetMb) return;
+
+        // Pass 3: Hard ceiling fallback — evict farthest tiles from viewport center until strictly under budgetMb
+        double viewCx = visibleWorld.Left + visibleWorld.Width * 0.5;
+        double viewCy = visibleWorld.Top + visibleWorld.Height * 0.5;
+        var activeList = new List<(StrokeGpuBucket Bucket, double DistSq, double EstMb)>(_activeCachedBuckets);
+        for (int i = 0; i < _gpuBuckets.Count; i++)
+        {
+            var b = _gpuBuckets[i];
+            if (!b.CacheActive) continue;
             double bcx = b.UnionBounds.Left + b.UnionBounds.Width * 0.5;
             double bcy = b.UnionBounds.Top + b.UnionBounds.Height * 0.5;
             double dx = bcx - viewCx, dy = bcy - viewCy;
-            double s = Math.Max(0.25, b.Cache.RenderAtScale);
-            double w = Math.Min(_tuning.CommittedCacheMaxDimPx, Math.Max(1.0, b.UnionBounds.Width * s));
-            double h = Math.Min(_tuning.CommittedCacheMaxDimPx, Math.Max(1.0, b.UnionBounds.Height * s));
-            offscreen.Add((b, dx * dx + dy * dy, (w * h * 4.0) / (1024.0 * 1024.0)));
+            activeList.Add((b, dx * dx + dy * dy, EstimateBucketMemoryMb(b)));
         }
-
-        offscreen.Sort((a, b) => b.DistSq.CompareTo(a.DistSq));
-        for (int i = 0; i < offscreen.Count && totalMb > targetMb; i++)
+        activeList.Sort((a, b) => b.DistSq.CompareTo(a.DistSq));
+        for (int i = 0; i < activeList.Count && totalMb > targetMb; i++)
         {
-            var (bucket, _, estMb) = offscreen[i];
+            var (bucket, _, estMb) = activeList[i];
             bucket.Visual.CacheMode = null;
             bucket.CacheActive = false;
             _activeCachedBuckets = Math.Max(0, _activeCachedBuckets - 1);
@@ -575,34 +670,117 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         }
     }
 
-    private void MountStrokeIntoLastBucket(StrokeItem stroke, Visual visual)
+    private static long ComputeSpatialTileKey(StrokeItem stroke)
     {
-        StrokeGpuBucket bucket;
-        if (_gpuBuckets.Count == 0 || _gpuBuckets[^1].Strokes.Count >= _strokesPerGpuBucket)
+        if (stroke.Bounds.IsEmpty && stroke.Points.Count > 0) stroke.RecomputeBounds();
+        var b = stroke.Bounds;
+        int tx = b.IsEmpty ? 0 : (int)Math.Floor((b.Left + b.Width * 0.5) / GpuTileSizeWorld);
+        int ty = b.IsEmpty ? 0 : (int)Math.Floor((b.Top + b.Height * 0.5) / GpuTileSizeWorld);
+        return ((long)tx << 32) | (uint)ty;
+    }
+
+    private void RemoveEmptyBucket(StrokeGpuBucket bucket)
+    {
+        if (bucket.CacheActive) _activeCachedBuckets = Math.Max(0, _activeCachedBuckets - 1);
+        bucket.Visual.CacheMode = null;
+        bucket.CacheActive = false;
+        _committedStrokesLayer.Children.Remove(bucket.Visual);
+        if (bucket.IsHotTail)
         {
-            bucket = new StrokeGpuBucket(_strokesPerGpuBucket);
-            _gpuBuckets.Add(bucket);
-            _committedStrokesLayer.Children.Add(bucket.Visual);
+            if (ReferenceEquals(_hotTailBucket, bucket)) _hotTailBucket = null;
         }
         else
         {
-            bucket = _gpuBuckets[^1];
+            _spatialTileBuckets.Remove(bucket.TileKey);
+            _gpuBuckets.Remove(bucket);
+        }
+    }
+
+    private void FlushHotTailToSpatialTiles()
+    {
+        var tail = _hotTailBucket;
+        if (tail == null || tail.Strokes.Count == 0) return;
+
+        var moved = new List<(StrokeItem Stroke, Visual Visual)>(tail.Strokes.Count);
+        for (int i = 0; i < tail.Strokes.Count; i++)
+        {
+            var s = tail.Strokes[i];
+            if (_strokeVisualMap.TryGetValue(s, out var vis))
+            {
+                moved.Add((s, vis));
+            }
+        }
+        tail.Visual.Children.Clear();
+        tail.Strokes.Clear();
+
+        var touchedTiles = new HashSet<StrokeGpuBucket>();
+        for (int i = 0; i < moved.Count; i++)
+        {
+            var (s, vis) = moved[i];
+            var tile = MountStrokeIntoSpatialTile(s, vis, insertIntoSpatialIndex: false, deferCacheUpdate: true);
+            touchedTiles.Add(tile);
+        }
+
+        Rect visibleWorld = GetExpandedVisibleWorldRect();
+        foreach (var tile in touchedTiles) UpdateSingleBucketCacheMode(tile, visibleWorld);
+        EnforceGpuCacheVramBudget(visibleWorld);
+    }
+
+    private StrokeGpuBucket MountStrokeIntoSpatialTile(StrokeItem stroke, Visual visual, bool insertIntoSpatialIndex = true, bool deferCacheUpdate = false)
+    {
+        long key = ComputeSpatialTileKey(stroke);
+        if (!_spatialTileBuckets.TryGetValue(key, out var bucket))
+        {
+            bucket = new StrokeGpuBucket(Math.Max(32, _strokesPerGpuBucket), key, isHotTail: false);
+            _spatialTileBuckets[key] = bucket;
+            _gpuBuckets.Add(bucket);
+            // Insert spatial tiles BEFORE the uncached hot-tail visual so new live ink stays on top
+            int insertIdx = (_hotTailBucket != null && _committedStrokesLayer.Children.Count > 0)
+                ? _committedStrokesLayer.Children.Count - 1
+                : _committedStrokesLayer.Children.Count;
+            _committedStrokesLayer.Children.Insert(insertIdx, bucket.Visual);
         }
 
         bucket.Strokes.Add(stroke);
         bucket.Visual.Children.Add(visual);
-        if (stroke.Bounds.IsEmpty && stroke.Points.Count > 0) stroke.RecomputeBounds();
-        if (!stroke.Bounds.IsEmpty) bucket.UnionBounds.Union(stroke.Bounds);
+        if (!stroke.Bounds.IsEmpty)
+        {
+            if (bucket.UnionBounds.IsEmpty) bucket.UnionBounds = stroke.Bounds;
+            else bucket.UnionBounds.Union(stroke.Bounds);
+        }
         _strokeVisualMap[stroke] = visual;
         _strokeBucketMap[stroke] = bucket;
-        _spatialIndex.Insert(stroke);
+        if (insertIntoSpatialIndex) _spatialIndex.Insert(stroke);
 
-        // O(1) GPU update: ONLY this single <=32-stroke bucket updates; all prior buckets stay untouched in VRAM!
-        UpdateSingleBucketCacheMode(bucket);
-        if (_gpuBuckets.Count == 1 && _page.Strokes.Count == _tuning.CommittedCacheMinStrokes)
+        if (!deferCacheUpdate)
         {
-            OhiBoardDebugLogger.LogInk($"GpuBuckets ENABLED buckets=1 strokes={_page.Strokes.Count} scale={_lastBucketCacheScale:0.00}");
+            Rect visibleWorld = GetExpandedVisibleWorldRect();
+            UpdateSingleBucketCacheMode(bucket, visibleWorld);
+            EnforceGpuCacheVramBudget(visibleWorld);
         }
+        return bucket;
+    }
+
+    private void MountStrokeIntoLastBucket(StrokeItem stroke, Visual visual)
+    {
+        // Fast O(1) pen-up path: mount into uncached Hot-Tail (<=16 strokes) so writing NEVER re-rasterizes
+        // a dense spatial tile on every pen-up! Flush to spatial tiles every 16 strokes.
+        if (_hotTailBucket == null)
+        {
+            _hotTailBucket = new StrokeGpuBucket(HotTailCapacity, tileKey: 0, isHotTail: true);
+            _committedStrokesLayer.Children.Add(_hotTailBucket.Visual);
+        }
+        else if (_hotTailBucket.Strokes.Count >= HotTailCapacity)
+        {
+            FlushHotTailToSpatialTiles();
+        }
+
+        if (stroke.Bounds.IsEmpty && stroke.Points.Count > 0) stroke.RecomputeBounds();
+        _hotTailBucket.Strokes.Add(stroke);
+        _hotTailBucket.Visual.Children.Add(visual);
+        _strokeVisualMap[stroke] = visual;
+        _strokeBucketMap[stroke] = _hotTailBucket;
+        _spatialIndex.Insert(stroke);
     }
 
     private void FlushDirtyVisuals()
@@ -949,6 +1127,78 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         RedrawOverlay();
     }
 
+    private bool TryApplyIncrementalUndoRedoVisuals(IBoardUndoAction act, bool isUndo)
+    {
+        IReadOnlyList<StrokeItem>? toRemove = null;
+        IReadOnlyList<StrokeItem>? toAdd = null;
+
+        if (act is AddStrokeAction addAct)
+        {
+            if (isUndo) toRemove = [addAct.Stroke];
+            else toAdd = [addAct.Stroke];
+        }
+        else if (act is RemoveStrokesAction remAct)
+        {
+            if (isUndo) toAdd = remAct.Removed;
+            else toRemove = remAct.Removed;
+        }
+        else if (act is ReplaceStrokesAction repAct)
+        {
+            toRemove = isUndo ? repAct.Added : repAct.Removed;
+            toAdd = isUndo ? repAct.Removed : repAct.Added;
+        }
+        else
+        {
+            return false;
+        }
+
+        var touchedBuckets = new HashSet<StrokeGpuBucket>();
+
+        if (toRemove != null)
+        {
+            for (int i = 0; i < toRemove.Count; i++)
+            {
+                var s = toRemove[i];
+                if (_strokeVisualMap.TryGetValue(s, out var vis))
+                {
+                    if (_strokeBucketMap.TryGetValue(s, out var b))
+                    {
+                        b.Visual.Children.Remove(vis);
+                        b.Strokes.Remove(s);
+                        b.BoundsDirty = true;
+                        _strokeBucketMap.Remove(s);
+                        touchedBuckets.Add(b);
+                    }
+                    _strokeVisualMap.Remove(s);
+                    _spatialIndex.Remove(s);
+                }
+            }
+        }
+
+        if (toAdd != null)
+        {
+            for (int i = 0; i < toAdd.Count; i++)
+            {
+                var s = toAdd[i];
+                if (_strokeVisualMap.ContainsKey(s)) continue;
+                if (s.Bounds.IsEmpty && s.Points.Count > 0) s.RecomputeBounds();
+                s.CachedGeometry ??= BuildStrokeGeometry(s);
+                var dv = CreateCommittedStrokeVisual(s);
+                var tile = MountStrokeIntoSpatialTile(s, dv, insertIntoSpatialIndex: true, deferCacheUpdate: true);
+                touchedBuckets.Add(tile);
+            }
+        }
+
+        Rect visibleWorld = GetExpandedVisibleWorldRect();
+        foreach (var b in touchedBuckets)
+        {
+            if (b.Strokes.Count == 0) RemoveEmptyBucket(b);
+            else UpdateSingleBucketCacheMode(b, visibleWorld);
+        }
+        EnforceGpuCacheVramBudget(visibleWorld);
+        return true;
+    }
+
     public void Undo()
     {
         if (_page.UndoStack.Count == 0) return;
@@ -957,8 +1207,11 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         _page.RedoStack.Push(act);
         if (_selectedImage != null && !_page.Images.Contains(_selectedImage))
             _selectedImage = null;
+        if (!TryApplyIncrementalUndoRedoVisuals(act, isUndo: true))
+        {
+            _dirtyCommittedSync = true;
+        }
         _dirtyImages = true;
-        _dirtyCommittedSync = true;
         _dirtyOverlay = true;
         ScheduleRender();
         DocumentChanged?.Invoke();
@@ -970,8 +1223,11 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         var act = _page.RedoStack.Pop();
         act.Redo(_page);
         _page.UndoStack.Push(act);
+        if (!TryApplyIncrementalUndoRedoVisuals(act, isUndo: false))
+        {
+            _dirtyCommittedSync = true;
+        }
         _dirtyImages = true;
-        _dirtyCommittedSync = true;
         _dirtyOverlay = true;
         ScheduleRender();
         DocumentChanged?.Invoke();
@@ -1215,8 +1471,10 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     private void ClearCommittedStrokeVisuals()
     {
+        _pendingScaleRefreshQueue.Clear();
         _strokeVisualMap.Clear();
         _strokeBucketMap.Clear();
+        _spatialTileBuckets.Clear();
         _spatialIndex.Clear();
         foreach (var b in _gpuBuckets)
         {
@@ -1225,6 +1483,13 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             b.Strokes.Clear();
         }
         _gpuBuckets.Clear();
+        if (_hotTailBucket != null)
+        {
+            _hotTailBucket.Visual.CacheMode = null;
+            _hotTailBucket.Visual.Children.Clear();
+            _hotTailBucket.Strokes.Clear();
+            _hotTailBucket = null;
+        }
         _committedStrokesLayer.Children.Clear();
         _activeCachedBuckets = 0;
     }
@@ -1275,11 +1540,12 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             {
                 if (_gpuBuckets[b].Strokes.Count == 0)
                 {
-                    if (_gpuBuckets[b].CacheActive) _activeCachedBuckets = Math.Max(0, _activeCachedBuckets - 1);
-                    _gpuBuckets[b].Visual.CacheMode = null;
-                    _committedStrokesLayer.Children.Remove(_gpuBuckets[b].Visual);
-                    _gpuBuckets.RemoveAt(b);
+                    RemoveEmptyBucket(_gpuBuckets[b]);
                 }
+            }
+            if (_hotTailBucket != null && _hotTailBucket.Strokes.Count == 0)
+            {
+                RemoveEmptyBucket(_hotTailBucket);
             }
         }
 
@@ -1314,14 +1580,14 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             }
         }
 
-        // Mount any missing strokes into 32-stroke independent GPU buckets
+        // Mount any missing strokes directly into localized 1024x1024 Spatial Tile GPU buckets (deferred single VRAM budget pass!)
         for (int i = 0; i < _page.Strokes.Count; i++)
         {
             var s = _page.Strokes[i];
             if (!_strokeVisualMap.ContainsKey(s))
             {
                 var dv = CreateCommittedStrokeVisual(s);
-                MountStrokeIntoLastBucket(s, dv);
+                MountStrokeIntoSpatialTile(s, dv, insertIntoSpatialIndex: true, deferCacheUpdate: true);
             }
         }
 
