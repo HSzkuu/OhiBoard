@@ -49,21 +49,13 @@ public partial class MainWindow : Window
     private int _cameraAnimGen = 0;
     private int _editingQuickSlotIndex = -1;
     private readonly string _sessionAutoSaveFileName = $"AutoSave_{DateTime.Now:yyyyMMdd_HHmmss}.ohib";
-    private bool _stressIsolatingAutoSave;
-    private BoardSession? _stressSavedSessionBackup;
+    private StressRunSession? _activeStressRun;
     private bool _isExitFlushComplete;
     private bool _isExitFlushInProgress;
     private IntPtr _lastMonitorHandle;
 
-    // Live rendered FPS counter (ONLY subscribed to CompositionTarget.Rendering when status HUD is ON -> 0ns cost when OFF!)
-    private bool _fpsHookAttached;
-    private int _fpsRenderFrames;
-    private long _fpsWindowStartTicks;
-    private long _fpsLastFrameTicks;
-    private TimeSpan _lastHudRenderingTime = TimeSpan.MinValue;
-    private double _measuredRenderFps;
-    private double _measuredFrameMs;
-    private bool _hudShowingIdle;
+    // R7 Isolated two-tier CompositionTarget.Rendering sampler (HUD ON vs active-only lightweight sampling -> 0 idle spin!)
+    private readonly FrameHudSampler _frameHudSampler;
     private long _transitionActiveUntilTicks;
     private CancellationTokenSource? _fullscreenReassertCts;
 
@@ -123,6 +115,18 @@ public partial class MainWindow : Window
             ParseColor(_settings.DefaultBoardColor, Color.FromRgb(27, 67, 50)),
             _settings.DefaultPattern);
         _saveCoordinator = new DocumentSaveCoordinator(() => _session);
+        _frameHudSampler = new FrameHudSampler(
+            isActivelyRendering: () =>
+            {
+                long now = Stopwatch.GetTimestamp();
+                var activeCanvas = _cameraVisible ? CameraStage.CamInkCanvas : BoardCanvas;
+                return _cameraVisible
+                    || now < _transitionActiveUntilTicks
+                    || activeCanvas.IsActivelyWriting
+                    || (now - activeCanvas.LastActivityTicks) * 1000.0 / Stopwatch.Frequency < 1000.0;
+            },
+            isSamplingBlocked: () => _activeStressRun != null || _isExitFlushInProgress || _isExitFlushComplete,
+            onHudRefreshRequested: RefreshPerfHudText);
         AttachSessionEvents(_session);
         BoardCanvas.Page = _session.CurrentPage;
         BoardCanvas.PenBrush = _settings.DefaultBrushStyle;

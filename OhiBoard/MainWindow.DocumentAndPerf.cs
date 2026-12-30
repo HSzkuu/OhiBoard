@@ -78,50 +78,12 @@ public partial class MainWindow
                 DebugPerfHudScale.ScaleY = s;
             }
         }
-
-        if (enabled && !_fpsHookAttached)
-        {
-            AttachFrameSamplerHook();
-            RefreshPerfHudText();
-        }
-        else if (!enabled && _fpsHookAttached && _hudShowingIdle)
-        {
-            DetachFrameSamplerHook();
-        }
+        _frameHudSampler.SetHudEnabled(enabled);
     }
 
-    private void AttachFrameSamplerHook()
-    {
-        if (_fpsHookAttached) return;
-        _fpsRenderFrames = 0;
-        _fpsWindowStartTicks = Stopwatch.GetTimestamp();
-        _fpsLastFrameTicks = _fpsWindowStartTicks;
-        _lastHudRenderingTime = TimeSpan.MinValue;
-        _measuredRenderFps = 0;
-        _measuredFrameMs = 0;
-        _hudShowingIdle = !_settings.DebugShowPerfHud ? false : true;
-        CompositionTarget.Rendering += OnPerfHudCompositionRendering;
-        _fpsHookAttached = true;
-    }
+    private void DetachFrameSamplerHook() => _frameHudSampler.Detach();
 
-    private void DetachFrameSamplerHook()
-    {
-        if (!_fpsHookAttached) return;
-        CompositionTarget.Rendering -= OnPerfHudCompositionRendering;
-        _fpsHookAttached = false;
-    }
-
-    /// <summary>
-    /// On-demand active frame sampling: attaches CompositionTarget.Rendering ONLY during active writing,
-    /// panning, camera streaming, or transitions so RuntimePerformanceScheduler works by default even with
-    /// Debug HUD OFF, then automatically detaches after 1.2s of inactivity for 0% idle CPU overhead!
-    /// </summary>
-    private void EnsureLightweightFrameSamplerAttached()
-    {
-        if (_fpsHookAttached || _realStressRunning || _isExitFlushInProgress || _isExitFlushComplete) return;
-        if (!OhiBoardPerfMonitor.LightweightSamplingEnabled && !_settings.DebugShowPerfHud) return;
-        AttachFrameSamplerHook();
-    }
+    private void EnsureLightweightFrameSamplerAttached() => _frameHudSampler.EnsureActiveSamplingAttached();
 
     private void UpdatePerfHudLayout()
     {
@@ -143,88 +105,6 @@ public partial class MainWindow
         DebugPerfHud.Margin = new Thickness(16, 0, 0, bottomMargin);
     }
 
-    private void OnPerfHudCompositionRendering(object? sender, EventArgs e)
-    {
-        // Deduplicate multiple WPF CompositionTarget.Rendering callbacks within the same rendering tick
-        if (e is RenderingEventArgs rea)
-        {
-            if (rea.RenderingTime == _lastHudRenderingTime) return;
-            _lastHudRenderingTime = rea.RenderingTime;
-        }
-
-        long now = Stopwatch.GetTimestamp();
-        var activeCanvas = _cameraVisible ? CameraStage.CamInkCanvas : BoardCanvas;
-        bool isActivelyRendering = _cameraVisible
-            || now < _transitionActiveUntilTicks
-            || activeCanvas.IsActivelyWriting
-            || (now - activeCanvas.LastActivityTicks) * 1000.0 / Stopwatch.Frequency < 1000.0;
-
-        if (isActivelyRendering)
-        {
-            if (_hudShowingIdle)
-            {
-                _hudShowingIdle = false;
-                _fpsRenderFrames = 0;
-                _fpsWindowStartTicks = now;
-                _fpsLastFrameTicks = now;
-            }
-            else
-            {
-                _fpsRenderFrames++;
-                if (_fpsLastFrameTicks > 0)
-                {
-                    double frameMs = (now - _fpsLastFrameTicks) * 1000.0 / Stopwatch.Frequency;
-                    if (frameMs > 0.1 && frameMs < 10000.0)
-                    {
-                        OhiBoardPerfMonitor.RecordFrameTime(frameMs, SystemPerformanceProfiler.ActiveDisplay.FrameBudgetMs);
-                    }
-                }
-                _fpsLastFrameTicks = now;
-            }
-        }
-        else
-        {
-            // When Debug HUD is OFF, detach immediately on idle so idle whiteboard CPU stays < 1% (0 VSync wakeups)!
-            if (!_settings.DebugShowPerfHud)
-            {
-                _hudShowingIdle = true;
-                DetachFrameSamplerHook();
-                return;
-            }
-            if (!_hudShowingIdle)
-            {
-                _hudShowingIdle = true;
-                _fpsRenderFrames = 0;
-                _measuredRenderFps = 0;
-                _measuredFrameMs = 0;
-                _fpsWindowStartTicks = now;
-                RefreshPerfHudText();
-                return;
-            }
-            // Refresh idle HUD memory/GC slowly once per 1.5s without recording fake 60Hz wobble frames
-            double idleSec = (now - _fpsWindowStartTicks) / (double)Stopwatch.Frequency;
-            if (idleSec >= 1.5)
-            {
-                _fpsWindowStartTicks = now;
-                RefreshPerfHudText();
-            }
-            return;
-        }
-
-        if (!_settings.DebugShowPerfHud) return;
-
-        // Short 200ms active sampling window so 220ms 144Hz transitions & 150ms smooth zooms report true native FPS!
-        double sec = (now - _fpsWindowStartTicks) / (double)Stopwatch.Frequency;
-        if (sec >= 0.20)
-        {
-            _measuredRenderFps = _fpsRenderFrames / sec;
-            _measuredFrameMs = _measuredRenderFps > 0.1 ? 1000.0 / _measuredRenderFps : 0;
-            _fpsRenderFrames = 0;
-            _fpsWindowStartTicks = now;
-            RefreshPerfHudText();
-        }
-    }
-
     private void RefreshPerfHudText()
     {
         if (!_settings.DebugShowPerfHud || DebugPerfHud == null || DebugPerfText == null) return;
@@ -235,13 +115,13 @@ public partial class MainWindow
         string hzLabel = disp.RefreshRateLabel;
         double memMb = Process.GetCurrentProcess().WorkingSet64 / (1024.0 * 1024.0);
         string fpsPart;
-        if (_hudShowingIdle && !_cameraVisible)
+        if (_frameHudSampler.IsShowingIdle && !_cameraVisible)
         {
             fpsPart = $"静止省电 · {hzLabel} VSync 就绪";
         }
-        else if (_measuredRenderFps > 0.5)
+        else if (_frameHudSampler.MeasuredRenderFps > 0.5)
         {
-            fpsPart = $"{_measuredRenderFps:0} FPS/{hzLabel} VSync ({_measuredFrameMs:0.0}ms)";
+            fpsPart = $"{_frameHudSampler.MeasuredRenderFps:0} FPS/{hzLabel} VSync ({_frameHudSampler.MeasuredFrameMs:0.0}ms)";
         }
         else
         {
@@ -314,7 +194,7 @@ public partial class MainWindow
 
     private void EvaluateRuntimePerformanceScheduler()
     {
-        if (!OhiBoardPerfMonitor.LightweightSamplingEnabled || _realStressRunning) return;
+        if (!OhiBoardPerfMonitor.LightweightSamplingEnabled || _activeStressRun != null) return;
         var win = OhiBoardPerfMonitor.ConsumeSchedulerWindow();
         if (win.FrameCount < 8 && win.LiveFlushCount < 5) return;
 
@@ -352,7 +232,7 @@ public partial class MainWindow
 
     private void BumpDocumentRevision()
     {
-        if (_stressIsolatingAutoSave) return;
+        if (_activeStressRun != null) return;
         _session.MarkContentChanged(touchCurrentPage: true);
     }
 
@@ -406,7 +286,7 @@ public partial class MainWindow
     /// </summary>
     private async Task TriggerAutoSaveAsync()
     {
-        if (_stressIsolatingAutoSave || _isExitFlushInProgress || _isExitFlushComplete) return;
+        if (_activeStressRun != null || _isExitFlushInProgress || _isExitFlushComplete) return;
 
         var result = await _saveCoordinator.TryAutoSaveAsync(BuildAutoSaveOptions(includeWritingCheck: true));
         if (result.Status == SaveStatus.Succeeded)
@@ -472,15 +352,10 @@ public partial class MainWindow
 
     private void RestoreRealWorkspaceFromStressBackupIfNeeded()
     {
-        if (!_stressIsolatingAutoSave && _stressSavedSessionBackup == null) return;
-        try { _realStressCts?.Cancel(); } catch { }
-        if (_stressSavedSessionBackup != null)
-        {
-            ReplaceActiveSession(_stressSavedSessionBackup);
-            _stressSavedSessionBackup = null;
-        }
-        _stressIsolatingAutoSave = false;
-        _saveCoordinator.SetSuspended(false);
+        var active = _activeStressRun;
+        if (active == null) return;
+        _activeStressRun = null;
+        active.RestoreAndDispose();
     }
 
     private void ApplyToolbarLayouts()
@@ -1144,7 +1019,7 @@ public partial class MainWindow
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         // If closing mid-stress-test, cancel & restore teacher's real workspace BEFORE any exit auto-save!
-        if (_realStressRunning || _stressIsolatingAutoSave)
+        if (_activeStressRun != null)
         {
             RestoreRealWorkspaceFromStressBackupIfNeeded();
         }
@@ -1178,7 +1053,7 @@ public partial class MainWindow
         _pluginManager.Dispose();
         _settings.Save();
         OhiBoardDebugLogger.Log("SHUTDOWN", "OhiBoard closing cleanly.");
-        DetachFrameSamplerHook();
+        _frameHudSampler.Dispose();
         try { _fullscreenReassertCts?.Cancel(); _fullscreenReassertCts?.Dispose(); } catch { }
         HighResFramePacer.Shutdown();
         OhiBoardDebugLogger.FlushAndStop();

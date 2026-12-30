@@ -14,12 +14,9 @@ namespace OhiBoard;
 
 public partial class MainWindow
 {
-    private CancellationTokenSource? _realStressCts;
-    private bool _realStressRunning;
-
     private void CancelLiveStress_Click(object sender, RoutedEventArgs e)
     {
-        try { _realStressCts?.Cancel(); } catch { }
+        _activeStressRun?.Cancel();
         if (LiveStressStageText != null) LiveStressStageText.Text = "正在停止并恢复原始板书...";
     }
 
@@ -48,8 +45,7 @@ public partial class MainWindow
     /// </summary>
     private async Task RunRealForegroundStressTestAsync(ClassroomStressMode mode)
     {
-        if (_realStressRunning) return;
-        _realStressRunning = true;
+        if (_activeStressRun != null) return;
         bool full = mode == ClassroomStressMode.Full;
         const int totalStages = 13;
 
@@ -59,20 +55,17 @@ public partial class MainWindow
             await TriggerAutoSaveAsync();
         }
 
-        // 2. Isolate real document workspace via an independent temporary BoardSession so synthetic stress strokes NEVER touch real session or backups!
+        // 2. Isolate real document workspace via StressRunSession (dedicated temp session + temp directory + suspended auto-save)
         _autoSaveTimer.Stop();
         _autoSaveRetryTimer.Stop();
-        _stressIsolatingAutoSave = true;
-        _saveCoordinator.SetSuspended(true);
         DetachFrameSamplerHook();
 
-        var savedSession = _session;
-        bool savedCameraVisible = _cameraVisible;
-        var savedTool = BoardCanvas.CurrentTool;
-        var savedColor = BoardCanvas.PenColor;
-        var savedBrush = BoardCanvas.PenBrush;
-        double savedThickness = BoardCanvas.PenThickness;
-        _stressSavedSessionBackup = savedSession;
+        var savedUi = new SavedWorkspaceUiState(
+            CameraVisible: _cameraVisible,
+            Tool: BoardCanvas.CurrentTool,
+            PenColor: BoardCanvas.PenColor,
+            PenBrush: BoardCanvas.PenBrush,
+            PenThickness: BoardCanvas.PenThickness);
 
         ClosePopovers();
         BenchmarkModal.Visibility = Visibility.Collapsed;
@@ -82,9 +75,24 @@ public partial class MainWindow
             await CameraStage.WaitForCameraIdleAsync();
         }
 
-        _realStressCts?.Dispose();
-        _realStressCts = new CancellationTokenSource();
-        var ct = _realStressCts.Token;
+        var mainTestPage = new BoardPage { BackgroundColor = Color.FromRgb(27, 67, 50) };
+        var stressRun = StressRunSession.Begin(
+            _saveCoordinator,
+            _session,
+            savedUi,
+            applyActiveSession: ReplaceActiveSession,
+            restoreUiState: ui =>
+            {
+                BoardCanvas.CurrentTool = ui.Tool;
+                BoardCanvas.PenColor = ui.PenColor;
+                BoardCanvas.PenBrush = ui.PenBrush;
+                BoardCanvas.PenThickness = ui.PenThickness;
+                if (ui.CameraVisible && !_cameraVisible) ShowCameraStage(fromRight: true);
+                else if (!ui.CameraVisible && _cameraVisible) HideCameraStage();
+            },
+            initialTempPage: mainTestPage);
+        _activeStressRun = stressRun;
+        var ct = stressRun.Cts.Token;
 
         var proc = Process.GetCurrentProcess();
         proc.Refresh();
@@ -296,9 +304,6 @@ public partial class MainWindow
 
         try
         {
-            var mainTestPage = new BoardPage { BackgroundColor = Color.FromRgb(27, 67, 50) };
-            var stressSession = new BoardSession(mainTestPage);
-            ReplaceActiveSession(stressSession);
             await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Render);
 
             double viewW = Math.Max(900, BoardCanvas.ActualWidth);
@@ -681,7 +686,7 @@ public partial class MainWindow
                 int saveRounds = full ? 6 : 3;
                 var snap0 = BeginStage(7, $"巨型多页板书边写边漫游边异步保存（{saveRounds} 轮 + 往返校验）");
                 var sw = Stopwatch.StartNew();
-                tempSavePath = Path.Combine(Path.GetTempPath(), $"OhiBoard_mega_stress_{Guid.NewGuid():N}.ohib");
+                tempSavePath = stressRun.GetTempFilePath("mega_stress.ohib");
                 var uiBlocks = new List<double>(saveRounds);
                 var bgSaves = new List<double>(saveRounds);
                 double coldUiMs = 0;
@@ -743,7 +748,7 @@ public partial class MainWindow
             {
                 var snap0 = BeginStage(8, "4K 满屏高清板书 PNG 渲染与落盘导出");
                 var sw = Stopwatch.StartNew();
-                tempExportPng = Path.Combine(Path.GetTempPath(), $"OhiBoard_export4k_{Guid.NewGuid():N}.png");
+                tempExportPng = stressRun.GetTempFilePath("export4k.png");
                 long r0 = Stopwatch.GetTimestamp();
                 var rtb = BoardCanvas.RenderPageToBitmap(mainTestPage, exportAllContent: true, 3840, 2160);
                 double renderMs = (Stopwatch.GetTimestamp() - r0) * 1000.0 / Stopwatch.Frequency;
@@ -951,8 +956,7 @@ public partial class MainWindow
             {
                 var snap0 = BeginStage(11, "500 份真实板书文件库冷启动 + 水合 + 热开 LRU");
                 var sw = Stopwatch.StartNew();
-                tempLibDir = Path.Combine(Path.GetTempPath(), $"OhiBoard_real_lib500_{Guid.NewGuid():N}");
-                Directory.CreateDirectory(tempLibDir);
+                tempLibDir = stressRun.CreateTempSubDirectory("lib500");
                 await Task.Run(() =>
                 {
                     var tpl = new BoardPage();
@@ -1173,26 +1177,12 @@ public partial class MainWindow
             CameraStage.TestResetTransform();
             OhibLibraryModal.Close();
 
-            // Restore user's original untouched BoardSession cleanly!
-            ReplaceActiveSession(savedSession);
-            _stressSavedSessionBackup = null;
-            BoardCanvas.CurrentTool = savedTool;
-            BoardCanvas.PenColor = savedColor;
-            BoardCanvas.PenBrush = savedBrush;
-            BoardCanvas.PenThickness = savedThickness;
-
-            if (savedCameraVisible && !_cameraVisible) ShowCameraStage(fromRight: true);
-            else if (!savedCameraVisible && _cameraVisible) HideCameraStage();
-
-            try { if (tempSavePath != null && File.Exists(tempSavePath)) File.Delete(tempSavePath); } catch { }
-            try { if (tempExportPng != null && File.Exists(tempExportPng)) File.Delete(tempExportPng); } catch { }
-            try { if (tempLibDir != null && Directory.Exists(tempLibDir)) Directory.Delete(tempLibDir, recursive: true); } catch { }
-
-            _realStressCts?.Dispose();
-            _realStressCts = null;
-            _realStressRunning = false;
-            _stressIsolatingAutoSave = false;
-            _saveCoordinator.SetSuspended(false);
+            // Restore user's original untouched BoardSession, UI tool/camera state, auto-save coordinator & delete temp dir (idempotent!)
+            if (ReferenceEquals(_activeStressRun, stressRun))
+            {
+                _activeStressRun = null;
+            }
+            stressRun.RestoreAndDispose();
             ConfigureAutoSaveTimer();
             if (_settings.DebugShowPerfHud) ConfigurePerfStatusHud(true);
         }
