@@ -55,7 +55,7 @@ public partial class MainWindow : Window
     private bool _isExitFlushInProgress;
     private IntPtr _lastMonitorHandle;
     private D3D11SwapChainBoardBackend? _activeD3D11Backend;
-    private bool _mainWindowChromaKeyApplied;
+    private string _appliedInkBackendMode = "";
     private int _lastNativeX = int.MinValue;
     private int _lastNativeY;
     private int _lastNativeW;
@@ -103,6 +103,23 @@ public partial class MainWindow : Window
         _suppressInkSync = true;
         InitializeComponent();
         _suppressInkSync = false;
+
+        // D3D11 把画板画在独立 HWND 上，WPF 窗口需要用“逐像素透明”的层叠窗口让画板透出来。
+        // WPF 不支持 SetLayeredWindowAttributes(LWA_COLORKEY)，手动改 WS_EX_LAYERED 会导致窗口渲染异常。
+        // AllowsTransparency 只能在创建窗口句柄前设置，所以启动时按渲染模式决定，切换模式需重启。
+        if (IsD3D11InkMode(_settings.InkRenderBackend))
+        {
+            AllowsTransparency = true;
+            Background = Brushes.Transparent;
+            // 透明层叠窗口只能无边框；窗口化模式下允许从界面空白处拖动窗口
+            MouseLeftButtonDown += (_, _) =>
+            {
+                if (!_isFullscreen)
+                {
+                    try { DragMove(); } catch { }
+                }
+            };
+        }
 
         _cameraDocked = _settings.CameraDockedMode;
         CameraStage.ApplySettings(_settings);
@@ -815,7 +832,6 @@ public partial class MainWindow : Window
         {
             ApplyTrueFullscreenBounds();
         }
-        ApplyMainWindowChromaKey(_activeD3D11Backend != null);
         SyncNativeSwapChainHostBounds(forceZOrder: true);
     }
 
@@ -877,7 +893,11 @@ public partial class MainWindow : Window
         _isFullscreen = false;
         WindowState = WindowState.Normal;
         ResizeMode = ResizeMode.CanResize;
-        WindowStyle = WindowStyle.SingleBorderWindow;
+        // AllowsTransparency 窗口不能设置 SingleBorderWindow（WPF 会抛异常），保持无边框窗口化
+        if (!AllowsTransparency)
+        {
+            WindowStyle = WindowStyle.SingleBorderWindow;
+        }
         Width = 1280;
         Height = 760;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -929,38 +949,17 @@ public partial class MainWindow : Window
     {
         _activeD3D11Backend = backend;
         _lastNativeX = int.MinValue;
-        ApplyMainWindowChromaKey(backend != null);
         if (backend != null)
         {
             SyncNativeSwapChainHostBounds(forceZOrder: true);
         }
     }
 
-    private void ApplyMainWindowChromaKey(bool enable)
+    private static bool IsD3D11InkMode(string? mode)
     {
-        IntPtr hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd == IntPtr.Zero) return;
-        if (enable == _mainWindowChromaKeyApplied) return;
-
-        const int WS_EX_LAYERED = 0x00080000;
-        const uint LWA_COLORKEY = 0x00000001;
-        int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-        if (enable)
-        {
-            if ((exStyle & WS_EX_LAYERED) == 0)
-            {
-                SetWindowLong(hwnd, GWL_EXSTYLE, exStyle | WS_EX_LAYERED);
-            }
-            SetLayeredWindowAttributes(hwnd, D3D11SwapChainBoardBackend.ChromaKeyColorRef, 0, LWA_COLORKEY);
-        }
-        else
-        {
-            if ((exStyle & WS_EX_LAYERED) != 0)
-            {
-                SetWindowLong(hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_LAYERED);
-            }
-        }
-        _mainWindowChromaKeyApplied = enable;
+        string normalized = string.IsNullOrWhiteSpace(mode) ? "Auto" : mode.Trim();
+        return normalized.Equals("Direct3D11", StringComparison.OrdinalIgnoreCase)
+            || normalized.Equals("Auto", StringComparison.OrdinalIgnoreCase);
     }
 
     private void SyncNativeSwapChainHostBounds(bool forceZOrder = false)
@@ -1124,10 +1123,6 @@ public partial class MainWindow : Window
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
 
     #endregion
 

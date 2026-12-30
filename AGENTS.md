@@ -77,15 +77,15 @@ This document defines mandatory engineering, UX, and architecture rules for all 
 
 ---
 
-## 6. Versioning Policy (`x.xx.xx-YYYYMMDD`)
+## 6. Versioning Policy (`x.xx.xx-hash`)
 
-- Format: **`MAJOR.MINOR.PATCH-YYYYMMDD`** (2-digit zero-padded `MINOR` and `PATCH`), starting at **`1.10.00-20261229`**:
+- Format: **`MAJOR.MINOR.PATCH-<git 短 hash>`** (2-digit zero-padded `MINOR` and `PATCH`), starting at **`1.20.00`**:
   - `MAJOR` (`x`): 整体较大修改（重大架构重写或破坏性升级）
   - `MINOR` (`xx`): 大功能（如新核心模块、主要引擎升级）
   - `PATCH` (`xx`): Bugfix 与小功能迭代（日常修复、细节优化）
-  - `-YYYYMMDD`: 发行日期后缀
-- In `OhiBoard.csproj`: keep `<Version>` & `<InformationalVersion>` set to `x.xx.xx-YYYYMMDD` (with `<IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>`), and `<AssemblyVersion>`/`<FileVersion>` set to `MAJOR.MINOR.PATCH.0`.
-- `UpdateService.CurrentVersionString` reads `AssemblyInformationalVersionAttribute` as the single source of truth; `UpdateService.IsNewerVersion` compares `(Major, Minor, Patch, DateStamp)` numerically (backward-compatible with legacy `1.8.0`/`1.9.0`).
+  - `-hash`: Git 提交短 hash（7 位），由构建自动生成；无 Git 环境回退为 `local`
+- In `OhiBoard.csproj`: `<Version>` is `x.xx.xx` (e.g. `1.20.00`); the `SetGitHashVersion` target computes `InformationalVersion = $(Version)-$(GitHash)` at build time (with `<IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>`), and `<AssemblyVersion>`/`<FileVersion>` are `MAJOR.MINOR.PATCH.0`.
+- `UpdateService.CurrentVersionString` reads `AssemblyInformationalVersionAttribute` as the single source of truth; `UpdateService.IsNewerVersion` compares `(Major, Minor, Patch)` numerically only — hash suffix is informational and never ordered (backward-compatible with legacy `1.8.0`/`1.9.0`/date-stamped builds).
 
 ---
 

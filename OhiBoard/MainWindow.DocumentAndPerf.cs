@@ -35,7 +35,21 @@ public partial class MainWindow
         OhiBoardPerfMonitor.LightweightSamplingEnabled = true;
         OhiBoardPerfMonitor.SetEnabled(_settings.DebugShowPerfHud || _settings.EnableDebugLogging);
         var tuning = _perfScheduler.ApplyDegradation(SystemPerformanceProfiler.ResolveTuningPlan(_settings));
-        BoardCanvas.SetInkRenderBackend(_settings.InkRenderBackend);
+        string requestedInkMode = string.IsNullOrWhiteSpace(_settings.InkRenderBackend) ? "Auto" : _settings.InkRenderBackend.Trim();
+        if (!requestedInkMode.Equals(_appliedInkBackendMode, StringComparison.OrdinalIgnoreCase))
+        {
+            bool modeChanged = _appliedInkBackendMode.Length > 0;
+            _appliedInkBackendMode = requestedInkMode;
+            // D3D11 需要启动时创建透明层叠窗口，运行中切换是否使用 D3D11 需重启生效
+            if (IsD3D11InkMode(requestedInkMode) == AllowsTransparency)
+            {
+                BoardCanvas.SetInkRenderBackend(requestedInkMode);
+            }
+            else if (modeChanged)
+            {
+                ShowToast("切换渲染引擎需重启生效");
+            }
+        }
         BoardCanvas.ApplyHardwareTuning(tuning);
         CameraStage.ApplyHardwareTuning(tuning);
         ConfigurePerfStatusHud(_settings.DebugShowPerfHud);

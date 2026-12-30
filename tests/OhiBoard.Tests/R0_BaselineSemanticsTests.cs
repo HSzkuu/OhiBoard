@@ -241,7 +241,7 @@ public sealed class R0_BaselineSemanticsTests
             _onHud = onHud; _onSettings = onSettings; _onCommand = onCommand;
         }
 
-        public string AppVersion => "1.14.00-20261230";
+        public string AppVersion => "1.20.00-test";
         public string ApiVersion => "2.0.0";
         public string PluginDirectory { get; }
         public string ConfigDirectory { get; }

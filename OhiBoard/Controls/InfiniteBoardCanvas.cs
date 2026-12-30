@@ -54,7 +54,6 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInput
     internal bool AllowNativeSwapChainHost { get; set; }
     internal event Action<D3D11SwapChainBoardBackend?>? NativeSwapChainBackendChanged;
     internal event Action? NativeCanvasPointerDown;
-    private static readonly SolidColorBrush ChromaKeyCutoutBrush = FreezeBrush(D3D11SwapChainBoardBackend.ChromaKeyColor);
 
     // R3/R4 Single owners for logical editing, viewport transforms & per-pointer input state
     private readonly BoardEditor _editor = new();
@@ -432,7 +431,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInput
             using DrawingContext dc = _backgroundVisual.RenderOpen();
             if (fullGpu)
             {
-                dc.DrawRectangle(ChromaKeyCutoutBrush, null, new Rect(0, 0, ActualWidth, ActualHeight));
+                // D3D11 引擎自带背景，WPF 画板区域保持逐像素透明，让下方 D3D11 窗口透出来
                 _renderBackend.OnBackgroundChanged(_page);
             }
             else

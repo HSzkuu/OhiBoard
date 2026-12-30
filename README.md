@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://github.com/HSzkuu/OhiBoard/releases/latest">
-      <img src="https://img.shields.io/badge/release-v1.14.00--20261230-2563EB?style=flat-square&logo=github" alt="Release v1.14.00-20261230" />
+      <img src="https://img.shields.io/badge/release-v1.20.00-2563EB?style=flat-square&logo=github" alt="Release v1.20.00" />
     </a>
     <img src="https://img.shields.io/badge/.NET-10.0%20ReadyToRun-512BD4?style=flat-square&logo=dotnet" alt=".NET 10" />
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows" alt="Windows x64" />

@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.14.00-20261230",
+    [string]$Version = "",
     [string]$PluginVersion = "1.2.0",
     [string]$DotnetExe = "C:\Users\HShiz\AppData\Local\Microsoft\dotnet-sdk10\dotnet.exe"
 )
@@ -8,6 +8,13 @@ $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
 $boardProj = Join-Path $root "OhiBoard\OhiBoard.csproj"
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $baseVersion = ([xml](Get-Content $boardProj -Raw)).Project.PropertyGroup.Version | Select-Object -First 1
+    if ([string]::IsNullOrWhiteSpace($baseVersion)) { $baseVersion = "0.0.0" }
+    $gitHash = (& git -C $root rev-parse --short=7 HEAD 2>$null | Select-Object -First 1)
+    if ([string]::IsNullOrWhiteSpace($gitHash)) { $gitHash = "local" }
+    $Version = "$baseVersion-$gitHash"
+}
 $desktopProj = Join-Path $root "OhiDesktop\OhiDesktop.csproj"
 $pluginProj = Join-Path $root "OhiBoard.ClassIslandPlugin\OhiBoard.ClassIslandPlugin.csproj"
 $outDir = Join-Path $PSScriptRoot "output"

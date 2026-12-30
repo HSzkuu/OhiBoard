@@ -19,8 +19,6 @@ namespace OhiBoard.Rendering;
 /// </summary>
 internal sealed class D3D11SwapChainBoardBackend : IBoardRenderBackend
 {
-    public static readonly Color ChromaKeyColor = Color.FromRgb(4, 5, 6); // #040506 -> COLORREF 0x00060504 (near-black, zero magenta edge fringe)
-    public const uint ChromaKeyColorRef = 0x00060504u;
 
     private readonly RenderBackendContext _ctx;
     private readonly SwapChainPresenter _presenter;

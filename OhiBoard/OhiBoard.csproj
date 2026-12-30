@@ -9,10 +9,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>OhiBoard</AssemblyName>
     <RootNamespace>OhiBoard</RootNamespace>
-    <Version>1.14.00-20261230</Version>
-    <AssemblyVersion>1.14.0.0</AssemblyVersion>
-    <FileVersion>1.14.0.0</FileVersion>
-    <InformationalVersion>1.14.00-20261230</InformationalVersion>
+    <Version>1.20.00</Version>
+    <AssemblyVersion>1.20.0.0</AssemblyVersion>
+    <FileVersion>1.20.0.0</FileVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationIcon>Assets\OhiBoard.ico</ApplicationIcon>
     <PublishSingleFile>false</PublishSingleFile>
@@ -25,6 +24,18 @@
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <ServerGarbageCollection>false</ServerGarbageCollection>
   </PropertyGroup>
+
+  <!-- 版本号规则：x.xx.xx-<git 短 hash>，由构建时自动计算，例如 1.20.00-7f4f495 -->
+  <Target Name="SetGitHashVersion" BeforeTargets="GetAssemblyAttributes">
+    <Exec Command="git rev-parse --short=7 HEAD" ConsoleToMSBuild="true" IgnoreExitCode="true" StandardOutputImportance="low" Condition="'$(GitHash)' == ''">
+      <Output TaskParameter="ConsoleOutput" PropertyName="GitHash" />
+    </Exec>
+    <PropertyGroup>
+      <GitHash Condition="'$(GitHash)' == ''">local</GitHash>
+      <GitHash>$([System.String]::Copy('$(GitHash)').Trim())</GitHash>
+      <InformationalVersion>$(Version)-$(GitHash)</InformationalVersion>
+    </PropertyGroup>
+  </Target>
 
   <ItemGroup>
     <InternalsVisibleTo Include="OhiBoard.Tests" />

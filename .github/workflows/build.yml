@@ -2,9 +2,9 @@ name: Build OhiBoard & ClassIsland Plugin
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, v2 ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, v2 ]
   workflow_dispatch:
 
 jobs:
@@ -20,6 +20,13 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.x
+
+      - name: Compute Version (x.xx.xx-hash)
+        id: version
+        shell: bash
+        run: |
+          base=$(grep -oP '(?<=<Version>)[^<]+' OhiBoard/OhiBoard.csproj | head -1)
+          echo "version=${base}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - name: Build CustomOneKeyStart Service
         shell: cmd
@@ -37,12 +44,12 @@ jobs:
         shell: cmd
         run: |
           cd OhiBoardInstaller
-          build_installer.bat
+          build_installer.bat "${{ steps.version.outputs.version }}"
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: OhiBoard-Release-Artifacts
+          name: OhiBoard-Release-Artifacts-${{ steps.version.outputs.version }}
           path: |
             OhiBoardInstaller/output/OhiBoard-Setup-*.exe
             OhiBoard.ClassIslandPlugin/cipx/OhiBoard.ClassIslandPlugin.cipx
