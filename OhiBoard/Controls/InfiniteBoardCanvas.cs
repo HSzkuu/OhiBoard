@@ -6,6 +6,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using OhiBoard.Editing;
 using OhiBoard.Hardware;
+using OhiBoard.Input;
 using OhiBoard.Models;
 using OhiBoard.Services;
 
@@ -25,7 +26,7 @@ namespace OhiBoard.Controls;
 /// - Reads intermediate touch packets (GetIntermediateTouchPoints) & native Stylus/Active Pen packets with hardware pressure + inverted eraser
 /// - Exact-pass-through clamped Catmull-Rom splines (passes through EVERY written point, preserving sharp corners & tiny characters!)
 /// </summary>
-public sealed partial class InfiniteBoardCanvas : FrameworkElement
+public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInputHost
 {
     private const int LiveChunkSize = 36;
     private int _strokesPerGpuBucket = 32;
@@ -82,8 +83,10 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     private Rect _pendingD2DEraseDirtyWorld = Rect.Empty;
     private double _cachedDpiScale = 1.0;
 
-    // R3 Single logical write owner for BoardPage strokes, images, O(1) index map, SpatialIndex, RenderOrder & Undo/Redo
+    // R3/R4 Single owners for logical editing, viewport transforms & per-pointer input state
     private readonly BoardEditor _editor = new();
+    private readonly ViewportController _viewport;
+    private readonly CanvasInputController _inputController;
     private StrokeSpatialIndex _spatialIndex => _editor.SpatialIndex;
 
     // Retained 1:1 visual map + Spatial Tile GPU BitmapCache (1024x1024 world tiles, hard VRAM cap!)
@@ -409,121 +412,6 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     public bool EnablePinchPanPriority { get; set; } = true;
     public int MicroStabilizerLevel { get; set; } = 2; // 0=Off, 1=Light, 2=Standard, 3=Strong
 
-    /// <summary>
-    /// Lightweight velocity-adaptive One-Euro micro anti-jitter filter (zero heap allocation).
-    /// Cancels ±1..2px sensor wobble during slow/small writing (&lt;1px lag), while instantly relaxing
-    /// on fast strokes and sharp corners (&gt;65°) so Chinese hooks/corners stay 100% faithful.
-    /// </summary>
-    private struct MicroStabilizer
-    {
-        private Point _filtered;
-        private Point _prevRaw;
-        private double _prevDirX;
-        private double _prevDirY;
-        private bool _initialized;
-
-        public void Reset(Point startScreen)
-        {
-            _filtered = startScreen;
-            _prevRaw = startScreen;
-            _prevDirX = 0;
-            _prevDirY = 0;
-            _initialized = true;
-        }
-
-        public Point Filter(Point rawScreen, double dtSec, int level = 2)
-        {
-            if (level <= 0)
-            {
-                _filtered = rawScreen;
-                _prevRaw = rawScreen;
-                _initialized = true;
-                return rawScreen;
-            }
-            if (!_initialized)
-            {
-                Reset(rawScreen);
-                return rawScreen;
-            }
-
-            double clampedDt = Math.Clamp(dtSec, 0.0005, 0.050);
-            double dx = rawScreen.X - _prevRaw.X;
-            double dy = rawScreen.Y - _prevRaw.Y;
-            double dist = Math.Sqrt(dx * dx + dy * dy);
-            _prevRaw = rawScreen;
-
-            if (dist < 1e-4) return _filtered;
-
-            double speedPxPerSec = dist / clampedDt;
-            // Ultra-low-latency 1-Euro cutoffs: kills ±1px static sensor jitter while keeping phase lag < 5ms!
-            double minCut = level == 1 ? 22.0 : (level == 3 ? 7.5 : 14.5);
-            double beta = level == 1 ? 0.12 : (level == 3 ? 0.045 : 0.085);
-            double cutoff = minCut + beta * speedPxPerSec;
-            double tau = 1.0 / (2.0 * Math.PI * cutoff);
-            double alpha = clampedDt / (clampedDt + tau);
-
-            // Sharp corner preservation (>60° turn snaps immediately instead of rounding!)
-            double nx = dx / dist;
-            double ny = dy / dist;
-            if (Math.Abs(_prevDirX) > 1e-4 || Math.Abs(_prevDirY) > 1e-4)
-            {
-                double dot = nx * _prevDirX + ny * _prevDirY;
-                if (dot < 0.50) alpha = Math.Max(alpha, 0.90);
-            }
-            _prevDirX = nx;
-            _prevDirY = ny;
-
-            _filtered = new Point(
-                _filtered.X + alpha * (rawScreen.X - _filtered.X),
-                _filtered.Y + alpha * (rawScreen.Y - _filtered.Y));
-            return _filtered;
-        }
-    }
-
-    // Multi-touch tracking (separates raw LastScreen from LastAcceptedScreen so slow small moves NEVER drop ink!)
-    private sealed class ActiveTouch
-    {
-        public int Id;
-        public Point StartScreen;
-        public Point LastScreen;
-        public Point LastAcceptedScreen;
-        public MicroStabilizer Stabilizer;
-        public long StartTicks;
-        public long LastPointTicks;
-        public bool IsPalm;
-        public StrokeItem? ActiveStroke;
-        public EraseSession? EraseSession;
-    }
-
-    private readonly Dictionary<int, ActiveTouch> _touches = new();
-    private bool _isTwoFingerNavigating;
-    private bool _isPalmClusterErasing;
-    private EraseSession? _palmClusterEraseSession;
-    private Point _lastPinchCenter;
-    private double _lastPinchDistance;
-    private double _pinchInitDistance;
-    private double _pinchAccumPan;
-    private bool _pinchZoomUnlocked;
-
-    // Dedicated Active Stylus / Pen tracking (real MPP/EMR/HID pens with hardware pressure & inverted eraser!)
-    private bool _stylusDown;
-    private Point _stylusLastScreen;
-    private Point _stylusLastAcceptedScreen;
-    private MicroStabilizer _stylusStabilizer;
-    private StrokeItem? _stylusStroke;
-    private EraseSession? _stylusEraseSession;
-    private long _stylusLastTicks;
-
-    // Mouse / Single-pointer interaction state
-    private bool _mouseDown;
-    private bool _mousePanning;
-    private Point _mouseLastScreen;
-    private Point _mouseLastAcceptedScreen;
-    private MicroStabilizer _mouseStabilizer;
-    private StrokeItem? _mouseStroke;
-    private EraseSession? _mouseEraseSession;
-    private long _mouseLastTicks;
-
     // Selected image manipulation state (move, proportional resize, free 360° rotation + tap +90°)
     private enum ImageDragMode { None, Move, ResizeSE, RotateTop }
     private ImageDragMode _imageDragMode = ImageDragMode.None;
@@ -567,6 +455,9 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     public InfiniteBoardCanvas()
     {
+        _viewport = new ViewportController(() => _page);
+        _inputController = new CanvasInputController(this, _viewport);
+
         _belowInkWorldLayer.Transform = _worldTransform;
         _belowInkWorldLayer.Children.Add(_imagesVisual);
 
@@ -1148,19 +1039,9 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     protected override int VisualChildrenCount => _visuals.Count;
     protected override Visual GetVisualChild(int index) => _visuals[index];
 
-    public Point ScreenToWorld(Point screenPt)
-    {
-        return new Point(
-            (screenPt.X - _page.OffsetX) / _page.Zoom,
-            (screenPt.Y - _page.OffsetY) / _page.Zoom);
-    }
+    public Point ScreenToWorld(Point screenPt) => _viewport.ScreenToWorld(screenPt);
 
-    public Point WorldToScreen(Point worldPt)
-    {
-        return new Point(
-            worldPt.X * _page.Zoom + _page.OffsetX,
-            worldPt.Y * _page.Zoom + _page.OffsetY);
-    }
+    public Point WorldToScreen(Point worldPt) => _viewport.WorldToScreen(worldPt);
 
     public void SetBackgroundColor(Color color)
     {
@@ -1178,95 +1059,56 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     public void ResetView()
     {
-        _page.Zoom = 1.0;
-        if (_page.Strokes.Count == 0 && _page.Images.Count == 0)
-        {
-            _page.OffsetX = 0;
-            _page.OffsetY = 0;
-        }
-        else
-        {
-            Rect bounds = ComputeContentBounds();
-            if (!bounds.IsEmpty)
-            {
-                _page.OffsetX = ActualWidth * 0.5 - (bounds.X + bounds.Width * 0.5);
-                _page.OffsetY = ActualHeight * 0.5 - (bounds.Y + bounds.Height * 0.5);
-            }
-            else
-            {
-                _page.OffsetX = 0;
-                _page.OffsetY = 0;
-            }
-        }
+        StopSmoothZoom();
+        Rect bounds = (_page.Strokes.Count == 0 && _page.Images.Count == 0) ? Rect.Empty : ComputeContentBounds();
+        _viewport.ResetView(ActualWidth, ActualHeight, bounds);
         OnViewportTransformChanged();
     }
 
-    // Smooth time-driven inertial mouse-wheel zoom (runs at native 30–240Hz+ VSync; unsubscribes immediately when settled -> 0 idle cost!)
-    private bool _smoothZoomActive;
-    private double _smoothZoomTarget = 1.0;
-    private Point _smoothZoomAnchor;
-    private long _smoothZoomLastTicks;
+    // Smooth time-driven inertial mouse-wheel zoom driven by ViewportController (runs at native 29.97..240Hz+ VSync; unsubscribes immediately when settled -> 0 idle cost!)
+    private bool _smoothZoomHooked;
 
     public void ZoomBy(double factor, Point? screenAnchor = null)
     {
         StopSmoothZoom();
         Point anchor = screenAnchor ?? new Point(ActualWidth * 0.5, ActualHeight * 0.5);
-        Point worldBefore = ScreenToWorld(anchor);
-        double newZoom = Math.Clamp(_page.Zoom * factor, 0.15, 10.0);
-        _page.Zoom = newZoom;
-        _page.OffsetX = anchor.X - worldBefore.X * newZoom;
-        _page.OffsetY = anchor.Y - worldBefore.Y * newZoom;
+        _viewport.ZoomAt(factor, anchor);
         OnViewportTransformChanged();
     }
 
     public void ZoomBySmooth(double factor, Point? screenAnchor = null)
     {
         Point anchor = screenAnchor ?? new Point(ActualWidth * 0.5, ActualHeight * 0.5);
-        double baseZoom = _smoothZoomActive ? _smoothZoomTarget : _page.Zoom;
-        _smoothZoomTarget = Math.Clamp(baseZoom * factor, 0.15, 10.0);
-        _smoothZoomAnchor = anchor;
+        bool attach = _viewport.BeginSmoothZoom(factor, anchor, Stopwatch.GetTimestamp());
         MarkCanvasActive();
 
-        if (!_smoothZoomActive)
+        if (attach && !_smoothZoomHooked)
         {
-            _smoothZoomActive = true;
-            _smoothZoomLastTicks = Stopwatch.GetTimestamp();
+            _smoothZoomHooked = true;
             CompositionTarget.Rendering += OnSmoothZoomRendering;
         }
     }
 
     private void StopSmoothZoom()
     {
-        if (!_smoothZoomActive) return;
-        _smoothZoomActive = false;
+        _viewport.StopSmoothZoom();
+        if (!_smoothZoomHooked) return;
+        _smoothZoomHooked = false;
         CompositionTarget.Rendering -= OnSmoothZoomRendering;
     }
 
     private void OnSmoothZoomRendering(object? sender, EventArgs e)
     {
-        if (!_smoothZoomActive) return;
-        long now = Stopwatch.GetTimestamp();
-        double dt = Math.Clamp((now - _smoothZoomLastTicks) / (double)Stopwatch.Frequency, 0.001, 0.050);
-        _smoothZoomLastTicks = now;
-
-        double diffRatio = Math.Abs(_smoothZoomTarget - _page.Zoom) / Math.Max(0.05, _page.Zoom);
-        double nextZoom;
-        if (diffRatio < 0.0015)
+        if (!_viewport.IsSmoothZoomActive)
         {
-            nextZoom = _smoothZoomTarget;
+            StopSmoothZoom();
+            return;
+        }
+        bool stillActive = _viewport.StepSmoothZoom(Stopwatch.GetTimestamp());
+        if (!stillActive)
+        {
             StopSmoothZoom();
         }
-        else
-        {
-            // Time-driven exponential ease-out: consistent ~140ms feel across 30Hz, 60Hz, 120Hz, 144Hz & 240Hz!
-            double alpha = 1.0 - Math.Exp(-24.0 * dt);
-            nextZoom = _page.Zoom + (_smoothZoomTarget - _page.Zoom) * alpha;
-        }
-
-        Point worldBefore = ScreenToWorld(_smoothZoomAnchor);
-        _page.Zoom = nextZoom;
-        _page.OffsetX = _smoothZoomAnchor.X - worldBefore.X * nextZoom;
-        _page.OffsetY = _smoothZoomAnchor.Y - worldBefore.Y * nextZoom;
         OnViewportTransformChanged();
     }
 
@@ -1411,8 +1253,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     public void TestPanBy(double dx, double dy)
     {
-        _page.OffsetX += dx;
-        _page.OffsetY += dy;
+        _viewport.PanBy(dx, dy);
         OnViewportTransformChanged();
     }
 
@@ -1797,20 +1638,10 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     private void CancelAllActiveInputs()
     {
         StopSmoothZoom();
-        _touches.Clear();
+        _inputController.CancelAllActive();
         _liveStates.Clear();
         _liveStrokeCount = 0;
         _liveSegmentsLayer.Children.Clear();
-        _isTwoFingerNavigating = false;
-        _isPalmClusterErasing = false;
-        _palmClusterEraseSession = null;
-        _stylusDown = false;
-        _stylusStroke = null;
-        _stylusEraseSession = null;
-        _mouseDown = false;
-        _mousePanning = false;
-        _mouseStroke = null;
-        _mouseEraseSession = null;
         _imageDragMode = ImageDragMode.None;
         _eraserIndicatorScreen = null;
         _eraserIndicatorIsPalm = false;

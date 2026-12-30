@@ -6,6 +6,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using OhiBoard.Editing;
 using OhiBoard.Hardware;
+using OhiBoard.Input;
 using OhiBoard.Models;
 using OhiBoard.Services;
 
@@ -58,7 +59,8 @@ public sealed partial class InfiniteBoardCanvas
         ref MicroStabilizer stabilizer,
         ref Point lastAcceptedScreen,
         ref long lastTicks,
-        float? hwPressure)
+        float? hwPressure,
+        long sampleTicks = 0)
     {
         if (stroke.ShapeKind is BoardTool.Line or BoardTool.Arrow or BoardTool.Rectangle or BoardTool.Ellipse)
         {
@@ -72,7 +74,7 @@ public sealed partial class InfiniteBoardCanvas
             return true;
         }
 
-        long nowTicks = Stopwatch.GetTimestamp();
+        long nowTicks = sampleTicks != 0 ? sampleTicks : Stopwatch.GetTimestamp();
         double dtMs = Math.Max(0.5, (nowTicks - lastTicks) * InvTimestampFreqMs);
 
         Point filteredScreen = stabilizer.Filter(rawScreenPt, dtMs * 0.001, MicroStabilizerLevel);
@@ -765,8 +767,7 @@ public sealed partial class InfiniteBoardCanvas
             return;
         }
 
-        _page.OffsetX += screenPt.X - prevScreenPt.X;
-        _page.OffsetY += screenPt.Y - prevScreenPt.Y;
+        _viewport.PanBy(screenPt.X - prevScreenPt.X, screenPt.Y - prevScreenPt.Y);
         OnViewportTransformChanged();
     }
 
