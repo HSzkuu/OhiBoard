@@ -8,6 +8,7 @@ using OhiBoard.Editing;
 using OhiBoard.Hardware;
 using OhiBoard.Input;
 using OhiBoard.Models;
+using OhiBoard.Rendering;
 using OhiBoard.Services;
 
 namespace OhiBoard.Controls;
@@ -191,110 +192,60 @@ public sealed partial class InfiniteBoardCanvas
         long commitT0 = Stopwatch.GetTimestamp();
         var commitDelta = _editor.CommitStroke(stroke);
 
-        // Route-A Direct2D 1.1 Zero-Copy GPU Commit: O(1) hardware append with VSync-coalesced present!
-        if (_d2dBackendActive && EnsureD2DSurfaceReady())
-        {
-            FlushPendingD2DEraseDirtyNow();
-            bool canReuseD2DPrefix = detachedLive != null
-                && !detachedLive.SingleVisualOnly
-                && detachedLive.D2DStreamedContinuous
-                && detachedLive.D2DStreamedEndIndex > 0
-                && detachedLive.D2DStreamedEndIndex < stroke.Points.Count
-                && detachedLive.D2DStreamedEndIndex <= taperStartIdx
-                && Math.Abs(detachedLive.D2DStreamedOffsetX - _page.OffsetX) <= 0.5
-                && Math.Abs(detachedLive.D2DStreamedOffsetY - _page.OffsetY) <= 0.5
-                && Math.Abs(detachedLive.D2DStreamedZoom - _page.Zoom) < 1e-4;
-
-            bool appended;
-            if (canReuseD2DPrefix)
-            {
-                // Seamless O(1) tail commit for ALL chunked strokes (45..256pt AND 257..100,000pt):
-                // prior chunks are already continuously baked at this exact viewport -> append ONLY the tail!
-                appended = _d2dRenderer!.AppendStrokeRange(stroke, detachedLive!.D2DStreamedEndIndex, stroke.Points.Count - 1, _page.OffsetX, _page.OffsetY, _page.Zoom, deferPresent: true);
-                if (appended) _d2dRenderer.NotifyStrokeCommittedDuringRebuild(stroke);
-            }
-            else if (detachedLive != null && detachedLive.D2DStreamedEndIndex > 0)
-            {
-                // Streamed chunks existed but viewport drifted or taper overlapped -> clean dirty-rect redraw of stroke bounds (no double-draw!)
-                var r = stroke.Bounds;
-                r.Inflate(stroke.BaseThickness * 1.6 + 8.0, stroke.BaseThickness * 1.6 + 8.0);
-                appended = _d2dRenderer!.InvalidateDirtyWorldRect(r, _spatialIndex, _page.OffsetX, _page.OffsetY, _page.Zoom);
-            }
-            else
-            {
-                appended = _d2dRenderer!.AppendStroke(stroke, _page.OffsetX, _page.OffsetY, _page.Zoom, deferPresent: true);
-            }
-
-            if (appended)
-            {
-                ScheduleRender();
-            }
-            else
-            {
-                _d2dRenderer!.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom, allowProgressive: true, keepCurrentVisualWhileRebuilding: true, stepBudgetMs: ComputeD2DRebuildStepBudgetMs());
-                ScheduleD2DProgressivePump();
-            }
-
-            LastCommitMs = (Stopwatch.GetTimestamp() - commitT0) * InvTimestampFreqMs;
-            if (OhiBoardPerfMonitor.Enabled) OhiBoardPerfMonitor.RecordCommit(LastCommitMs);
-            if (OhiBoardDebugLogger.Enabled && OhiBoardDebugLogger.LogInkEvents)
-            {
-                OhiBoardDebugLogger.LogInk($"StrokeUp[D2D] brush={stroke.Brush} pts={stroke.Points.Count} commitMs={LastCommitMs:0.00} reusedPrefix={canReuseD2DPrefix} streamed={detachedLive?.D2DStreamedEndIndex ?? 0} totalStrokes={_page.Strokes.Count}");
-            }
-            DocumentChanged?.Invoke();
-            return;
-        }
-
-        // WPF Retained Visual Backend: promote chunked live visual whenever continuous chunks exist & taper doesn't touch committed chunks
-        bool canPromoteWpf = detachedLive != null
+        // Prepare optional WPF promoted live container when chunked live visuals can be reused O(1)
+        Visual? promotedWpfVisual = null;
+        if (!_renderBackend.SupportsLiveChunkStreaming
+            && detachedLive != null
             && !detachedLive.SingleVisualOnly
             && detachedLive.CommittedChunkEndIndex > 0
             && detachedLive.D2DStreamedEndIndex == 0
-            && detachedLive.CommittedChunkEndIndex <= taperStartIdx;
-
-        Visual committedVisual;
-        if (canPromoteWpf)
+            && detachedLive.CommittedChunkEndIndex <= taperStartIdx)
         {
-            var promotedLiveState = detachedLive!;
-            // Flush ONLY the remaining tail chunk after exit taper — zero rebuild of prior chunks!
             int total = stroke.Points.Count;
-            while (total - promotedLiveState.CommittedChunkEndIndex > LiveChunkSize + 8)
+            while (total - detachedLive.CommittedChunkEndIndex > LiveChunkSize + 8)
             {
-                int chunkStart = promotedLiveState.CommittedChunkEndIndex;
+                int chunkStart = detachedLive.CommittedChunkEndIndex;
                 int chunkEnd = chunkStart + LiveChunkSize;
                 var chunkDv = new DrawingVisual();
                 using (DrawingContext dc = chunkDv.RenderOpen())
                 {
                     DrawFreehandRange(dc, stroke, chunkStart, chunkEnd, capStart: chunkStart == 0, capEnd: false);
                 }
-                int tailIdx = Math.Max(0, promotedLiveState.Container.Children.Count - 1);
-                promotedLiveState.Container.Children.Insert(tailIdx, chunkDv);
-                promotedLiveState.CommittedChunkEndIndex = chunkEnd;
+                int tailIdx = Math.Max(0, detachedLive.Container.Children.Count - 1);
+                detachedLive.Container.Children.Insert(tailIdx, chunkDv);
+                detachedLive.CommittedChunkEndIndex = chunkEnd;
             }
-            using (DrawingContext dc = promotedLiveState.ActiveTailVisual.RenderOpen())
+            using (DrawingContext dc = detachedLive.ActiveTailVisual.RenderOpen())
             {
-                DrawFreehandRange(dc, stroke, promotedLiveState.CommittedChunkEndIndex, total - 1,
-                    capStart: promotedLiveState.CommittedChunkEndIndex == 0, capEnd: true);
+                DrawFreehandRange(dc, stroke, detachedLive.CommittedChunkEndIndex, total - 1,
+                    capStart: detachedLive.CommittedChunkEndIndex == 0, capEnd: true);
             }
-            committedVisual = promotedLiveState.Container;
-        }
-        else
-        {
-            if (stroke.Points.Count <= 1500)
-            {
-                stroke.CachedGeometry = BuildStrokeGeometry(stroke);
-            }
-            committedVisual = CreateCommittedStrokeVisual(stroke);
+            promotedWpfVisual = detachedLive.Container;
         }
 
-        // TRUE O(1) GPU bucket mount + O(1) spatial hash insert!
-        MountStrokeIntoLastBucket(stroke, committedVisual);
+        var liveHint = new LiveCommitHint
+        {
+            PromotedWpfVisual = promotedWpfVisual,
+            D2DStreamedEndIndex = detachedLive?.D2DStreamedEndIndex ?? 0,
+            D2DStreamedContinuous = detachedLive?.D2DStreamedContinuous ?? false,
+            SingleVisualOnly = detachedLive?.SingleVisualOnly ?? false,
+            D2DStreamedOffsetX = detachedLive?.D2DStreamedOffsetX ?? 0,
+            D2DStreamedOffsetY = detachedLive?.D2DStreamedOffsetY ?? 0,
+            D2DStreamedZoom = detachedLive?.D2DStreamedZoom ?? 1.0,
+            TaperStartIndex = taperStartIdx
+        };
+
+        if (!_renderBackend.ApplyEditDelta(commitDelta, liveHint))
+        {
+            _dirtyCommittedSync = true;
+            ScheduleRender();
+        }
 
         LastCommitMs = (Stopwatch.GetTimestamp() - commitT0) * InvTimestampFreqMs;
         if (OhiBoardPerfMonitor.Enabled) OhiBoardPerfMonitor.RecordCommit(LastCommitMs);
         if (OhiBoardDebugLogger.Enabled && OhiBoardDebugLogger.LogInkEvents)
         {
-            OhiBoardDebugLogger.LogInk($"StrokeUp brush={stroke.Brush} pts={stroke.Points.Count} commitMs={LastCommitMs:0.00} promoted={canPromoteWpf} totalStrokes={_page.Strokes.Count} gpuBuckets={_activeCachedBuckets}/{_gpuBuckets.Count}");
+            OhiBoardDebugLogger.LogInk($"StrokeUp[{_renderBackend.BackendId}] brush={stroke.Brush} pts={stroke.Points.Count} commitMs={LastCommitMs:0.00} promoted={promotedWpfVisual != null} streamed={liveHint.D2DStreamedEndIndex} totalStrokes={_page.Strokes.Count}");
         }
 
         DocumentChanged?.Invoke();
@@ -329,88 +280,12 @@ public sealed partial class InfiniteBoardCanvas
 
         double worldRadius = radiusPx / Math.Max(0.05, _page.Zoom);
         var delta = _editor.ApplyEraseStep(prevWorld, worldPt, worldRadius, session);
-        if (delta.Kind == BoardEditKind.None)
+        if (delta.Kind != BoardEditKind.None)
         {
-            LastEraserMs = (Stopwatch.GetTimestamp() - t0) * InvTimestampFreqMs;
-            if (OhiBoardPerfMonitor.Enabled) OhiBoardPerfMonitor.RecordEraser(LastEraserMs);
-            return;
-        }
-
-        bool useD2D = _d2dBackendActive && EnsureD2DSurfaceReady();
-        if (useD2D)
-        {
-            if (!delta.DirtyWorldRect.IsEmpty)
+            if (!_renderBackend.ApplyEditDelta(delta))
             {
-                // Coalesce rapid 120-240Hz eraser dirty rects into ONE single GPU scissor redraw + ONE D3DImage.Lock per VSync frame!
-                _pendingD2DEraseDirtyWorld = _pendingD2DEraseDirtyWorld.IsEmpty
-                    ? delta.DirtyWorldRect
-                    : Rect.Union(_pendingD2DEraseDirtyWorld, delta.DirtyWorldRect);
+                _dirtyCommittedSync = true;
                 ScheduleRender();
-            }
-        }
-        else
-        {
-            var removed = delta.RemovedStrokes;
-            var added = delta.AddedStrokes;
-            StrokeGpuBucket? preferredBucket = null;
-
-            if (removed != null)
-            {
-                for (int i = 0; i < removed.Count; i++)
-                {
-                    var s = removed[i];
-                    if (_strokeVisualMap.TryGetValue(s, out var oldVisual))
-                    {
-                        if (_strokeBucketMap.TryGetValue(s, out var hostBucket))
-                        {
-                            SuspendTileCacheDuringErase(hostBucket);
-                            hostBucket.Visual.Children.Remove(oldVisual);
-                            int bIdx = hostBucket.Strokes.IndexOf(s);
-                            if (bIdx >= 0)
-                            {
-                                int lastBIdx = hostBucket.Strokes.Count - 1;
-                                if (bIdx != lastBIdx) hostBucket.Strokes[bIdx] = hostBucket.Strokes[lastBIdx];
-                                hostBucket.Strokes.RemoveAt(lastBIdx);
-                            }
-                            _strokeBucketMap.Remove(s);
-                            preferredBucket ??= hostBucket;
-                        }
-                        _strokeVisualMap.Remove(s);
-                    }
-                }
-            }
-
-            if (added != null)
-            {
-                for (int i = 0; i < added.Count; i++)
-                {
-                    var frag = added[i];
-                    if (frag.Points.Count <= 1500) frag.CachedGeometry = BuildStrokeGeometry(frag);
-                    var fragDv = CreateCommittedStrokeVisual(frag);
-                    if (preferredBucket != null && preferredBucket.Strokes.Count > 0)
-                    {
-                        _strokeVisualMap[frag] = fragDv;
-                        _strokeBucketMap[frag] = preferredBucket;
-                        preferredBucket.Strokes.Add(frag);
-                        preferredBucket.Visual.Children.Add(fragDv);
-                    }
-                    else
-                    {
-                        MountStrokeIntoLastBucket(frag, fragDv);
-                    }
-                }
-            }
-
-            if (removed != null)
-            {
-                for (int b = _gpuBuckets.Count - 1; b >= 0; b--)
-                {
-                    if (_gpuBuckets[b].Strokes.Count == 0) RemoveEmptyBucket(_gpuBuckets[b]);
-                }
-                if (_hotTailBucket != null && _hotTailBucket.Strokes.Count == 0)
-                {
-                    RemoveEmptyBucket(_hotTailBucket);
-                }
             }
         }
 
