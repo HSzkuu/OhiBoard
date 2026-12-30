@@ -29,7 +29,7 @@ if errorlevel 1 (
 )
 
 set "VER=%~1"
-if "%VER%"=="" for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command '(Select-Xml -Path "..\OhiBoard\OhiBoard.csproj" -XPath "//Version").Node.InnerText'`) do set "VER=%%i"
+if "%VER%"=="" for /f "usebackq tokens=2 delims=<>" %%i in (`findstr /r /c:"<Version>" ..\OhiBoard\OhiBoard.csproj`) do set "VER=%%i"
 if "%VER%"=="" set "VER=0.0.0"
 for /f "usebackq delims=" %%i in (`git rev-parse --short=7 HEAD 2^>nul`) do set "GITHASH=%%i"
 if "%GITHASH%"=="" set "GITHASH=local"
