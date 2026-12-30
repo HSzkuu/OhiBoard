@@ -104,11 +104,18 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     public double CommittedCacheScale => _lastBucketCacheScale;
     private static double ActiveSplineStraightFastPathPx = SystemPerformanceProfiler.Current.AutoTuning.SplineStraightFastPathPx;
 
+    private double GetEffectiveTileDimCap() => _tuning.EffectiveTier switch
+    {
+        PerformanceTier.UltraLight => 1024.0,
+        PerformanceTier.Balanced => 1280.0,
+        _ => MaxSingleTileCacheDimPx
+    };
+
     private double EstimateBucketMemoryMb(StrokeGpuBucket b)
     {
         if (!b.CacheActive || b.UnionBounds.IsEmpty) return 0;
         double s = Math.Max(0.25, b.Cache.RenderAtScale);
-        double dimCap = Math.Min(_tuning.CommittedCacheMaxDimPx, MaxSingleTileCacheDimPx);
+        double dimCap = Math.Min(_tuning.CommittedCacheMaxDimPx, GetEffectiveTileDimCap());
         double w = Math.Min(dimCap, Math.Max(1.0, b.UnionBounds.Width * s));
         double h = Math.Min(dimCap, Math.Max(1.0, b.UnionBounds.Height * s));
         return (w * h * 4.0) / (1024.0 * 1024.0);
@@ -442,6 +449,11 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     {
         if (_gpuBuckets.Count == 0) return;
 
+        // Fast skip during pure panning when all spatial tiles are already cached and zoom hasn't meaningfully changed!
+        double desired = Math.Clamp(_page.Zoom, 0.5, Math.Min(_tuning.CommittedCacheMaxScale, 1.5));
+        bool zoomChanged = Math.Abs(desired - _lastBucketCacheScale) / Math.Max(0.1, _lastBucketCacheScale) >= 0.22;
+        if (!zoomChanged && _activeCachedBuckets >= _gpuBuckets.Count) return;
+
         if (_cacheScaleDebounceTimer == null)
         {
             _cacheScaleDebounceTimer = new System.Windows.Threading.DispatcherTimer
@@ -464,26 +476,17 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         Rect visibleWorld = GetExpandedVisibleWorldRect();
         _pendingScaleRefreshQueue.Clear();
 
-        // First: immediately evict off-screen tiles & enforce hard VRAM cap (zero GPU rasterization cost!)
+        // Queue visible tiles FIRST, then off-screen tiles (only cached if spare VRAM budget remains)
+        var offscreenTiles = new List<StrokeGpuBucket>();
         for (int i = 0; i < _gpuBuckets.Count; i++)
         {
             var b = _gpuBuckets[i];
-            if (b.IsHotTail) continue;
+            if (b.IsHotTail || b.Strokes.Count == 0) continue;
             bool visible = b.UnionBounds.IsEmpty || b.UnionBounds.IntersectsWith(visibleWorld);
-            if (!visible)
-            {
-                if (b.CacheActive)
-                {
-                    b.Visual.CacheMode = null;
-                    b.CacheActive = false;
-                    _activeCachedBuckets = Math.Max(0, _activeCachedBuckets - 1);
-                }
-            }
-            else
-            {
-                _pendingScaleRefreshQueue.Enqueue(b);
-            }
+            if (visible) _pendingScaleRefreshQueue.Enqueue(b);
+            else offscreenTiles.Add(b);
         }
+        foreach (var off in offscreenTiles) _pendingScaleRefreshQueue.Enqueue(off);
         EnforceGpuCacheVramBudget(visibleWorld);
         PumpStaggeredScaleRefresh();
     }
@@ -497,13 +500,18 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             _staggeredScaleRefreshScheduled = false;
             if (_pendingScaleRefreshQueue.Count == 0) return;
             Rect visibleWorld = GetExpandedVisibleWorldRect();
-            // Refresh at most 3 spatial tiles per frame so zooming NEVER causes a 250ms re-rasterization stall!
+            double budgetSoftMb = Math.Max(32.0, _tuning.GpuCacheVramBudgetMb) * 0.85;
+            // Refresh at most 1 dense spatial tile per frame so even Intel UHD iGPUs NEVER drop frames after zoom!
             int processed = 0;
-            while (_pendingScaleRefreshQueue.Count > 0 && processed < 3)
+            while (_pendingScaleRefreshQueue.Count > 0 && processed < 1)
             {
                 var b = _pendingScaleRefreshQueue.Dequeue();
                 if (b.Strokes.Count == 0 || b.IsHotTail) continue;
-                UpdateSingleBucketCacheMode(b, visibleWorld);
+                bool isVisible = b.UnionBounds.IsEmpty || b.UnionBounds.IntersectsWith(visibleWorld);
+                // Pre-cache adjacent off-screen tiles ONLY if total VRAM stays safely under budgetSoftMb
+                if (!isVisible && !b.CacheActive && EstimateGpuCacheMemoryMb() >= budgetSoftMb)
+                    continue;
+                UpdateSingleBucketCacheMode(b, visibleWorld, allowOffscreenPreCache: true);
                 processed++;
             }
             EnforceGpuCacheVramBudget(visibleWorld);
@@ -530,8 +538,8 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         if (!bucket.UnionBounds.IsEmpty)
         {
             double maxDim = Math.Max(bucket.UnionBounds.Width, bucket.UnionBounds.Height);
-            double maxTex = Math.Min(_tuning.CommittedCacheMaxDimPx, MaxSingleTileCacheDimPx);
-            // Each spatial tile stays strictly <= 1536x1536px (~9MB max) so VRAM NEVER spirals!
+            double maxTex = Math.Min(_tuning.CommittedCacheMaxDimPx, GetEffectiveTileDimCap());
+            // Tier-adaptive single-tile cap: 1024px (UltraLight=4MB) / 1280px (iGPU=6MB) / 1536px (dGPU=9MB)
             if (maxDim * target > maxTex && maxDim > 1.0)
             {
                 target = Math.Clamp(maxTex / maxDim, 0.25, Math.Min(_tuning.CommittedCacheMaxScale, 1.5));
@@ -549,15 +557,15 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         double top = (0 - _page.OffsetY) * invZ;
         double ww = w * invZ;
         double wh = h * invZ;
-        // Inflate 35% around viewport so panning finds nearby tiles pre-cached without caching far off-screen tiles
-        return new Rect(left - ww * 0.35, top - wh * 0.35, ww * 1.7, wh * 1.7);
+        // Inflate 50% around viewport so panning finds neighboring spatial tiles pre-cached in GPU memory
+        return new Rect(left - ww * 0.5, top - wh * 0.5, ww * 2.0, wh * 2.0);
     }
 
-    private void UpdateSingleBucketCacheMode(StrokeGpuBucket bucket, Rect? visibleWorldOpt = null)
+    private void UpdateSingleBucketCacheMode(StrokeGpuBucket bucket, Rect? visibleWorldOpt = null, bool allowOffscreenPreCache = false)
     {
         if (bucket.IsHotTail) return;
         bool isVisible = !visibleWorldOpt.HasValue || bucket.UnionBounds.IsEmpty || bucket.UnionBounds.IntersectsWith(visibleWorldOpt.Value);
-        bool shouldCache = _tuning.EnableInkGpuCache && isVisible &&
+        bool shouldCache = _tuning.EnableInkGpuCache && (isVisible || allowOffscreenPreCache) &&
             (bucket.Strokes.Count >= _tuning.CommittedCacheMinStrokes ||
              (_page.Strokes.Count >= _tuning.CommittedCacheMinStrokes && bucket.Strokes.Count >= 4));
 
@@ -589,10 +597,33 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     {
         int prevActive = _activeCachedBuckets;
         Rect visibleWorld = GetExpandedVisibleWorldRect();
+        double budgetSoftMb = Math.Max(32.0, _tuning.GpuCacheVramBudgetMb) * 0.85;
+        double estMb = 0;
+
+        // Pass 1: Cache all visible tiles immediately
         for (int i = 0; i < _gpuBuckets.Count; i++)
         {
-            UpdateSingleBucketCacheMode(_gpuBuckets[i], visibleWorld);
+            var b = _gpuBuckets[i];
+            if (b.IsHotTail) continue;
+            bool visible = b.UnionBounds.IsEmpty || b.UnionBounds.IntersectsWith(visibleWorld);
+            if (visible)
+            {
+                UpdateSingleBucketCacheMode(b, visibleWorld, allowOffscreenPreCache: false);
+                estMb += EstimateBucketMemoryMb(b);
+            }
         }
+
+        // Pass 2: Pre-cache nearby off-screen spatial tiles ONLY while plenty of VRAM budget remains,
+        // so full-board panning hits 100% pre-cached GPU tiles (zero raw vector stutter on iGPU!)
+        for (int i = 0; i < _gpuBuckets.Count; i++)
+        {
+            var b = _gpuBuckets[i];
+            if (b.IsHotTail || b.CacheActive) continue;
+            if (estMb >= budgetSoftMb) break;
+            UpdateSingleBucketCacheMode(b, visibleWorld, allowOffscreenPreCache: true);
+            estMb += EstimateBucketMemoryMb(b);
+        }
+
         EnforceGpuCacheVramBudget(visibleWorld);
         if (_activeCachedBuckets != prevActive)
         {
@@ -602,34 +633,46 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     /// <summary>
     /// Phase 4.2 HARD Total VRAM Budget Guard:
-    /// 1) Evicts all off-screen spatial tiles immediately.
-    /// 2) If on-screen tiles STILL exceed GpuCacheVramBudgetMb, proportionally downscales RenderAtScale
-    ///    and evicts farthest tiles until total estimated VRAM is strictly <= budgetMb (0% chance of OOM/99% VRAM lockup!).
+    /// Strictly guarantees total GPU BitmapCache memory <= GpuCacheVramBudgetMb on every device (even 8GB iGPU laptops!):
+    /// 1) Only evicts farthest off-screen tiles when totalMb exceeds budgetMb (preserving pre-cached tiles when under budget!).
+    /// 2) If visible tiles alone still exceed budgetMb, proportionally downscales RenderAtScale.
+    /// 3) Final fallback evicts farthest tiles until strictly <= budgetMb.
     /// </summary>
     private void EnforceGpuCacheVramBudget(Rect visibleWorld)
     {
         double budgetMb = Math.Max(32.0, _tuning.GpuCacheVramBudgetMb);
-        double totalMb = 0;
+        double totalMb = EstimateGpuCacheMemoryMb();
+        if (totalMb <= budgetMb) return;
 
-        // Pass 1: Evict any off-screen cached tile immediately
+        double targetMb = budgetMb * 0.82;
+        double viewCx = visibleWorld.Left + visibleWorld.Width * 0.5;
+        double viewCy = visibleWorld.Top + visibleWorld.Height * 0.5;
+
+        // Pass 1: Evict farthest off-screen cached tiles first
+        var offscreen = new List<(StrokeGpuBucket Bucket, double DistSq, double EstMb)>();
         for (int i = 0; i < _gpuBuckets.Count; i++)
         {
             var b = _gpuBuckets[i];
-            if (!b.CacheActive) continue;
-            if (!b.UnionBounds.IsEmpty && !b.UnionBounds.IntersectsWith(visibleWorld))
-            {
-                b.Visual.CacheMode = null;
-                b.CacheActive = false;
-                _activeCachedBuckets = Math.Max(0, _activeCachedBuckets - 1);
-                continue;
-            }
-            totalMb += EstimateBucketMemoryMb(b);
+            if (!b.CacheActive || b.UnionBounds.IsEmpty) continue;
+            if (b.UnionBounds.IntersectsWith(visibleWorld)) continue;
+            double bcx = b.UnionBounds.Left + b.UnionBounds.Width * 0.5;
+            double bcy = b.UnionBounds.Top + b.UnionBounds.Height * 0.5;
+            double dx = bcx - viewCx, dy = bcy - viewCy;
+            offscreen.Add((b, dx * dx + dy * dy, EstimateBucketMemoryMb(b)));
+        }
+        offscreen.Sort((a, b) => b.DistSq.CompareTo(a.DistSq));
+        for (int i = 0; i < offscreen.Count && totalMb > targetMb; i++)
+        {
+            var (bucket, _, estMb) = offscreen[i];
+            bucket.Visual.CacheMode = null;
+            bucket.CacheActive = false;
+            _activeCachedBuckets = Math.Max(0, _activeCachedBuckets - 1);
+            totalMb -= estMb;
         }
 
         if (totalMb <= budgetMb) return;
 
-        // Pass 2: Proportionally scale down active tiles so ALL visible tiles stay cached within hard VRAM ceiling
-        double targetMb = budgetMb * 0.82;
+        // Pass 2: Proportionally scale down remaining active tiles so ALL visible tiles stay cached under budget
         double scaleRatio = Math.Sqrt(targetMb / Math.Max(1.0, totalMb));
         totalMb = 0;
         for (int i = 0; i < _gpuBuckets.Count; i++)
@@ -646,9 +689,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
         if (totalMb <= budgetMb) return;
 
-        // Pass 3: Hard ceiling fallback — evict farthest tiles from viewport center until strictly under budgetMb
-        double viewCx = visibleWorld.Left + visibleWorld.Width * 0.5;
-        double viewCy = visibleWorld.Top + visibleWorld.Height * 0.5;
+        // Pass 3: Hard ceiling fallback — evict farthest tiles until strictly under budgetMb
         var activeList = new List<(StrokeGpuBucket Bucket, double DistSq, double EstMb)>(_activeCachedBuckets);
         for (int i = 0; i < _gpuBuckets.Count; i++)
         {

@@ -293,10 +293,23 @@ public static class OhibDocumentService
     }
 
     /// <summary>
-    /// Writes a captured immutable snapshot to disk completely off the UI thread with atomic .tmp replacement.
+    /// Writes a captured immutable snapshot to disk completely off the UI thread at BelowNormal CPU priority
+    /// so background ZIP/JSON compression NEVER preempts ink/rendering threads on 4-core i5-U / Celeron laptops!
     /// </summary>
     public static Task SaveSnapshotAsync(string filePath, OhibDocumentSnapshot snapshot, CancellationToken ct = default)
-        => Task.Run(() => WriteSnapshot(filePath, snapshot, ct), ct);
+        => Task.Run(() =>
+        {
+            var prevPrio = Thread.CurrentThread.Priority;
+            try
+            {
+                Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                WriteSnapshot(filePath, snapshot, ct);
+            }
+            finally
+            {
+                try { Thread.CurrentThread.Priority = prevPrio; } catch { }
+            }
+        }, ct);
 
     /// <summary>
     /// Synchronous convenience wrapper kept compatible with existing callers.

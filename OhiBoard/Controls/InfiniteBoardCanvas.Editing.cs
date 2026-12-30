@@ -305,16 +305,13 @@ public sealed partial class InfiniteBoardCanvas
             _page.Strokes.RemoveAt(pageIdx);
             _spatialIndex.Remove(s);
 
-            int visualIdx = -1;
             StrokeGpuBucket? hostBucket = null;
             if (_strokeVisualMap.TryGetValue(s, out var oldVisual))
             {
                 if (_strokeBucketMap.TryGetValue(s, out hostBucket))
                 {
-                    visualIdx = hostBucket.Visual.Children.IndexOf(oldVisual);
-                    if (visualIdx >= 0) hostBucket.Visual.Children.RemoveAt(visualIdx);
+                    hostBucket.Visual.Children.Remove(oldVisual);
                     hostBucket.Strokes.Remove(s);
-                    hostBucket.BoundsDirty = true;
                     _strokeBucketMap.Remove(s);
                 }
                 _strokeVisualMap.Remove(s);
@@ -350,10 +347,7 @@ public sealed partial class InfiniteBoardCanvas
                     _strokeBucketMap[frag] = hostBucket;
                     hostBucket.Strokes.Add(frag);
                     _spatialIndex.Insert(frag);
-                    if (visualIdx >= 0 && visualIdx <= hostBucket.Visual.Children.Count)
-                        hostBucket.Visual.Children.Insert(visualIdx++, fragDv);
-                    else
-                        hostBucket.Visual.Children.Add(fragDv);
+                    hostBucket.Visual.Children.Add(fragDv);
                 }
                 else
                 {
@@ -361,16 +355,9 @@ public sealed partial class InfiniteBoardCanvas
                 }
             }
 
-            if (hostBucket != null)
+            if (hostBucket != null && hostBucket.Strokes.Count == 0)
             {
-                if (hostBucket.Strokes.Count == 0)
-                {
-                    RemoveEmptyBucket(hostBucket);
-                }
-                else
-                {
-                    UpdateSingleBucketCacheMode(hostBucket);
-                }
+                RemoveEmptyBucket(hostBucket);
             }
         }
 

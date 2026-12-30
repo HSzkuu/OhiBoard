@@ -676,7 +676,7 @@ public partial class MainWindow
 
                 long fileSizeKb = new FileInfo(tempSavePath).Length / 1024;
                 long loadT0 = Stopwatch.GetTimestamp();
-                var loaded = OhibDocumentService.Load(tempSavePath);
+                var loaded = await Task.Run(() => OhibDocumentService.Load(tempSavePath), ct);
                 double reloadMs = (Stopwatch.GetTimestamp() - loadT0) * 1000.0 / Stopwatch.Frequency;
                 int expectedStrokes = _pages.Sum(p => p.Strokes.Count);
                 bool intact = loaded.Pages.Count == _pages.Count
