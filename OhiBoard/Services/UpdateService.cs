@@ -202,106 +202,199 @@ public static class UpdateService
         return true;
     }
 
+    public static List<(string Name, string Url, bool IsCdn)> BuildManifestCandidates(AppSettings settings)
+    {
+        var candidates = new List<(string Name, string Url, bool IsCdn)>();
+        string mirrorId = (settings.UpdateMirrorId ?? "Auto").Trim();
+        string custom = (settings.CustomUpdateMirrorUrl ?? "").Trim();
+        string cacheBust = $"?t={DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30}";
+        string rawGithubUrl = $"https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json{cacheBust}";
+
+        // 1. Custom mode: ONLY prioritize CustomUpdateMirrorUrl when user explicitly selected "custom"!
+        if (string.Equals(mirrorId, "custom", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.IsNullOrEmpty(custom))
+            {
+                if (custom.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                    candidates.Add(("自定义更新源", custom, false));
+                else
+                    candidates.Add(("自定义镜像站", $"{NormalizeMirrorPrefix(custom)}https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json{cacheBust}", false));
+            }
+            candidates.Add(("GitHub Raw 直连", rawGithubUrl, false));
+            return candidates;
+        }
+
+        // 2. GitHub Direct mode: strictly use GitHub Raw direct (and API fallback) — NEVER hijack with leftover custom URL or proxies!
+        if (string.Equals(mirrorId, "direct", StringComparison.OrdinalIgnoreCase))
+        {
+            candidates.Add(("GitHub Raw 直连", rawGithubUrl, false));
+            return candidates;
+        }
+
+        // 3. Pinned built-in mirror mode
+        var pinned = BuiltinMirrors.FirstOrDefault(m => string.Equals(m.Id, mirrorId, StringComparison.OrdinalIgnoreCase));
+        if (pinned != null && !string.IsNullOrEmpty(pinned.PrefixUrl))
+        {
+            candidates.Add((pinned.DisplayName, $"{pinned.PrefixUrl}https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json{cacheBust}", false));
+        }
+
+        // 4. Built-in China proxy & CDN manifest sources (real-time proxies first, CDNs as fallback)
+        foreach (var (name, rawUrl) in ManifestSources)
+        {
+            bool isCdn = rawUrl.Contains("jsdelivr.net", StringComparison.OrdinalIgnoreCase);
+            string urlWithBust = isCdn ? rawUrl : rawUrl + cacheBust;
+            candidates.Add((name, urlWithBust, isCdn));
+        }
+
+        return candidates;
+    }
+
+    public static UpdateCheckResult? PickHighestVersionResult(IEnumerable<UpdateCheckResult> results)
+    {
+        UpdateCheckResult? best = null;
+        foreach (var r in results)
+        {
+            if (!r.Success) continue;
+            if (best == null)
+            {
+                best = r;
+                continue;
+            }
+            if (IsNewerVersion(r.LatestVersion, best.LatestVersion))
+            {
+                best = r;
+            }
+        }
+        return best;
+    }
+
     /// <summary>
-    /// Checks for updates using China CDN mirrors + proxy fallbacks + GitHub Releases API fallback.
+    /// Checks for updates using bounded concurrent multi-source racing + highest-version selection.
+    /// Respects Direct/Custom/Pinned/Auto modes strictly and is immune to any single stale proxy cache.
     /// Completely asynchronous and off-UI-thread (zero impact on writing smoothness).
     /// </summary>
     public static async Task<UpdateCheckResult> CheckForUpdatesAsync(AppSettings settings, CancellationToken ct = default)
     {
         string curVer = CurrentVersionString;
         var edition = DetectCurrentEdition();
-        OhiBoardDebugLogger.Log("UPDATE", $"CheckForUpdates start current=v{curVer} edition={edition} mirror={settings.UpdateMirrorId}");
+        string mirrorId = (settings.UpdateMirrorId ?? "Auto").Trim();
+        OhiBoardDebugLogger.Log("UPDATE", $"CheckForUpdates start current=v{curVer} edition={edition} mirror={mirrorId}");
 
-        var candidates = new List<(string Name, string Url)>();
-
-        // 1. If user configured a custom mirror or custom manifest JSON URL, try it first
-        string custom = (settings.CustomUpdateMirrorUrl ?? "").Trim();
-        if (!string.IsNullOrEmpty(custom))
-        {
-            if (custom.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-            {
-                candidates.Add(("自定义更新源", custom));
-            }
-            else
-            {
-                string prefix = NormalizeMirrorPrefix(custom);
-                candidates.Add(("自定义镜像站", $"{prefix}https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json"));
-            }
-        }
-
-        // 2. If user pinned a specific mirror (including GitHub Direct!), prioritize it FIRST
-        string cacheBust = $"?t={DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30}";
-        if (string.Equals(settings.UpdateMirrorId, "direct", StringComparison.OrdinalIgnoreCase))
-        {
-            candidates.Add(("GitHub Raw 直连", $"https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json{cacheBust}"));
-        }
-        else
-        {
-            var pinned = BuiltinMirrors.FirstOrDefault(m => string.Equals(m.Id, settings.UpdateMirrorId, StringComparison.OrdinalIgnoreCase));
-            if (pinned != null && !string.IsNullOrEmpty(pinned.PrefixUrl))
-            {
-                candidates.Add((pinned.DisplayName, $"{pinned.PrefixUrl}https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json{cacheBust}"));
-            }
-        }
-
-        // 3. Built-in China proxy & CDN manifest sources (with cache-busting on real-time raw/proxy URLs)
-        foreach (var (name, rawUrl) in ManifestSources)
-        {
-            string urlWithBust = rawUrl.Contains("jsdelivr.net", StringComparison.OrdinalIgnoreCase)
-                ? rawUrl
-                : rawUrl + cacheBust;
-            candidates.Add((name, urlWithBust));
-        }
-
-        // Try each manifest endpoint with short 4.5s timeout so blocked sources skip cleanly!
+        var allCandidates = BuildManifestCandidates(settings);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        UpdateCheckResult? bestFallback = null;
-        foreach (var (name, url) in candidates)
+        var uniqueCandidates = new List<(string Name, string Url, bool IsCdn)>();
+        foreach (var c in allCandidates)
         {
-            if (!seen.Add(url)) continue;
-            try
+            if (seen.Add(c.Url)) uniqueCandidates.Add(c);
+        }
+
+        // Bounded overall timeout (8s) so update checks never hang indefinitely
+        using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        overallCts.CancelAfter(TimeSpan.FromSeconds(8.0));
+
+        // Phase A: Race real-time sources concurrently (up to 4 at once) and pick the HIGHEST semantic version!
+        // Prevents a single stale proxy mirror from prematurely returning "already up to date"!
+        var realtimeSources = uniqueCandidates.Where(c => !c.IsCdn).Take(4).ToList();
+        var validResults = new List<UpdateCheckResult>();
+
+        if (realtimeSources.Count > 0)
+        {
+            var tasks = realtimeSources.Select(src => FetchSingleManifestAsync(src.Name, src.Url, curVer, edition, overallCts.Token)).ToList();
+            var completed = await Task.WhenAll(tasks);
+            foreach (var res in completed)
             {
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                cts.CancelAfter(TimeSpan.FromSeconds(4.5));
-                using var resp = await SharedHttp.GetAsync(url, HttpCompletionOption.ResponseContentRead, cts.Token);
-                if (!resp.IsSuccessStatusCode) continue;
+                if (res != null && res.Success) validResults.Add(res);
+            }
 
-                // Strip UTF-8 BOM (\uFEFF) & whitespace so JSON deserialization never rejects BOM-prefixed manifests!
-                string body = (await resp.Content.ReadAsStringAsync(cts.Token)).TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
-                if (string.IsNullOrWhiteSpace(body) || !body.StartsWith('{')) continue;
-
-                var manifest = JsonSerializer.Deserialize<UpdateManifest>(body, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-                if (manifest != null && !string.IsNullOrWhiteSpace(manifest.Version))
+            var bestRealtime = PickHighestVersionResult(validResults);
+            if (bestRealtime != null && (bestRealtime.HasUpdate || !string.Equals(mirrorId, "direct", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (bestRealtime.HasUpdate || validResults.Count >= 2)
                 {
-                    var asset = SelectAssetForEdition(manifest, edition);
-                    string verStr = manifest.Version.TrimStart('v', 'V');
-                    bool hasUpdate = IsNewerVersion(verStr, curVer);
-                    var candidateRes = new UpdateCheckResult(true, hasUpdate, curVer, verStr, name, manifest, asset, null);
-                    // Never trust a stale CDN cache reporting "no update" if a real-time source hasn't been checked yet!
-                    bool isCdn = url.Contains("jsdelivr.net", StringComparison.OrdinalIgnoreCase);
-                    if (hasUpdate || !isCdn)
-                    {
-                        OhiBoardDebugLogger.Log("UPDATE", $"Manifest OK via {name}: latest=v{verStr} hasUpdate={hasUpdate}");
-                        return candidateRes;
-                    }
-                    bestFallback ??= candidateRes;
+                    OhiBoardDebugLogger.Log("UPDATE", $"Manifest OK via {bestRealtime.SourceMirrorName} (compared {validResults.Count} sources): latest=v{bestRealtime.LatestVersion} hasUpdate={bestRealtime.HasUpdate}");
+                    return bestRealtime;
                 }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        }
+
+        // Phase B: GitHub Releases API direct verification (especially authoritative for Direct mode or when only 1 proxy replied)
+        var apiRes = await FetchGitHubApiReleaseAsync(curVer, edition, overallCts.Token);
+        if (apiRes != null && apiRes.Success)
+        {
+            validResults.Add(apiRes);
+            var bestWithApi = PickHighestVersionResult(validResults);
+            if (bestWithApi != null)
             {
-                throw;
-            }
-            catch
-            {
+                OhiBoardDebugLogger.Log("UPDATE", $"Update check OK via {bestWithApi.SourceMirrorName}: latest=v{bestWithApi.LatestVersion} hasUpdate={bestWithApi.HasUpdate}");
+                return bestWithApi;
             }
         }
-        if (bestFallback != null) return bestFallback;
 
-        // 4. Final fallback: GitHub Releases API (direct)
+        // Phase C: Remaining fallback sources (remaining proxies + jsDelivr CDNs) only if we still have no valid response
+        if (validResults.Count == 0 && !overallCts.IsCancellationRequested)
+        {
+            var fallbackSources = uniqueCandidates.Skip(realtimeSources.Count).ToList();
+            foreach (var src in fallbackSources)
+            {
+                var fb = await FetchSingleManifestAsync(src.Name, src.Url, curVer, edition, overallCts.Token);
+                if (fb != null && fb.Success)
+                {
+                    validResults.Add(fb);
+                    if (fb.HasUpdate) break;
+                }
+            }
+        }
+
+        var finalBest = PickHighestVersionResult(validResults);
+        if (finalBest != null)
+        {
+            OhiBoardDebugLogger.Log("UPDATE", $"Manifest OK (fallback) via {finalBest.SourceMirrorName}: latest=v{finalBest.LatestVersion} hasUpdate={finalBest.HasUpdate}");
+            return finalBest;
+        }
+
+        OhiBoardDebugLogger.Log("UPDATE", "CheckForUpdates failed across all mirrors.");
+        return new UpdateCheckResult(
+            false, false, curVer, curVer, "", null, null,
+            "无法连接所有国内镜像站与 GitHub 更新源。请检查网络连接，或在下方填入可用的自定义镜像站地址。");
+    }
+
+    private static async Task<UpdateCheckResult?> FetchSingleManifestAsync(string name, string url, string curVer, OhiBoardEdition edition, CancellationToken ct)
+    {
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(6.0));
+            cts.CancelAfter(TimeSpan.FromSeconds(4.5));
+            using var resp = await SharedHttp.GetAsync(url, HttpCompletionOption.ResponseContentRead, cts.Token);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            string body = (await resp.Content.ReadAsStringAsync(cts.Token)).TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
+            if (string.IsNullOrWhiteSpace(body) || !body.StartsWith('{')) return null;
+
+            var manifest = JsonSerializer.Deserialize<UpdateManifest>(body, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (manifest != null && !string.IsNullOrWhiteSpace(manifest.Version))
+            {
+                var asset = SelectAssetForEdition(manifest, edition);
+                string verStr = manifest.Version.TrimStart('v', 'V');
+                bool hasUpdate = IsNewerVersion(verStr, curVer);
+                return new UpdateCheckResult(true, hasUpdate, curVer, verStr, name, manifest, asset, null);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            OhiBoardDebugLogger.Log("UPDATE", $"Source '{name}' failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        return null;
+    }
+
+    private static async Task<UpdateCheckResult?> FetchGitHubApiReleaseAsync(string curVer, OhiBoardEdition edition, CancellationToken ct)
+    {
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(5.0));
             using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest");
             req.Headers.Accept.Clear();
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
@@ -314,24 +407,20 @@ public static class UpdateService
                 if (manifest != null && !string.IsNullOrWhiteSpace(manifest.Version))
                 {
                     var asset = SelectAssetForEdition(manifest, edition);
-                    bool hasUpdate = IsNewerVersion(manifest.Version, curVer);
-                    OhiBoardDebugLogger.Log("UPDATE", $"GitHub API fallback OK: latest=v{manifest.Version} hasUpdate={hasUpdate}");
-                    return new UpdateCheckResult(true, hasUpdate, curVer, manifest.Version.TrimStart('v', 'V'), "GitHub API 直连", manifest, asset, null);
+                    string verStr = manifest.Version.TrimStart('v', 'V');
+                    bool hasUpdate = IsNewerVersion(verStr, curVer);
+                    return new UpdateCheckResult(true, hasUpdate, curVer, verStr, "GitHub API 直连", manifest, asset, null);
                 }
             }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch
+        catch (OperationCanceledException)
         {
         }
-
-        OhiBoardDebugLogger.Log("UPDATE", "CheckForUpdates failed across all mirrors.");
-        return new UpdateCheckResult(
-            false, false, curVer, curVer, "", null, null,
-            "无法连接所有国内镜像站与 GitHub 更新源。请检查网络连接，或在下方填入可用的自定义镜像站地址。");
+        catch (Exception ex)
+        {
+            OhiBoardDebugLogger.Log("UPDATE", $"GitHub API fallback failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        return null;
     }
 
     /// <summary>

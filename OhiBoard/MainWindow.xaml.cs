@@ -1987,6 +1987,12 @@ public partial class MainWindow : Window
             ? $"GPU分桶 {activeCanvas.ActiveGpuBucketCount}×({activeCanvas.CommittedCacheScale:0.0}x)"
             : "直绘";
         string logTag = OhiBoardDebugLogger.Enabled ? " | LOG:ON" : "";
+        var ft = OhiBoardPerfMonitor.GetFrameTimeStats();
+        var memGc = OhiBoardPerfMonitor.GetMemoryAndGcSnapshot();
+        string p99Tag = ft.Count >= 10
+            ? $" · P99 {ft.P99Ms:0.0}ms · Max {OhiBoardPerfMonitor.GetMaxUiStallMs():0.0}ms"
+            : "";
+        string gcTag = $" · GC {memGc.Gen0}/{memGc.Gen1}/{memGc.Gen2}";
 
         if (_cameraVisible)
         {
@@ -1997,11 +2003,11 @@ public partial class MainWindow : Window
             string camPart = CameraStage.CurrentCameraWidth > 0
                 ? $"展台 {CameraStage.CurrentCameraWidth}×{CameraStage.CurrentCameraHeight} {CameraStage.CurrentCameraFps:0.0}fps({hwTag}·{camState})"
                 : "展台等待";
-            DebugPerfText.Text = $"{fpsPart} | {camPart} | 活笔 {activeCanvas.LastLiveFlushMs:0.0}ms | {strokes}笔 | {memMb:0}MB{logTag}";
+            DebugPerfText.Text = $"{fpsPart}{p99Tag} | {camPart} | 活笔 {activeCanvas.LastLiveFlushMs:0.0}ms | {strokes}笔 | {memMb:0}MB{gcTag}{logTag}";
         }
         else
         {
-            DebugPerfText.Text = $"{fpsPart} | 活笔 {activeCanvas.LastLiveFlushMs:0.0}ms · 擦 {activeCanvas.LastEraserMs:0.0}ms | {cacheTag} | {strokes}笔 | {memMb:0}MB{logTag}";
+            DebugPerfText.Text = $"{fpsPart}{p99Tag} | 活笔 {activeCanvas.LastLiveFlushMs:0.0}ms · 擦 {activeCanvas.LastEraserMs:0.0}ms | {cacheTag} | {strokes}笔 | {memMb:0}MB{gcTag}{logTag}";
         }
     }
 
@@ -2230,7 +2236,10 @@ public partial class MainWindow : Window
                 _saveGate.Release();
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            OhiBoardDebugLogger.LogError("AUTOSAVE", "FlushFinalAutoSaveOnExit failed", ex);
+        }
     }
 
     private static void PruneOldAutoSaves(string autoDir, int maxKeep)
