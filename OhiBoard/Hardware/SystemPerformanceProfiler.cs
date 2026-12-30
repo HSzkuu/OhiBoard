@@ -75,7 +75,9 @@ public sealed record HardwareTuningPlan(
     double CameraPowerSaveDeepIntervalMs,
     bool EnableSlideAnimations,
     int NativeDisplayRefreshHz,
-    int PaperDetectorGridWidth);
+    int PaperDetectorGridWidth,
+    int StrokesPerGpuBucket = 32,
+    double GpuCacheVramBudgetMb = 192.0);
 
 public sealed record SystemHardwareProfile(
     PerformanceTier DetectedTier,
@@ -475,7 +477,9 @@ public static class SystemPerformanceProfiler
                 CameraPowerSaveDeepIntervalMs: 500.0,
                 EnableSlideAnimations: hasRealGpu,
                 NativeDisplayRefreshHz: hz,
-                PaperDetectorGridWidth: 180),
+                PaperDetectorGridWidth: 180,
+                StrokesPerGpuBucket: 16,
+                GpuCacheVramBudgetMb: gpu.IsSoftware ? 48.0 : 64.0),
 
             PerformanceTier.HighPerformance => new HardwareTuningPlan(
                 EffectiveTier: PerformanceTier.HighPerformance,
@@ -506,7 +510,9 @@ public static class SystemPerformanceProfiler
                 CameraPowerSaveDeepIntervalMs: isExtreme ? 200.0 : 500.0,
                 EnableSlideAnimations: true,
                 NativeDisplayRefreshHz: hz,
-                PaperDetectorGridWidth: isExtreme ? 260 : 240),
+                PaperDetectorGridWidth: isExtreme ? 260 : 240,
+                StrokesPerGpuBucket: strongDiscrete ? 64 : 32,
+                GpuCacheVramBudgetMb: strongDiscrete ? 384.0 : 256.0),
 
             _ => new HardwareTuningPlan(
                 EffectiveTier: PerformanceTier.Balanced,
@@ -533,7 +539,9 @@ public static class SystemPerformanceProfiler
                 CameraPowerSaveDeepIntervalMs: 500.0,
                 EnableSlideAnimations: true,
                 NativeDisplayRefreshHz: hz,
-                PaperDetectorGridWidth: 220)
+                PaperDetectorGridWidth: 220,
+                StrokesPerGpuBucket: 32,
+                GpuCacheVramBudgetMb: gpu.DedicatedVramMb >= 2048 ? 256.0 : 192.0)
         };
     }
 

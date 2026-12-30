@@ -339,6 +339,27 @@ public sealed unsafe class NativeGpuContext : IDisposable
         }
     }
 
+    /// <summary>
+    /// Checks ID3D11Device::GetDeviceRemovedReason (vtable slot 39) to detect GPU TDR / driver resets cleanly.
+    /// </summary>
+    public bool IsDeviceLost()
+    {
+        if (!IsAvailable || _d3d11Device == IntPtr.Zero) return true;
+        try
+        {
+            lock (_sync)
+            {
+                if (_disposed || _d3d11Device == IntPtr.Zero) return true;
+                var getReason = (delegate* unmanaged[Stdcall]<IntPtr, int>)GetVtbl(_d3d11Device, 39);
+                return getReason(_d3d11Device) != 0;
+            }
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
     public void Dispose()
     {
         lock (_sync)
@@ -585,7 +606,7 @@ public sealed unsafe class D3D11SharedSurface : IDisposable
     /// </summary>
     public bool UploadBgraFrameAndPresent(byte[] bgraPixels, int rowStride)
     {
-        if (!IsValid || !ImageSource.IsFrontBufferAvailable) return false;
+        if (!IsValid || !ImageSource.IsFrontBufferAvailable || NativeGpuContext.Instance.IsDeviceLost()) return false;
         try
         {
             NativeGpuContext.Instance.ExecuteUnderLock((_, ctx) =>

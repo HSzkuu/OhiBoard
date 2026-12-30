@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace OhiBoard.Hardware;
 
 public sealed record PaperAutoFitResult(
@@ -45,41 +47,48 @@ public static class PaperAutoFitDetector
         int roiW = frameW - x0 * 2;
         int roiH = frameH - y0 * 2;
 
-        byte[] lum = new byte[gw * gh];
-        unsafe
+        byte[] lum = ArrayPool<byte>.Shared.Rent(gw * gh);
+        try
         {
-            fixed (byte* src = bgra)
+            unsafe
             {
-                for (int y = 0; y < gh; y++)
+                fixed (byte* src = bgra)
                 {
-                    int sy = y0 + (int)((long)y * roiH / gh);
-                    byte* row = src + sy * stride;
-                    int dst = y * gw;
-                    for (int x = 0; x < gw; x++)
+                    for (int y = 0; y < gh; y++)
                     {
-                        int sx = x0 + (int)((long)x * roiW / gw);
-                        byte* p = row + sx * 4;
-                        lum[dst + x] = (byte)((p[2] + (p[1] << 1) + p[0]) >> 2);
+                        int sy = y0 + (int)((long)y * roiH / gh);
+                        byte* row = src + sy * stride;
+                        int dst = y * gw;
+                        for (int x = 0; x < gw; x++)
+                        {
+                            int sx = x0 + (int)((long)x * roiW / gw);
+                            byte* p = row + sx * 4;
+                            lum[dst + x] = (byte)((p[2] + (p[1] << 1) + p[0]) >> 2);
+                        }
                     }
                 }
             }
-        }
 
-        double energy = 0;
-        int count = 0;
-        for (int y = 1; y < gh - 1; y++)
-        {
-            int row = y * gw;
-            for (int x = 1; x < gw - 1; x++)
+            double energy = 0;
+            int count = 0;
+            for (int y = 1; y < gh - 1; y++)
             {
-                int idx = row + x;
-                int dx = lum[idx + 1] - lum[idx - 1];
-                int dy = lum[idx + gw] - lum[idx - gw];
-                energy += dx * dx + dy * dy;
-                count++;
+                int row = y * gw;
+                for (int x = 1; x < gw - 1; x++)
+                {
+                    int idx = row + x;
+                    int dx = lum[idx + 1] - lum[idx - 1];
+                    int dy = lum[idx + gw] - lum[idx - gw];
+                    energy += dx * dx + dy * dy;
+                    count++;
+                }
             }
+            return count > 0 ? energy / count : 0;
         }
-        return count > 0 ? energy / count : 0;
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(lum);
+        }
     }
 
     public static PaperAutoFitResult DetectAndComputeTransform(

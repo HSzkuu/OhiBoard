@@ -34,6 +34,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _autoSaveTimer = new() { Interval = TimeSpan.FromMinutes(2) };
     private readonly DispatcherTimer _autoSaveRetryTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly SemaphoreSlim _saveGate = new(1, 1);
+    private readonly RuntimePerformanceScheduler _perfScheduler = new();
+    private int _clockSchedulerTickCounter;
     private UpdateCheckResult? _latestUpdateCheckResult;
     private string? _pendingSilentUpdatePath;
     private OhiBoardEdition _pendingSilentUpdateEdition;
@@ -409,7 +411,15 @@ public partial class MainWindow : Window
         _ciBridge.SnapshotUpdated += snap => Dispatcher.BeginInvoke(() => UpdateClassIslandHud(snap));
         _ciBridge.Start();
 
-        _clockTimer.Tick += (_, _) => UpdateClockHud();
+        _clockTimer.Tick += (_, _) =>
+        {
+            UpdateClockHud();
+            if (++_clockSchedulerTickCounter >= 3)
+            {
+                _clockSchedulerTickCounter = 0;
+                EvaluateRuntimePerformanceScheduler();
+            }
+        };
         _clockTimer.Start();
         UpdateClockHud();
         ApplyAllSettingsLive();
@@ -1855,7 +1865,7 @@ public partial class MainWindow : Window
     {
         OhiBoardDebugLogger.Configure(_settings);
         OhiBoardPerfMonitor.SetEnabled(_settings.DebugShowPerfHud || _settings.EnableDebugLogging);
-        var tuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings);
+        var tuning = _perfScheduler.ApplyDegradation(SystemPerformanceProfiler.ResolveTuningPlan(_settings));
         BoardCanvas.ApplyHardwareTuning(tuning);
         CameraStage.ApplyHardwareTuning(tuning);
         ConfigurePerfStatusHud(_settings.DebugShowPerfHud);
@@ -2023,10 +2033,27 @@ public partial class MainWindow : Window
         if (changed || forceApply)
         {
             var disp = SystemPerformanceProfiler.ActiveDisplay;
-            var tuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings);
+            var tuning = _perfScheduler.ApplyDegradation(SystemPerformanceProfiler.ResolveTuningPlan(_settings));
             BoardCanvas.ApplyHardwareTuning(tuning);
             CameraStage.ApplyHardwareTuning(tuning);
             OhiBoardDebugLogger.Log("DISPLAY", $"ActiveMonitor updated: {disp.ShortLabel} | liveFlush={tuning.LiveInkFlushIntervalMs:0.##}ms");
+            RefreshPerfHudText();
+        }
+    }
+
+    private void EvaluateRuntimePerformanceScheduler()
+    {
+        if (!OhiBoardPerfMonitor.Enabled) return;
+        var frameStats = OhiBoardPerfMonitor.GetFrameTimeStats();
+        var liveStats = OhiBoardPerfMonitor.GetLiveFlushStats();
+        if (frameStats.Count < 10 && liveStats.Count < 5) return;
+
+        int hz = SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz;
+        if (_perfScheduler.EvaluateWindow(frameStats.P95Ms, liveStats.P95Ms, hz))
+        {
+            var tuning = _perfScheduler.ApplyDegradation(SystemPerformanceProfiler.ResolveTuningPlan(_settings));
+            BoardCanvas.ApplyHardwareTuning(tuning);
+            CameraStage.ApplyHardwareTuning(tuning);
             RefreshPerfHudText();
         }
     }

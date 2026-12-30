@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
@@ -49,8 +50,11 @@ public partial class CameraStageControl : UserControl, IDisposable
     private int _stillCaptureSkipFrames;
     private HardwareTuningPlan _activeTuning = SystemPerformanceProfiler.Current.AutoTuning;
 
-    // Post-focus whole-paper auto-fit watcher
+    // Post-focus whole-paper auto-fit watcher + async vision/album cancellation (Phase 5)
     private System.Windows.Threading.DispatcherTimer? _focusWatchTimer;
+    private CancellationTokenSource? _visionCts;
+    private CancellationTokenSource? _albumCts;
+    private int _visionBusy;
     private long _focusWatchStartTicks;
     private double _focusPeakSharpness;
     private int _focusStableTicks;
@@ -870,6 +874,14 @@ public partial class CameraStageControl : UserControl, IDisposable
         if (_isFrozen || !_stageVisible) return;
 
         long now = Stopwatch.GetTimestamp();
+        // Phase 5.2 P0 Ink Priority: while teacher is actively annotating on camera stage,
+        // cap preview frame uploads to ~20 FPS (50ms) so live handwriting NEVER competes with 4K camera copies!
+        if (CamInkCanvas.IsActivelyWriting)
+        {
+            double sinceInkPresentMs = (now - _lastPresentTicks) * 1000.0 / Stopwatch.Frequency;
+            if (sinceInkPresentMs < 50.0) return;
+        }
+
         bool hasMotion = DetectFrameMotionFast(bgra, w, h, stride);
 
         if (hasMotion || _forceNextFramePresent || _focusWatcherActive || !_activeTuning.EnableCameraStationaryPowerSave)
@@ -1036,67 +1048,103 @@ public partial class CameraStageControl : UserControl, IDisposable
             double stillSec = (now - _lastMotionTicks) / (double)Stopwatch.Frequency;
             if (elapsedSec < 0.7 || stillSec < 0.35) return;
 
-            byte[]? frameCopy;
-            int fw, fh, fstride;
+            // Phase 5.3: Defer paper-vision while teacher is actively writing; avoid overlapping jobs
+            if (CamInkCanvas.IsActivelyWriting) return;
+            if (Interlocked.CompareExchange(ref _visionBusy, 1, 0) != 0) return;
+
+            byte[]? rentedBuf = null;
+            int fw, fh, fstride, byteLen;
             lock (_frameLock)
             {
-                if (_displayBuf == null || _displayW <= 0 || _displayH <= 0) return;
+                if (_displayBuf == null || _displayW <= 0 || _displayH <= 0)
+                {
+                    Interlocked.Exchange(ref _visionBusy, 0);
+                    return;
+                }
                 fw = _displayW;
                 fh = _displayH;
                 fstride = _displayStride;
-                frameCopy = new byte[_displayBuf.Length];
-                Buffer.BlockCopy(_displayBuf, 0, frameCopy, 0, _displayBuf.Length);
+                byteLen = _displayBuf.Length;
+                rentedBuf = ArrayPool<byte>.Shared.Rent(byteLen);
+                Buffer.BlockCopy(_displayBuf, 0, rentedBuf, 0, byteLen);
             }
-
-            double sharpness = PaperAutoFitDetector.ComputeFocusSharpness(frameCopy, fw, fh, fstride);
-            if (sharpness > _focusPeakSharpness * 1.05)
-            {
-                // Autofocus motor is still actively sharpening -> keep waiting!
-                _focusPeakSharpness = sharpness;
-                _focusStableTicks = 0;
-                return;
-            }
-
-            if (sharpness >= _focusPeakSharpness * 0.88 && sharpness > 10.0)
-            {
-                _focusStableTicks++;
-            }
-            else
-            {
-                _focusStableTicks = 0;
-                _focusPeakSharpness = sharpness;
-                return;
-            }
-
-            // Require ~540ms (3 consecutive ticks) of locked sharp focus before scaling to whole paper!
-            if (_focusStableTicks < 3) return;
 
             double vw = Math.Max(320, VideoStageHost.ActualWidth);
             double vh = Math.Max(240, VideoStageHost.ActualHeight);
-            var tuning = SystemPerformanceProfiler.ResolveTuningPlan(Settings);
-            var res = PaperAutoFitDetector.DetectAndComputeTransform(
-                frameCopy, fw, fh, fstride, vw, vh, _rotation, _mirrorH, tuning.PaperDetectorGridWidth);
+            double curRot = _rotation;
+            bool curMirror = _mirrorH;
+            int gridW = _activeTuning.PaperDetectorGridWidth;
+            var cts = _visionCts;
+            var ct = cts?.Token ?? CancellationToken.None;
 
-            if (res.Success && res.IsWholePaper)
+            _ = Task.Run(() =>
             {
-                StopPostFocusWatcher();
-                ResetTouchGestureState();
-                _rotation = NormalizeAngle(res.RotationDeg);
-                _zoom = res.Zoom;
-                _panX = res.PanX;
-                _panY = res.PanY;
-                Settings.DefaultCameraRotation = _rotation;
-                Settings.SaveDebounced();
-                ApplyTransform();
-                ToastMessage?.Invoke($"对焦完成，已识别整张纸并满屏适配：旋转 {_rotation:0.#}° · 缩放 {_zoom * 100:0}%");
-            }
+                try
+                {
+                    if (ct.IsCancellationRequested) return;
+                    double sharpness = PaperAutoFitDetector.ComputeFocusSharpness(rentedBuf, fw, fh, fstride);
+                    if (ct.IsCancellationRequested) return;
+
+                    if (sharpness > _focusPeakSharpness * 1.05)
+                    {
+                        _focusPeakSharpness = sharpness;
+                        _focusStableTicks = 0;
+                        return;
+                    }
+
+                    if (sharpness >= _focusPeakSharpness * 0.88 && sharpness > 10.0)
+                    {
+                        _focusStableTicks++;
+                    }
+                    else
+                    {
+                        _focusStableTicks = 0;
+                        _focusPeakSharpness = sharpness;
+                        return;
+                    }
+
+                    if (_focusStableTicks < 3 || ct.IsCancellationRequested) return;
+
+                    var res = PaperAutoFitDetector.DetectAndComputeTransform(
+                        rentedBuf, fw, fh, fstride, vw, vh, curRot, curMirror, gridW);
+
+                    if (!ct.IsCancellationRequested && res.Success && res.IsWholePaper)
+                    {
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            if (!_focusWatcherActive || !_stageVisible || _isFrozen) return;
+                            StopPostFocusWatcher();
+                            ResetTouchGestureState();
+                            _rotation = NormalizeAngle(res.RotationDeg);
+                            _zoom = res.Zoom;
+                            _panX = res.PanX;
+                            _panY = res.PanY;
+                            Settings.DefaultCameraRotation = _rotation;
+                            Settings.SaveDebounced();
+                            ApplyTransform();
+                            ToastMessage?.Invoke($"对焦完成，已识别整张纸并满屏适配：旋转 {_rotation:0.#}° · 缩放 {_zoom * 100:0}%");
+                        });
+                    }
+                }
+                catch { }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(rentedBuf);
+                    Interlocked.Exchange(ref _visionBusy, 0);
+                }
+            }, ct);
         };
+        _visionCts?.Cancel();
+        _visionCts?.Dispose();
+        _visionCts = new CancellationTokenSource();
         _focusWatchTimer.Start();
     }
 
     private void StopPostFocusWatcher()
     {
         _focusWatcherActive = false;
+        try { _visionCts?.Cancel(); _visionCts?.Dispose(); } catch { }
+        _visionCts = null;
         if (_focusWatchTimer != null)
         {
             _focusWatchTimer.Stop();
@@ -1327,121 +1375,141 @@ public partial class CameraStageControl : UserControl, IDisposable
     private void RebuildAlbumUI()
     {
         if (AlbumGridPanel == null || AlbumEmptyState == null) return;
-        AlbumGridPanel.Children.Clear();
+        try { _albumCts?.Cancel(); _albumCts?.Dispose(); } catch { }
+        var cts = new CancellationTokenSource();
+        _albumCts = cts;
+        var ct = cts.Token;
 
         string photoDir = Settings.ResolvePhotoDirectory();
         if (AlbumDirLabel != null) AlbumDirLabel.Text = photoDir;
+        if (AlbumCountBadge != null) AlbumCountBadge.Text = "加载中...";
 
-        var files = new List<FileInfo>();
-        try
+        // Phase 5/6: Scan photo directory & decode thumbnails off UI thread with cancellation!
+        _ = Task.Run(() =>
         {
-            if (Directory.Exists(photoDir))
+            var loaded = new List<(string FullPath, string Name, DateTime LastWrite, BitmapImage? Thumb)>();
+            try
             {
-                files = new DirectoryInfo(photoDir)
-                    .EnumerateFiles()
-                    .Where(f => f.Extension.Equals(".png", StringComparison.OrdinalIgnoreCase) ||
-                                f.Extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase) ||
-                                f.Extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase))
-                    .OrderByDescending(f => f.LastWriteTime)
-                    .Take(48)
-                    .ToList();
+                if (Directory.Exists(photoDir))
+                {
+                    var files = new DirectoryInfo(photoDir)
+                        .EnumerateFiles()
+                        .Where(f => f.Extension.Equals(".png", StringComparison.OrdinalIgnoreCase) ||
+                                    f.Extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                                    f.Extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase))
+                        .OrderByDescending(f => f.LastWriteTime)
+                        .Take(48)
+                        .ToList();
+                    foreach (var fi in files)
+                    {
+                        if (ct.IsCancellationRequested) return;
+                        BitmapImage? thumb = LoadFastPhotoThumbnail(fi.FullName, 220);
+                        loaded.Add((fi.FullName, fi.Name, fi.LastWriteTime, thumb));
+                    }
+                }
             }
-        }
-        catch { }
+            catch { }
 
-        if (AlbumCountBadge != null) AlbumCountBadge.Text = $"{files.Count} 张";
-        AlbumEmptyState.Visibility = files.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        UpdateAlbumBadge();
-
-        foreach (var fi in files)
-        {
-            string filePath = fi.FullName;
-            BitmapImage? thumb = LoadFastPhotoThumbnail(filePath, 220);
-
-            var card = new Border
+            if (ct.IsCancellationRequested) return;
+            Dispatcher.BeginInvoke(() =>
             {
-                Width = 136,
-                Margin = new Thickness(4),
-                CornerRadius = new CornerRadius(10),
-                Background = new SolidColorBrush(Color.FromRgb(248, 250, 252)),
-                BorderBrush = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
-                BorderThickness = new Thickness(1),
-                ClipToBounds = true
-            };
+                if (ct.IsCancellationRequested || AlbumGridPanel == null || AlbumEmptyState == null) return;
+                AlbumGridPanel.Children.Clear();
+                if (AlbumCountBadge != null) AlbumCountBadge.Text = $"{loaded.Count} 张";
+                AlbumEmptyState.Visibility = loaded.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                UpdateAlbumBadge();
 
-            var stack = new StackPanel();
-            var imgHost = new Grid { Height = 86, Background = new SolidColorBrush(Color.FromRgb(15, 23, 42)), ClipToBounds = true };
-            if (thumb != null)
-            {
-                var imgEl = new Image { Source = thumb, Stretch = Stretch.UniformToFill };
-                RenderOptions.SetBitmapScalingMode(imgEl, BitmapScalingMode.Linear);
-                imgHost.Children.Add(imgEl);
-            }
-            imgHost.Cursor = Cursors.Hand;
-            imgHost.ToolTip = $"{fi.Name}\n点击直接贴入白板";
-            imgHost.MouseLeftButtonUp += (_, _) => PastePhotoFileToBoard(filePath);
-            stack.Children.Add(imgHost);
+                foreach (var item in loaded)
+                {
+                    string filePath = item.FullPath;
+                    BitmapImage? thumb = item.Thumb;
 
-            var meta = new StackPanel { Margin = new Thickness(7, 5, 7, 6) };
-            meta.Children.Add(new TextBlock
-            {
-                Text = fi.LastWriteTime.ToString("MM-dd HH:mm:ss"),
-                Foreground = new SolidColorBrush(Color.FromRgb(51, 65, 85)),
-                FontSize = 10,
-                FontWeight = FontWeights.SemiBold,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                    var card = new Border
+                    {
+                        Width = 136,
+                        Margin = new Thickness(4),
+                        CornerRadius = new CornerRadius(10),
+                        Background = new SolidColorBrush(Color.FromRgb(248, 250, 252)),
+                        BorderBrush = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
+                        BorderThickness = new Thickness(1),
+                        ClipToBounds = true
+                    };
+
+                    var stack = new StackPanel();
+                    var imgHost = new Grid { Height = 86, Background = new SolidColorBrush(Color.FromRgb(15, 23, 42)), ClipToBounds = true };
+                    if (thumb != null)
+                    {
+                        var imgEl = new Image { Source = thumb, Stretch = Stretch.UniformToFill };
+                        RenderOptions.SetBitmapScalingMode(imgEl, BitmapScalingMode.Linear);
+                        imgHost.Children.Add(imgEl);
+                    }
+                    imgHost.Cursor = Cursors.Hand;
+                    imgHost.ToolTip = $"{item.Name}\n点击直接贴入白板";
+                    imgHost.MouseLeftButtonUp += (_, _) => PastePhotoFileToBoard(filePath);
+                    stack.Children.Add(imgHost);
+
+                    var meta = new StackPanel { Margin = new Thickness(7, 5, 7, 6) };
+                    meta.Children.Add(new TextBlock
+                    {
+                        Text = item.LastWrite.ToString("MM-dd HH:mm:ss"),
+                        Foreground = new SolidColorBrush(Color.FromRgb(51, 65, 85)),
+                        FontSize = 10,
+                        FontWeight = FontWeights.SemiBold,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+
+                    var actions = new Grid { Margin = new Thickness(0, 5, 0, 0) };
+                    actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var pasteBtn = new Button
+                    {
+                        Content = "贴白板",
+                        Style = (Style)Application.Current.FindResource("PillButtonStyle"),
+                        Background = new SolidColorBrush(Color.FromRgb(239, 246, 255)),
+                        Foreground = new SolidColorBrush(Color.FromRgb(37, 99, 235)),
+                        Height = 23,
+                        FontSize = 10,
+                        FontWeight = FontWeights.SemiBold,
+                        Padding = new Thickness(6, 1, 6, 1),
+                        Margin = new Thickness(0, 0, 4, 0)
+                    };
+                    pasteBtn.Click += (_, _) => PastePhotoFileToBoard(filePath);
+                    Grid.SetColumn(pasteBtn, 0);
+                    actions.Children.Add(pasteBtn);
+
+                    var delBtn = new Button
+                    {
+                        Style = (Style)Application.Current.FindResource("DangerPillButtonStyle"),
+                        Height = 23,
+                        MinWidth = 24,
+                        Padding = new Thickness(4, 1, 4, 1),
+                        ToolTip = "删除该照片",
+                        Content = new LucideIcon { Kind = "Trash2", Width = 11, Height = 11 }
+                    };
+                    delBtn.Click += (_, _) =>
+                    {
+                        try
+                        {
+                            if (File.Exists(filePath)) File.Delete(filePath);
+                            Snapshots.RemoveAll(s => s.FilePath.Equals(filePath, StringComparison.OrdinalIgnoreCase));
+                            RebuildAlbumUI();
+                        }
+                        catch (Exception ex)
+                        {
+                            ToastMessage?.Invoke("删除失败: " + ex.Message);
+                        }
+                    };
+                    Grid.SetColumn(delBtn, 1);
+                    actions.Children.Add(delBtn);
+
+                    meta.Children.Add(actions);
+                    stack.Children.Add(meta);
+                    card.Child = stack;
+                    AlbumGridPanel.Children.Add(card);
+                }
             });
-
-            var actions = new Grid { Margin = new Thickness(0, 5, 0, 0) };
-            actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var pasteBtn = new Button
-            {
-                Content = "贴白板",
-                Style = (Style)Application.Current.FindResource("PillButtonStyle"),
-                Background = new SolidColorBrush(Color.FromRgb(239, 246, 255)),
-                Foreground = new SolidColorBrush(Color.FromRgb(37, 99, 235)),
-                Height = 23,
-                FontSize = 10,
-                FontWeight = FontWeights.SemiBold,
-                Padding = new Thickness(6, 1, 6, 1),
-                Margin = new Thickness(0, 0, 4, 0)
-            };
-            pasteBtn.Click += (_, _) => PastePhotoFileToBoard(filePath);
-            Grid.SetColumn(pasteBtn, 0);
-            actions.Children.Add(pasteBtn);
-
-            var delBtn = new Button
-            {
-                Style = (Style)Application.Current.FindResource("DangerPillButtonStyle"),
-                Height = 23,
-                MinWidth = 24,
-                Padding = new Thickness(4, 1, 4, 1),
-                ToolTip = "删除该照片",
-                Content = new LucideIcon { Kind = "Trash2", Width = 11, Height = 11 }
-            };
-            delBtn.Click += (_, _) =>
-            {
-                try
-                {
-                    if (File.Exists(filePath)) File.Delete(filePath);
-                    Snapshots.RemoveAll(s => s.FilePath.Equals(filePath, StringComparison.OrdinalIgnoreCase));
-                    RebuildAlbumUI();
-                }
-                catch (Exception ex)
-                {
-                    ToastMessage?.Invoke("删除失败: " + ex.Message);
-                }
-            };
-            Grid.SetColumn(delBtn, 1);
-            actions.Children.Add(delBtn);
-
-            meta.Children.Add(actions);
-            stack.Children.Add(meta);
-            card.Child = stack;
-            AlbumGridPanel.Children.Add(card);
-        }
+        }, ct);
     }
 
     private void PastePhotoFileToBoard(string filePath)
@@ -1885,7 +1953,7 @@ public partial class CameraStageControl : UserControl, IDisposable
 
     public void RunAutoFitPaper(bool silentOnFail = false)
     {
-        byte[]? frameCopy;
+        byte[]? rentedBuf;
         int w, h, stride;
         lock (_frameLock)
         {
@@ -1897,33 +1965,52 @@ public partial class CameraStageControl : UserControl, IDisposable
             w = _displayW;
             h = _displayH;
             stride = _displayStride;
-            frameCopy = new byte[_displayBuf.Length];
-            Buffer.BlockCopy(_displayBuf, 0, frameCopy, 0, _displayBuf.Length);
+            rentedBuf = ArrayPool<byte>.Shared.Rent(_displayBuf.Length);
+            Buffer.BlockCopy(_displayBuf, 0, rentedBuf, 0, _displayBuf.Length);
         }
 
         double vw = Math.Max(320, VideoStageHost.ActualWidth);
         double vh = Math.Max(240, VideoStageHost.ActualHeight);
+        double curRot = _rotation;
+        bool curMirror = _mirrorH;
+        int gridW = _activeTuning.PaperDetectorGridWidth;
 
-        var tuning = SystemPerformanceProfiler.ResolveTuningPlan(Settings.PerformanceMode);
-        var res = PaperAutoFitDetector.DetectAndComputeTransform(
-            frameCopy, w, h, stride, vw, vh, _rotation, _mirrorH, tuning.PaperDetectorGridWidth);
-        OhiBoardDebugLogger.LogCamera($"PaperFit ok={res.Success} whole={res.IsWholePaper} area={res.PaperAreaRatio:0.00} rot={res.RotationDeg:0.#} zoom={res.Zoom:0.00} msg='{res.Message}'");
-
-        if (!res.Success)
+        // Phase 5.3: Run paper vision completely off the UI thread & return pooled buffer cleanly!
+        _ = Task.Run(() =>
         {
-            if (!silentOnFail) ToastMessage?.Invoke(res.Message);
-            return;
-        }
+            try
+            {
+                var res = PaperAutoFitDetector.DetectAndComputeTransform(
+                    rentedBuf, w, h, stride, vw, vh, curRot, curMirror, gridW);
+                OhiBoardDebugLogger.LogCamera($"PaperFit ok={res.Success} whole={res.IsWholePaper} area={res.PaperAreaRatio:0.00} rot={res.RotationDeg:0.#} zoom={res.Zoom:0.00} msg='{res.Message}'");
 
-        ResetTouchGestureState();
-        _rotation = NormalizeAngle(res.RotationDeg);
-        _zoom = res.Zoom;
-        _panX = res.PanX;
-        _panY = res.PanY;
-        Settings.DefaultCameraRotation = _rotation;
-        Settings.SaveDebounced();
-        ApplyTransform();
-        ToastMessage?.Invoke(res.Message);
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (!res.Success)
+                    {
+                        if (!silentOnFail) ToastMessage?.Invoke(res.Message);
+                        return;
+                    }
+                    ResetTouchGestureState();
+                    _rotation = NormalizeAngle(res.RotationDeg);
+                    _zoom = res.Zoom;
+                    _panX = res.PanX;
+                    _panY = res.PanY;
+                    Settings.DefaultCameraRotation = _rotation;
+                    Settings.SaveDebounced();
+                    ApplyTransform();
+                    ToastMessage?.Invoke(res.Message);
+                });
+            }
+            catch (Exception ex)
+            {
+                OhiBoardDebugLogger.LogError("CAMERA", "RunAutoFitPaper failed", ex);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rentedBuf);
+            }
+        });
     }
 
     private void RefreshCameras_Click(object sender, RoutedEventArgs e) => RefreshDevices(autoStart: true);
@@ -2174,6 +2261,8 @@ public partial class CameraStageControl : UserControl, IDisposable
     public void Dispose()
     {
         StopPostFocusWatcher();
+        try { _albumCts?.Cancel(); _albumCts?.Dispose(); } catch { }
+        _albumCts = null;
         _camera.Dispose();
         _d3dSurface?.Dispose();
         _d3dSurface = null;

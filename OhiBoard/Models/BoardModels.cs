@@ -341,12 +341,14 @@ public interface IBoardUndoAction
 {
     void Undo(BoardPage page);
     void Redo(BoardPage page);
+    long EstimatedBytes => 256;
 }
 
 public sealed class AddStrokeAction : IBoardUndoAction
 {
     private readonly StrokeItem _stroke;
     public AddStrokeAction(StrokeItem stroke) => _stroke = stroke;
+    public long EstimatedBytes => 128 + _stroke.Points.Count * 24L;
     public void Undo(BoardPage page) => page.Strokes.Remove(_stroke);
     public void Redo(BoardPage page) => page.Strokes.Add(_stroke);
 }
@@ -355,6 +357,7 @@ public sealed class RemoveStrokesAction : IBoardUndoAction
 {
     private readonly List<StrokeItem> _removed;
     public RemoveStrokesAction(List<StrokeItem> removed) => _removed = removed;
+    public long EstimatedBytes => EstimateStrokesBytes(_removed);
     public void Undo(BoardPage page)
     {
         foreach (var s in _removed)
@@ -365,6 +368,13 @@ public sealed class RemoveStrokesAction : IBoardUndoAction
     public void Redo(BoardPage page)
     {
         foreach (var s in _removed) page.Strokes.Remove(s);
+    }
+
+    internal static long EstimateStrokesBytes(List<StrokeItem> list)
+    {
+        long bytes = 128;
+        for (int i = 0; i < list.Count; i++) bytes += 128 + list[i].Points.Count * 24L;
+        return bytes;
     }
 }
 
@@ -378,6 +388,8 @@ public sealed class ReplaceStrokesAction : IBoardUndoAction
         _removed = removed;
         _added = added;
     }
+
+    public long EstimatedBytes => RemoveStrokesAction.EstimateStrokesBytes(_removed) + RemoveStrokesAction.EstimateStrokesBytes(_added);
 
     public void Undo(BoardPage page)
     {
@@ -407,6 +419,7 @@ public sealed class ClearPageAction : IBoardUndoAction
         _strokes = new List<StrokeItem>(strokes);
         _images = new List<BoardImageItem>(images);
     }
+    public long EstimatedBytes => RemoveStrokesAction.EstimateStrokesBytes(_strokes) + _images.Count * 512L;
     public void Undo(BoardPage page)
     {
         page.Strokes.AddRange(_strokes);
@@ -454,13 +467,49 @@ public sealed class BoardPage
     public List<StrokeItem> Strokes { get; } = new();
     public List<BoardImageItem> Images { get; } = new();
 
+    public const int MaxUndoActions = 120;
+    public const long MaxUndoMemoryBytes = 16L * 1024 * 1024; // 16 MB per page memory-bounded undo history
+
     public Stack<IBoardUndoAction> UndoStack { get; } = new();
     public Stack<IBoardUndoAction> RedoStack { get; } = new();
+
+    public long EstimateUndoMemoryBytes()
+    {
+        long total = 0;
+        foreach (var a in UndoStack) total += a.EstimatedBytes;
+        return total;
+    }
 
     public void PushUndo(IBoardUndoAction action)
     {
         UndoStack.Push(action);
         RedoStack.Clear();
+
+        if (UndoStack.Count > MaxUndoActions || EstimateUndoMemoryBytes() > MaxUndoMemoryBytes)
+        {
+            TrimUndoHistoryToBudget();
+        }
+    }
+
+    private void TrimUndoHistoryToBudget()
+    {
+        // Stack.ToArray() yields newest-first; keep newest actions within both count & byte budgets (always keep >= 1)
+        var newestFirst = UndoStack.ToArray();
+        int keep = 0;
+        long bytes = 0;
+        for (int i = 0; i < newestFirst.Length && keep < MaxUndoActions; i++)
+        {
+            long b = newestFirst[i].EstimatedBytes;
+            if (keep > 0 && bytes + b > MaxUndoMemoryBytes) break;
+            bytes += b;
+            keep++;
+        }
+        if (keep == newestFirst.Length) return;
+        UndoStack.Clear();
+        for (int i = keep - 1; i >= 0; i--)
+        {
+            UndoStack.Push(newestFirst[i]);
+        }
     }
 }
 

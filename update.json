@@ -1,25 +1,25 @@
 {
     "version":  "1.12.00-20261230",
     "tag":  "v1.12.00-20261230",
-    "publishedAt":  "2026-12-30T11:11:05+08:00",
+    "publishedAt":  "2026-12-30T11:21:09+08:00",
     "releasePageUrl":  "https://github.com/HSzkuu/OhiBoard/releases/tag/v1.12.00-20261230",
-    "notes":  "• 性能与稳定性专项大版本（Phase 0–3 落地）：全面优化书写延迟、大板书擦除、异步自动保存与低刷新率设备体验\n• 异步不可变快照保存 + 原子修订号：5000 笔大型板书自动保存 UI 阻塞降至 0.12ms，书写期间自动避让并修复贴图移动/缩放/图层变更漏存；板书文件库全面异步化 + LRU 缩略图缓存 + meta.json 秒读\n• 世界坐标空间哈希网格 + 连续扫掠局部橡皮擦：5000 笔板书擦除 P95 仅 0.33ms，杜绝快速擦除漏擦并保留原始压感与纹理；超长笔迹抬笔 O(1) 分段复用无卡顿\n• 30Hz–240Hz+ 全刷新率连续自适应：完整支持 29.97/30Hz 投影仪、HDMI 1.4 4K@30Hz 及多屏异刷新率动态切换，新增零开销性能监控与性能报告导出",
+    "notes":  "• 性能与稳定性专项大版本（Phase 0–8 全面落地）：彻底消除书写卡顿源，支持 30Hz–240Hz+ 全刷新率与老旧/主流/独显全配置设备\n• 异步不可变快照保存 + 原子修订号：5000 笔大型板书自动保存 UI 阻塞仅 0.12ms，书写期自动避让并修复贴图移动/缩放/图层变更漏存；板书文件库与相册全面异步化\n• 世界坐标空间哈希网格 + 连续扫掠局部橡皮擦：5000 笔板书擦除 P95 仅 0.33ms，杜绝快速擦除漏擦；超长笔迹 O(1) 抬笔复用\n• 动态 GPU 分桶与显存预算守护 + 展台书写优先限流 + 后台零 LOH 池化识纸 + 内存预算撤销栈 + 运行时滞回性能调度器",
     "setup":  {
                   "fileName":  "OhiBoard-Setup-1.12.00-20261230.exe",
                   "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.12.00-20261230/OhiBoard-Setup-1.12.00-20261230.exe",
-                  "sizeBytes":  78303744,
-                  "sha256":  "d4ba2fe59ebe51eebdfde92792c9ee96769073d790da5b92599790346644130a"
+                  "sizeBytes":  78320640,
+                  "sha256":  "1832573f48ef401f8a25f7e6db9034c1a40498939016f90748d0f16adaf2c45b"
               },
     "portable":  {
                      "fileName":  "OhiBoard-Portable-1.12.00-20261230-win-x64.zip",
                      "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.12.00-20261230/OhiBoard-Portable-1.12.00-20261230-win-x64.zip",
-                     "sizeBytes":  74980518,
-                     "sha256":  "84f56adbedad6605afbadbf17b8d9b229bd75b5b8cc707aae0cd3b6480cd557f"
+                     "sizeBytes":  74997113,
+                     "sha256":  "35c74ca2adcdb55a08d9849d8efedccde68e262d1a8f359192cbf7b98cf1f864"
                  },
     "singleFile":  {
                        "fileName":  "OhiBoard-SingleFile-1.12.00-20261230-win-x64.exe",
                        "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.12.00-20261230/OhiBoard-SingleFile-1.12.00-20261230-win-x64.exe",
-                       "sizeBytes":  65684673,
-                       "sha256":  "b6c6853d93f988d6ea92b371ef80cb10f3a39ee661f83f6e70e9d278be9256cf"
+                       "sizeBytes":  65687972,
+                       "sha256":  "468d3a7045bb05a73075a737264ceed0aafd603adbf96fe918858843871a2fd3"
                    }
 }

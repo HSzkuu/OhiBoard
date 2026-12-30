@@ -27,7 +27,7 @@ namespace OhiBoard.Controls;
 public sealed class InfiniteBoardCanvas : FrameworkElement
 {
     private const int LiveChunkSize = 36;
-    private const int StrokesPerGpuBucket = 32;
+    private int _strokesPerGpuBucket = 32;
 
     private sealed class StrokeGpuBucket
     {
@@ -38,10 +38,15 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             SnapsToDevicePixels = false,
             RenderAtScale = 1.0
         };
-        public readonly List<StrokeItem> Strokes = new(StrokesPerGpuBucket);
+        public readonly List<StrokeItem> Strokes;
         public Rect UnionBounds = Rect.Empty;
         public bool BoundsDirty = true;
         public bool CacheActive;
+
+        public StrokeGpuBucket(int initialCap)
+        {
+            Strokes = new List<StrokeItem>(initialCap);
+        }
     }
 
     private readonly VisualCollection _visuals;
@@ -74,7 +79,8 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     public double LastLiveFlushMs { get; private set; }
     public double LastCommitMs { get; private set; }
     public double LastEraserMs { get; private set; }
-    public bool IsActivelyWriting => _liveStates.Count > 0;
+    private volatile int _liveStrokeCount;
+    public bool IsActivelyWriting => _liveStrokeCount > 0;
     public bool IsCommittedGpuCacheActive => _activeCachedBuckets > 0;
     public int ActiveGpuBucketCount => _activeCachedBuckets;
     public double CommittedCacheScale => _lastBucketCacheScale;
@@ -99,6 +105,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     {
         if (plan == null) return;
         _tuning = plan;
+        _strokesPerGpuBucket = Math.Clamp(plan.StrokesPerGpuBucket, 16, 128);
         ActiveSplineStraightFastPathPx = plan.SplineStraightFastPathPx;
         _minSyncLiveFlushTicks = (long)(Stopwatch.Frequency * Math.Clamp(plan.LiveInkFlushIntervalMs, 1.4, 10.0) / 1000.0);
         if (_cacheScaleDebounceTimer != null)
@@ -511,18 +518,61 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         {
             UpdateSingleBucketCacheMode(_gpuBuckets[i], visibleWorld);
         }
+        EnforceGpuCacheVramBudget(visibleWorld);
         if (_activeCachedBuckets != prevActive)
         {
-            OhiBoardDebugLogger.LogInk($"GpuBuckets active={_activeCachedBuckets}/{_gpuBuckets.Count} strokes={_page.Strokes.Count} scale={_lastBucketCacheScale:0.00} maxTex={_tuning.CommittedCacheMaxDimPx:0}");
+            OhiBoardDebugLogger.LogInk($"GpuBuckets active={_activeCachedBuckets}/{_gpuBuckets.Count} strokes={_page.Strokes.Count} scale={_lastBucketCacheScale:0.00} maxTex={_tuning.CommittedCacheMaxDimPx:0} estVram={EstimateGpuCacheMemoryMb():0.0}MB");
+        }
+    }
+
+    /// <summary>
+    /// Phase 4.2 VRAM Budget Guard:
+    /// Keeps total GPU BitmapCache memory within hardware VRAM budget by evicting farthest off-screen
+    /// bucket caches first (zero strokes lost; evicted buckets automatically re-cache when panned back!).
+    /// </summary>
+    private void EnforceGpuCacheVramBudget(Rect visibleWorld)
+    {
+        double budgetMb = Math.Max(32.0, _tuning.GpuCacheVramBudgetMb);
+        double totalMb = EstimateGpuCacheMemoryMb();
+        if (totalMb <= budgetMb) return;
+
+        double targetMb = budgetMb * 0.85;
+        double viewCx = visibleWorld.Left + visibleWorld.Width * 0.5;
+        double viewCy = visibleWorld.Top + visibleWorld.Height * 0.5;
+
+        // Collect off-screen cached buckets with distance to viewport center
+        var offscreen = new List<(StrokeGpuBucket Bucket, double DistSq, double EstMb)>();
+        for (int i = 0; i < _gpuBuckets.Count; i++)
+        {
+            var b = _gpuBuckets[i];
+            if (!b.CacheActive || b.UnionBounds.IsEmpty) continue;
+            if (b.UnionBounds.IntersectsWith(visibleWorld)) continue;
+            double bcx = b.UnionBounds.Left + b.UnionBounds.Width * 0.5;
+            double bcy = b.UnionBounds.Top + b.UnionBounds.Height * 0.5;
+            double dx = bcx - viewCx, dy = bcy - viewCy;
+            double s = Math.Max(0.25, b.Cache.RenderAtScale);
+            double w = Math.Min(_tuning.CommittedCacheMaxDimPx, Math.Max(1.0, b.UnionBounds.Width * s));
+            double h = Math.Min(_tuning.CommittedCacheMaxDimPx, Math.Max(1.0, b.UnionBounds.Height * s));
+            offscreen.Add((b, dx * dx + dy * dy, (w * h * 4.0) / (1024.0 * 1024.0)));
+        }
+
+        offscreen.Sort((a, b) => b.DistSq.CompareTo(a.DistSq));
+        for (int i = 0; i < offscreen.Count && totalMb > targetMb; i++)
+        {
+            var (bucket, _, estMb) = offscreen[i];
+            bucket.Visual.CacheMode = null;
+            bucket.CacheActive = false;
+            _activeCachedBuckets = Math.Max(0, _activeCachedBuckets - 1);
+            totalMb -= estMb;
         }
     }
 
     private void MountStrokeIntoLastBucket(StrokeItem stroke, Visual visual)
     {
         StrokeGpuBucket bucket;
-        if (_gpuBuckets.Count == 0 || _gpuBuckets[^1].Strokes.Count >= StrokesPerGpuBucket)
+        if (_gpuBuckets.Count == 0 || _gpuBuckets[^1].Strokes.Count >= _strokesPerGpuBucket)
         {
-            bucket = new StrokeGpuBucket();
+            bucket = new StrokeGpuBucket(_strokesPerGpuBucket);
             _gpuBuckets.Add(bucket);
             _committedStrokesLayer.Children.Add(bucket.Visual);
         }
@@ -903,6 +953,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     {
         _touches.Clear();
         _liveStates.Clear();
+        _liveStrokeCount = 0;
         _liveSegmentsLayer.Children.Clear();
         _isTwoFingerNavigating = false;
         _isPalmClusterErasing = false;
@@ -1044,6 +1095,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         bool singleOnly = isShape || stroke.IsHighlighter;
         var state = new LiveStrokeState(stroke, singleOnly);
         _liveStates[stroke] = state;
+        _liveStrokeCount = _liveStates.Count;
         _liveSegmentsLayer.Children.Add(state.Container);
         // Flush initial pen-down dot synchronously (0ms queue delay for immediate tactile feedback!)
         _dirtyLive = false;
@@ -1061,6 +1113,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         {
             _liveSegmentsLayer.Children.Remove(state.Container);
             _liveStates.Remove(stroke);
+            _liveStrokeCount = _liveStates.Count;
         }
     }
 
@@ -2018,6 +2071,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             promotedLiveState = existingLive;
             _liveSegmentsLayer.Children.Remove(existingLive.Container);
             _liveStates.Remove(stroke);
+            _liveStrokeCount = _liveStates.Count;
         }
         else
         {
