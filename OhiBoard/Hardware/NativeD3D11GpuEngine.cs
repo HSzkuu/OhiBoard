@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using OhiBoard.Services;
 
 namespace OhiBoard.Hardware;
 
@@ -535,6 +536,7 @@ public sealed unsafe class D3D11SharedSurface : IDisposable
         if (w <= 0 || h <= 0) return true;
         try
         {
+            long t0 = RenderTelemetry.Enabled ? Stopwatch.GetTimestamp() : 0;
             ImageSource.Lock();
             try
             {
@@ -543,6 +545,16 @@ public sealed unsafe class D3D11SharedSurface : IDisposable
             finally
             {
                 ImageSource.Unlock();
+            }
+            RenderTelemetry.NotifySubmit();
+            if (RenderTelemetry.Enabled)
+            {
+                double lockMs = RenderTelemetry.TicksToMs(Stopwatch.GetTimestamp() - t0);
+                var ev = RenderTelemetryEvent.Create(RenderTelemetryKind.D2DPresent, frameId: RenderTelemetry.CurrentFrameId);
+                ev.D3DImageLockMs = lockMs;
+                ev.PresentMs = lockMs;
+                ev.UpdatedPixels = (long)w * h;
+                RenderTelemetry.Record(in ev);
             }
             return true;
         }

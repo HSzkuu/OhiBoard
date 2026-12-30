@@ -20,6 +20,7 @@ OhiBoardLauncher.exe
 *.cipx
 *.exe
 !OhiBoard/Libs/*.dll
+!tests/OhiBoard.Tests/Fixtures/BaselineSamplePlugin/*.dll
 
 # OS files
 Thumbs.db

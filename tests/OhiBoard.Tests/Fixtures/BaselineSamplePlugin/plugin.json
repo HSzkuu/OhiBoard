@@ -1,0 +1,8 @@
+{
+  "id": "com.ohiboard.sample.quickstamp",
+  "name": "课堂板书助手 (示例插件)",
+  "version": "1.0.0",
+  "author": "OhiBoard Team",
+  "description": "官方插件开发示例：在百宝箱添加「日期标题卡」与可拖拽「课堂便签」悬浮组件。",
+  "entryAssembly": "OhiBoard.SamplePlugin.dll"
+}

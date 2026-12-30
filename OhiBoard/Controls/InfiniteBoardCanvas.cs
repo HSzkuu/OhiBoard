@@ -378,7 +378,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         }
     }
 
-    // Chunked live stroke state: 1 DrawingVisual for normal strokes (zero MIL node spam!), O(1) bounded <=64pt tail for huge strokes!
+    // Chunked live stroke state: 1 DrawingVisual for normal strokes (zero MIL node spam!), O(1) bounded <=44pt tail for medium/huge strokes!
     private sealed class LiveStrokeState
     {
         public readonly StrokeItem Stroke;
@@ -387,6 +387,10 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         public readonly bool SingleVisualOnly;
         public int CommittedChunkEndIndex;
         public int D2DStreamedEndIndex;
+        public bool D2DStreamedContinuous = true;
+        public double D2DStreamedOffsetX;
+        public double D2DStreamedOffsetY;
+        public double D2DStreamedZoom = 1.0;
         public bool Dirty = true;
 
         public LiveStrokeState(StrokeItem stroke, bool singleVisualOnly)
@@ -1389,6 +1393,39 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         }
     }
 
+    public void TestSetForcedD2DSurfaceSize(int pixelWidth, int pixelHeight)
+    {
+        _d2dRenderer ??= new NativeD2DBoardRenderer();
+        _d2dRenderer.ForcedPixelWidth = pixelWidth;
+        _d2dRenderer.ForcedPixelHeight = pixelHeight;
+        if (_d2dBackendActive)
+        {
+            _dirtyCommittedSync = true;
+            ScheduleRender();
+        }
+    }
+
+    public int TestCurrentLivePointCount => _testLiveStroke?.Points.Count ?? 0;
+
+    public void TestForceLiveFlushNow()
+    {
+        _dirtyLive = false;
+        FlushLiveStrokes();
+        _lastLiveFlushTicks = Stopwatch.GetTimestamp();
+    }
+
+    public void TestCancelStroke()
+    {
+        if (_testLiveStroke == null) return;
+        CancelLiveStroke(_testLiveStroke);
+        _testLiveStroke = null;
+    }
+
+    public void TestFlushRenderNow()
+    {
+        FlushDirtyVisuals();
+    }
+
     public void TestEndStroke()
     {
         if (_testLiveStroke == null) return;
@@ -2068,8 +2105,8 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     private void StartLiveStroke(StrokeItem stroke)
     {
         bool isShape = stroke.ShapeKind is BoardTool.Line or BoardTool.Arrow or BoardTool.Rectangle or BoardTool.Ellipse;
-        // Shapes & translucent Highlighter/Pencil stay in 1 unified visual for zero seam artifacts
-        bool singleOnly = isShape || stroke.IsHighlighter;
+        // Shapes & translucent Highlighter/alpha strokes stay in 1 unified visual for zero seam artifacts
+        bool singleOnly = isShape || stroke.IsHighlighter || stroke.Color.A < 250;
         var state = new LiveStrokeState(stroke, singleOnly);
         _liveStates[stroke] = state;
         _liveStrokeCount = _liveStates.Count;
@@ -2085,6 +2122,18 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         }
     }
 
+    /// <summary>
+    /// Detaches live stroke visuals on NORMAL pen-up without triggering cancel cleanup or full-page rebuild.
+    /// </summary>
+    private LiveStrokeState? DetachLiveStrokeForCommit(StrokeItem stroke)
+    {
+        if (!_liveStates.TryGetValue(stroke, out var state)) return null;
+        _liveSegmentsLayer.Children.Remove(state.Container);
+        _liveStates.Remove(stroke);
+        _liveStrokeCount = _liveStates.Count;
+        return state;
+    }
+
     private void CancelLiveStroke(StrokeItem stroke)
     {
         if (_liveStates.TryGetValue(stroke, out var state))
@@ -2094,7 +2143,20 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             _liveStrokeCount = _liveStates.Count;
             if (state.D2DStreamedEndIndex > 0 && IsDirect2DBackendActive)
             {
-                _dirtyCommittedSync = true;
+                // True cancel: erase only the streamed stroke's dirty rect when viewport matches (O(1), 0 full rebuilds!),
+                // falling back to full resync only if viewport drifted mid-stroke.
+                stroke.EnsureBoundsReady();
+                bool cleanedLocal = false;
+                if (!stroke.Bounds.IsEmpty && _d2dRenderer != null)
+                {
+                    var r = stroke.Bounds;
+                    r.Inflate(stroke.BaseThickness * 1.6 + 8.0, stroke.BaseThickness * 1.6 + 8.0);
+                    cleanedLocal = _d2dRenderer.InvalidateDirtyWorldRect(r, _spatialIndex, _page.OffsetX, _page.OffsetY, _page.Zoom);
+                }
+                if (!cleanedLocal)
+                {
+                    _dirtyCommittedSync = true;
+                }
                 ScheduleRender();
             }
         }
@@ -2146,21 +2208,33 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             }
 
             // Chunk completed sections: in Direct2D GPU mode, stream completed chunks directly to GPU VRAM
-            // with deferred presentation coalesced to ONE D3DImage.Lock() per VSync frame!
-            bool streamToD2D = IsDirect2DBackendActive && _d2dRenderer != null;
+            // ONLY while continuous on the same baked viewport, always leaving >=9 pts unstreamed for exit taper!
+            bool streamToD2D = IsDirect2DBackendActive && _d2dRenderer != null && state.D2DStreamedContinuous
+                && (state.D2DStreamedEndIndex == 0 ||
+                    (Math.Abs(state.D2DStreamedOffsetX - _page.OffsetX) <= 0.5 &&
+                     Math.Abs(state.D2DStreamedOffsetY - _page.OffsetY) <= 0.5 &&
+                     Math.Abs(state.D2DStreamedZoom - _page.Zoom) < 1e-4));
             bool d2dChunkAppended = false;
             while (total - state.CommittedChunkEndIndex > LiveChunkSize + 8)
             {
                 int chunkStart = state.CommittedChunkEndIndex;
                 int chunkEnd = chunkStart + LiveChunkSize;
-                if (streamToD2D && _d2dRenderer!.AppendStrokeRange(s, chunkStart, chunkEnd, _page.OffsetX, _page.OffsetY, _page.Zoom, deferPresent: true))
+                if (streamToD2D && chunkStart == state.D2DStreamedEndIndex
+                    && _d2dRenderer!.AppendStrokeRange(s, chunkStart, chunkEnd, _page.OffsetX, _page.OffsetY, _page.Zoom, deferPresent: true))
                 {
+                    if (state.D2DStreamedEndIndex == 0)
+                    {
+                        state.D2DStreamedOffsetX = _page.OffsetX;
+                        state.D2DStreamedOffsetY = _page.OffsetY;
+                        state.D2DStreamedZoom = _page.Zoom;
+                    }
                     state.D2DStreamedEndIndex = chunkEnd;
                     state.CommittedChunkEndIndex = chunkEnd;
                     d2dChunkAppended = true;
                 }
                 else
                 {
+                    if (streamToD2D) state.D2DStreamedContinuous = false;
                     var chunkDv = new DrawingVisual();
                     using (DrawingContext dc = chunkDv.RenderOpen())
                     {

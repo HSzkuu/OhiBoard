@@ -145,26 +145,12 @@ public sealed partial class InfiniteBoardCanvas
 
     private void FinalizeStroke(StrokeItem stroke)
     {
-        // Phase 2.3 Ultra-long stroke zero-rebuild promotion:
-        // If this stroke already built immutable live chunks (>256 pts), keep all completed chunks untouched
-        // and only refresh the tiny <=44pt tail -> O(1) commit even for a 100,000-point single stroke!
-        LiveStrokeState? promotedLiveState = null;
-        if (_liveStates.TryGetValue(stroke, out var existingLive)
-            && !existingLive.SingleVisualOnly
-            && existingLive.CommittedChunkEndIndex > 0
-            && stroke.Points.Count > 256)
-        {
-            promotedLiveState = existingLive;
-            _liveSegmentsLayer.Children.Remove(existingLive.Container);
-            _liveStates.Remove(stroke);
-            _liveStrokeCount = _liveStates.Count;
-        }
-        else
-        {
-            CancelLiveStroke(stroke);
-        }
+        // Normal pen-up is strictly separated from CancelLiveStroke so 45..256pt chunked strokes
+        // NEVER trigger _dirtyCommittedSync / full-board rebuild!
+        LiveStrokeState? detachedLive = DetachLiveStrokeForCommit(stroke);
 
         // Apply gentle calligraphic exit taper ONLY on sufficiently long strokes (never shrinks tiny characters/dots!)
+        int taperStartIdx = stroke.Points.Count;
         if (!stroke.IsHighlighter && stroke.ShapeKind == BoardTool.Pen && stroke.Points.Count >= 12)
         {
             double approxLen = EstimateStrokeLength(stroke);
@@ -173,6 +159,7 @@ public sealed partial class InfiniteBoardCanvas
                 if (stroke.Brush == BrushStyle.BrushPen)
                 {
                     int tail = Math.Min(5, stroke.Points.Count / 4);
+                    taperStartIdx = stroke.Points.Count - tail;
                     for (int i = 0; i < tail; i++)
                     {
                         int idx = stroke.Points.Count - 1 - i;
@@ -180,11 +167,12 @@ public sealed partial class InfiniteBoardCanvas
                         var p = stroke.Points[idx];
                         stroke.Points[idx] = new StrokePoint(p.X, p.Y, Math.Min(p.Pressure, p.Pressure * factor));
                     }
-                    stroke.InvalidateTailSnapshotChunk(stroke.Points.Count - tail);
+                    stroke.InvalidateTailSnapshotChunk(taperStartIdx);
                 }
                 else if (stroke.Brush == BrushStyle.Calligraphy)
                 {
                     int tail = Math.Min(3, stroke.Points.Count / 5);
+                    taperStartIdx = stroke.Points.Count - tail;
                     for (int i = 0; i < tail; i++)
                     {
                         int idx = stroke.Points.Count - 1 - i;
@@ -192,7 +180,7 @@ public sealed partial class InfiniteBoardCanvas
                         var p = stroke.Points[idx];
                         stroke.Points[idx] = new StrokePoint(p.X, p.Y, Math.Min(p.Pressure, p.Pressure * factor));
                     }
-                    stroke.InvalidateTailSnapshotChunk(stroke.Points.Count - tail);
+                    stroke.InvalidateTailSnapshotChunk(taperStartIdx);
                 }
             }
         }
@@ -204,22 +192,41 @@ public sealed partial class InfiniteBoardCanvas
         AddPageStrokeO1(stroke);
         _page.PushUndo(new AddStrokeAction(stroke));
 
-        // Route-A Direct2D 1.1 Zero-Copy GPU Commit: O(1) hardware append (~0.15ms) with VSync-coalesced present!
+        // Route-A Direct2D 1.1 Zero-Copy GPU Commit: O(1) hardware append with VSync-coalesced present!
         if (_d2dBackendActive && EnsureD2DSurfaceReady())
         {
             FlushPendingD2DEraseDirtyNow();
             _spatialIndex.Insert(stroke);
+            bool canReuseD2DPrefix = detachedLive != null
+                && !detachedLive.SingleVisualOnly
+                && detachedLive.D2DStreamedContinuous
+                && detachedLive.D2DStreamedEndIndex > 0
+                && detachedLive.D2DStreamedEndIndex < stroke.Points.Count
+                && detachedLive.D2DStreamedEndIndex <= taperStartIdx
+                && Math.Abs(detachedLive.D2DStreamedOffsetX - _page.OffsetX) <= 0.5
+                && Math.Abs(detachedLive.D2DStreamedOffsetY - _page.OffsetY) <= 0.5
+                && Math.Abs(detachedLive.D2DStreamedZoom - _page.Zoom) < 1e-4;
+
             bool appended;
-            if (promotedLiveState != null && promotedLiveState.D2DStreamedEndIndex > 0 && promotedLiveState.D2DStreamedEndIndex < stroke.Points.Count)
+            if (canReuseD2DPrefix)
             {
-                // Marathon stroke fast commit: prior chunks are ALREADY on GPU VRAM — append ONLY the final <=64 pts!
-                appended = _d2dRenderer!.AppendStrokeRange(stroke, promotedLiveState.D2DStreamedEndIndex, stroke.Points.Count - 1, _page.OffsetX, _page.OffsetY, _page.Zoom, deferPresent: true);
+                // Seamless O(1) tail commit for ALL chunked strokes (45..256pt AND 257..100,000pt):
+                // prior chunks are already continuously baked at this exact viewport -> append ONLY the tail!
+                appended = _d2dRenderer!.AppendStrokeRange(stroke, detachedLive!.D2DStreamedEndIndex, stroke.Points.Count - 1, _page.OffsetX, _page.OffsetY, _page.Zoom, deferPresent: true);
                 if (appended) _d2dRenderer.NotifyStrokeCommittedDuringRebuild(stroke);
+            }
+            else if (detachedLive != null && detachedLive.D2DStreamedEndIndex > 0)
+            {
+                // Streamed chunks existed but viewport drifted or taper overlapped -> clean dirty-rect redraw of stroke bounds (no double-draw!)
+                var r = stroke.Bounds;
+                r.Inflate(stroke.BaseThickness * 1.6 + 8.0, stroke.BaseThickness * 1.6 + 8.0);
+                appended = _d2dRenderer!.InvalidateDirtyWorldRect(r, _spatialIndex, _page.OffsetX, _page.OffsetY, _page.Zoom);
             }
             else
             {
                 appended = _d2dRenderer!.AppendStroke(stroke, _page.OffsetX, _page.OffsetY, _page.Zoom, deferPresent: true);
             }
+
             if (appended)
             {
                 ScheduleRender();
@@ -234,16 +241,24 @@ public sealed partial class InfiniteBoardCanvas
             if (OhiBoardPerfMonitor.Enabled) OhiBoardPerfMonitor.RecordCommit(LastCommitMs);
             if (OhiBoardDebugLogger.Enabled && OhiBoardDebugLogger.LogInkEvents)
             {
-                OhiBoardDebugLogger.LogInk($"StrokeUp[D2D] brush={stroke.Brush} pts={stroke.Points.Count} commitMs={LastCommitMs:0.00} streamed={promotedLiveState?.D2DStreamedEndIndex ?? 0} totalStrokes={_page.Strokes.Count}");
+                OhiBoardDebugLogger.LogInk($"StrokeUp[D2D] brush={stroke.Brush} pts={stroke.Points.Count} commitMs={LastCommitMs:0.00} reusedPrefix={canReuseD2DPrefix} streamed={detachedLive?.D2DStreamedEndIndex ?? 0} totalStrokes={_page.Strokes.Count}");
             }
             DocumentChanged?.Invoke();
             return;
         }
 
+        // WPF Retained Visual Backend: promote chunked live visual whenever continuous chunks exist & taper doesn't touch committed chunks
+        bool canPromoteWpf = detachedLive != null
+            && !detachedLive.SingleVisualOnly
+            && detachedLive.CommittedChunkEndIndex > 0
+            && detachedLive.D2DStreamedEndIndex == 0
+            && detachedLive.CommittedChunkEndIndex <= taperStartIdx;
+
         Visual committedVisual;
-        if (promotedLiveState != null)
+        if (canPromoteWpf)
         {
-            // Flush ONLY the remaining tail chunk after exit taper — zero rebuild of the prior 99,960 points!
+            var promotedLiveState = detachedLive!;
+            // Flush ONLY the remaining tail chunk after exit taper — zero rebuild of prior chunks!
             int total = stroke.Points.Count;
             while (total - promotedLiveState.CommittedChunkEndIndex > LiveChunkSize + 8)
             {
@@ -281,7 +296,7 @@ public sealed partial class InfiniteBoardCanvas
         if (OhiBoardPerfMonitor.Enabled) OhiBoardPerfMonitor.RecordCommit(LastCommitMs);
         if (OhiBoardDebugLogger.Enabled && OhiBoardDebugLogger.LogInkEvents)
         {
-            OhiBoardDebugLogger.LogInk($"StrokeUp brush={stroke.Brush} pts={stroke.Points.Count} commitMs={LastCommitMs:0.00} promoted={promotedLiveState != null} totalStrokes={_page.Strokes.Count} gpuBuckets={_activeCachedBuckets}/{_gpuBuckets.Count}");
+            OhiBoardDebugLogger.LogInk($"StrokeUp brush={stroke.Brush} pts={stroke.Points.Count} commitMs={LastCommitMs:0.00} promoted={canPromoteWpf} totalStrokes={_page.Strokes.Count} gpuBuckets={_activeCachedBuckets}/{_gpuBuckets.Count}");
         }
 
         DocumentChanged?.Invoke();

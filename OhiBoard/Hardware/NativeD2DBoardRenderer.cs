@@ -82,6 +82,10 @@ public sealed unsafe class NativeD2DBoardRenderer : IDisposable
     public double EstimatedVramMb => IsReady ? (_pixelWidth * (double)_pixelHeight * 4.0 * 3.0) / (1024.0 * 1024.0) : 0.0;
     public bool IsZoomSynced(double zoom) => _hasBakedViewport && Math.Abs(zoom - _bakedZoom) < 1e-4;
 
+    // Optional benchmark-only internal pixel dimensions (0 = production tier-adaptive behavior)
+    public int ForcedPixelWidth { get; set; }
+    public int ForcedPixelHeight { get; set; }
+
     public bool EnsureSurface(double logicalWidth, double logicalHeight, double dpiScale, HardwareTuningPlan tuning)
     {
         if (_disposed) return false;
@@ -90,21 +94,30 @@ public sealed unsafe class NativeD2DBoardRenderer : IDisposable
 
         if (logicalWidth < 16 || logicalHeight < 16) return false;
 
-        // Tier-adaptive max GPU surface dimension so 8GB iGPU laptops stay ultra-lean while 4K dGPU stays razor-sharp!
-        double maxLongEdge = tuning.EffectiveTier switch
+        int targetPxW, targetPxH;
+        if (ForcedPixelWidth >= 64 && ForcedPixelHeight >= 64)
         {
-            PerformanceTier.UltraLight => 1600.0,
-            PerformanceTier.Balanced => 2560.0,
-            _ => 3840.0
-        };
-        double effDpi = Math.Clamp(dpiScale, 1.0, 2.5);
-        double rawW = logicalWidth * effDpi;
-        double rawH = logicalHeight * effDpi;
-        double longEdge = Math.Max(rawW, rawH);
-        double downscale = longEdge > maxLongEdge ? maxLongEdge / longEdge : 1.0;
+            targetPxW = Math.Clamp(ForcedPixelWidth, 64, 4096);
+            targetPxH = Math.Clamp(ForcedPixelHeight, 64, 4096);
+        }
+        else
+        {
+            // Tier-adaptive max GPU surface dimension so 8GB iGPU laptops stay ultra-lean while 4K dGPU stays razor-sharp!
+            double maxLongEdge = tuning.EffectiveTier switch
+            {
+                PerformanceTier.UltraLight => 1600.0,
+                PerformanceTier.Balanced => 2560.0,
+                _ => 3840.0
+            };
+            double effDpi = Math.Clamp(dpiScale, 1.0, 2.5);
+            double rawW = logicalWidth * effDpi;
+            double rawH = logicalHeight * effDpi;
+            double longEdge = Math.Max(rawW, rawH);
+            double downscale = longEdge > maxLongEdge ? maxLongEdge / longEdge : 1.0;
 
-        int targetPxW = Math.Clamp((int)Math.Round(rawW * downscale), 64, 4096);
-        int targetPxH = Math.Clamp((int)Math.Round(rawH * downscale), 64, 4096);
+            targetPxW = Math.Clamp((int)Math.Round(rawW * downscale), 64, 4096);
+            targetPxH = Math.Clamp((int)Math.Round(rawH * downscale), 64, 4096);
+        }
 
         if (IsReady && targetPxW == _pixelWidth && targetPxH == _pixelHeight)
         {
@@ -305,9 +318,13 @@ public sealed unsafe class NativeD2DBoardRenderer : IDisposable
             return true;
         }
 
+        RenderTelemetry.NotifyFullRebuild(_queryScratch.Count, (long)_pixelWidth * _pixelHeight);
         var gpu = NativeGpuContext.Instance;
+        long tLock0 = RenderTelemetry.Enabled ? Stopwatch.GetTimestamp() : 0;
+        double lockWaitMs = double.NaN;
         lock (gpu.SyncRoot)
         {
+            if (RenderTelemetry.Enabled) lockWaitMs = RenderTelemetry.TicksToMs(Stopwatch.GetTimestamp() - tLock0);
             if (!IsReady) return false;
             SetTarget(_committedBitmap);
             BeginDraw();
@@ -330,11 +347,24 @@ public sealed unsafe class NativeD2DBoardRenderer : IDisposable
             if (!CopyCommittedToPresentFull()) return false;
         }
 
+        if (RenderTelemetry.Enabled)
+        {
+            var ev = RenderTelemetryEvent.Create(RenderTelemetryKind.FullRebuild, frameId: RenderTelemetry.CurrentFrameId);
+            ev.GpuLockWaitMs = lockWaitMs;
+            ev.DrawnStrokes = _queryScratch.Count;
+            ev.UpdatedPixels = (long)_pixelWidth * _pixelHeight;
+            RenderTelemetry.Record(in ev);
+        }
+
         return _presentSurface!.PresentDirtyRect(new Int32Rect(0, 0, _pixelWidth, _pixelHeight));
     }
 
     public void CancelProgressiveRebuild()
     {
+        if (_progressiveCursor < _progressiveQueue.Count)
+        {
+            RenderTelemetry.NotifyRebuildCancelled();
+        }
         _rebuildGeneration++;
         _progressiveQueue.Clear();
         _rebuildPendingAdded.Clear();
@@ -854,16 +884,28 @@ public sealed unsafe class NativeD2DBoardRenderer : IDisposable
 
     private bool CopyCommittedToPresentFull()
     {
+        long t0 = RenderTelemetry.Enabled ? Stopwatch.GetTimestamp() : 0;
         var copyFn = (delegate* unmanaged[Stdcall]<IntPtr, D2D1_POINT_2U*, IntPtr, D2D1_RECT_U*, int>)NativeGpuContext.GetVtbl(_presentTarget, 8);
         var pt = new D2D1_POINT_2U { x = 0, y = 0 };
         var rc = new D2D1_RECT_U { left = 0, top = 0, right = (uint)_pixelWidth, bottom = (uint)_pixelHeight };
         if (copyFn(_presentTarget, &pt, _committedBitmap, &rc) < 0) return false;
+        long t1 = RenderTelemetry.Enabled ? Stopwatch.GetTimestamp() : 0;
         FlushD3D11();
+        if (RenderTelemetry.Enabled)
+        {
+            long t2 = Stopwatch.GetTimestamp();
+            var ev = RenderTelemetryEvent.Create(RenderTelemetryKind.D2DPresent, frameId: RenderTelemetry.CurrentFrameId);
+            ev.CopyMs = RenderTelemetry.TicksToMs(t1 - t0);
+            ev.FlushMs = RenderTelemetry.TicksToMs(t2 - t1);
+            ev.UpdatedPixels = (long)_pixelWidth * _pixelHeight;
+            RenderTelemetry.Record(in ev);
+        }
         return true;
     }
 
     private bool CopyCommittedRectToPresent(Int32Rect rect)
     {
+        long t0 = RenderTelemetry.Enabled ? Stopwatch.GetTimestamp() : 0;
         var copyFn = (delegate* unmanaged[Stdcall]<IntPtr, D2D1_POINT_2U*, IntPtr, D2D1_RECT_U*, int>)NativeGpuContext.GetVtbl(_presentTarget, 8);
         var pt = new D2D1_POINT_2U { x = (uint)rect.X, y = (uint)rect.Y };
         var rc = new D2D1_RECT_U
@@ -874,7 +916,17 @@ public sealed unsafe class NativeD2DBoardRenderer : IDisposable
             bottom = (uint)(rect.Y + rect.Height)
         };
         if (copyFn(_presentTarget, &pt, _committedBitmap, &rc) < 0) return false;
+        long t1 = RenderTelemetry.Enabled ? Stopwatch.GetTimestamp() : 0;
         FlushD3D11();
+        if (RenderTelemetry.Enabled)
+        {
+            long t2 = Stopwatch.GetTimestamp();
+            var ev = RenderTelemetryEvent.Create(RenderTelemetryKind.D2DPresent, frameId: RenderTelemetry.CurrentFrameId);
+            ev.CopyMs = RenderTelemetry.TicksToMs(t1 - t0);
+            ev.FlushMs = RenderTelemetry.TicksToMs(t2 - t1);
+            ev.UpdatedPixels = (long)rect.Width * rect.Height;
+            RenderTelemetry.Record(in ev);
+        }
         return true;
     }
 
@@ -1288,8 +1340,15 @@ public sealed unsafe class NativeD2DBoardRenderer : IDisposable
 
     private bool EndDrawSafe()
     {
+        long t0 = RenderTelemetry.Enabled ? Stopwatch.GetTimestamp() : 0;
         var fn = (delegate* unmanaged[Stdcall]<IntPtr, out ulong, out ulong, int>)NativeGpuContext.GetVtbl(_d2dCtx, 49);
         int hr = fn(_d2dCtx, out _, out _);
+        if (RenderTelemetry.Enabled)
+        {
+            var ev = RenderTelemetryEvent.Create(RenderTelemetryKind.D2DPresent, frameId: RenderTelemetry.CurrentFrameId);
+            ev.EndDrawMs = RenderTelemetry.TicksToMs(Stopwatch.GetTimestamp() - t0);
+            RenderTelemetry.Record(in ev);
+        }
         if (hr == unchecked((int)0x8899000C) /* D2DERR_RECREATE_TARGET */)
         {
             ReleaseSurfaces();

@@ -71,7 +71,7 @@ public sealed class StrokeItem
     private double _incMaxX = double.MinValue, _incMaxY = double.MinValue;
     private int _boundsPointCount;
     internal int SpatialQueryStamp;
-    internal long RenderOrder;
+    public long RenderOrder;
 
     /// <summary>
     /// Appends a point while incrementally maintaining Bounds in O(1) and sealing completed 1024-pt
