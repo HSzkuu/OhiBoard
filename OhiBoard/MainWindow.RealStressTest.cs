@@ -63,6 +63,7 @@ public partial class MainWindow
         _autoSaveTimer.Stop();
         _autoSaveRetryTimer.Stop();
         _stressIsolatingAutoSave = true;
+        _saveCoordinator.SetSuspended(true);
         DetachFrameSamplerHook();
 
         var savedSession = _session;
@@ -1191,6 +1192,7 @@ public partial class MainWindow
             _realStressCts = null;
             _realStressRunning = false;
             _stressIsolatingAutoSave = false;
+            _saveCoordinator.SetSuspended(false);
             ConfigureAutoSaveTimer();
             if (_settings.DebugShowPerfHud) ConfigurePerfStatusHud(true);
         }

@@ -33,7 +33,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _autoSaveTimer = new() { Interval = TimeSpan.FromMinutes(2) };
     private readonly DispatcherTimer _autoSaveRetryTimer = new() { Interval = TimeSpan.FromSeconds(2) };
-    private readonly SemaphoreSlim _saveGate = new(1, 1);
+    private readonly DocumentSaveCoordinator _saveCoordinator;
     private readonly RuntimePerformanceScheduler _perfScheduler = new();
     private int _clockSchedulerTickCounter;
     private UpdateCheckResult? _latestUpdateCheckResult;
@@ -49,8 +49,6 @@ public partial class MainWindow : Window
     private int _cameraAnimGen = 0;
     private int _editingQuickSlotIndex = -1;
     private readonly string _sessionAutoSaveFileName = $"AutoSave_{DateTime.Now:yyyyMMdd_HHmmss}.ohib";
-    private bool _autoSaveCoalescePending;
-    private DateTime _autoSaveDeferredSinceUtc = DateTime.MinValue;
     private bool _stressIsolatingAutoSave;
     private BoardSession? _stressSavedSessionBackup;
     private bool _isExitFlushComplete;
@@ -124,6 +122,7 @@ public partial class MainWindow : Window
         _session = BoardSession.CreateInitial(
             ParseColor(_settings.DefaultBoardColor, Color.FromRgb(27, 67, 50)),
             _settings.DefaultPattern);
+        _saveCoordinator = new DocumentSaveCoordinator(() => _session);
         AttachSessionEvents(_session);
         BoardCanvas.Page = _session.CurrentPage;
         BoardCanvas.PenBrush = _settings.DefaultBrushStyle;
@@ -369,7 +368,7 @@ public partial class MainWindow : Window
                 SelectTool(BoardTool.PanSelect);
             }),
             RenderCurrentPage = exportAll => Dispatcher.Invoke(() => BoardCanvas.RenderToBitmap(exportAll)),
-            SaveCurrentBoard = () => Dispatcher.Invoke(() => SaveOhibDocument(forceSaveAs: false)),
+            SaveCurrentBoard = () => Dispatcher.Invoke(() => _ = SaveOhibDocumentAsync(forceSaveAs: false)),
             GetBoardInfo = () => new PluginBoardInfo
             {
                 CurrentPageIndex = _session.CurrentPageIndex,

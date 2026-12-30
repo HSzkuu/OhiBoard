@@ -385,125 +385,89 @@ public partial class MainWindow
         RecentPenColors = _recentPenColors.Select(c => $"#{c.R:X2}{c.G:X2}{c.B:X2}").ToList()
     };
 
+    private AutoSaveOptions BuildAutoSaveOptions(bool includeWritingCheck) => new(
+        AutoSaveEnabled: _settings.AutoSaveEnabled,
+        AutoSaveDirectory: _settings.ResolveAutoSaveDirectory(),
+        SessionAutoSaveFileName: _sessionAutoSaveFileName,
+        MaxKeep: Math.Clamp(_settings.AutoSaveMaxKeep, 5, 200),
+        IsActivelyWriting: includeWritingCheck && (BoardCanvas.IsActivelyWriting || CameraStage.CamInkCanvas.IsActivelyWriting),
+        WorkspaceConfigProvider: BuildCurrentWorkspaceConfig,
+        ScheduleRetry: () =>
+        {
+            _autoSaveRetryTimer.Stop();
+            _autoSaveRetryTimer.Start();
+        });
+
     /// <summary>
-    /// Phase 1 Async Auto-Save:
+    /// Phase 1 / R2 Async Auto-Save delegated to DocumentSaveCoordinator:
     /// - Skips immediately when DocumentRevision is unchanged (O(1), 0 allocations).
-    /// - P4 writing-aware deferral: defers 2s while teacher is actively writing (max 30s deadline so it never starves).
-    /// - Captures lightweight immutable snapshot on UI thread (<= 1-2ms, ZERO PNG encoding / JSON / ZIP / disk IO!).
-    /// - Single-flight background save with request coalescing and atomic .tmp replacement.
+    /// - P4 writing-aware deferral (2s retry, 30s starvation deadline).
+    /// - Single-flight background save with request coalescing, SessionId stale-callback guard, and atomic .tmp replacement.
     /// </summary>
     private async Task TriggerAutoSaveAsync()
     {
         if (_stressIsolatingAutoSave || _isExitFlushInProgress || _isExitFlushComplete) return;
-        if (!_settings.AutoSaveEnabled || _session.PageCount == 0) return;
-        if (!_session.NeedsAutoSave) return;
 
-        // P4 Writing Priority: defer auto-save while teacher is actively drawing, with a 30s max starvation deadline
-        bool activelyWriting = BoardCanvas.IsActivelyWriting || CameraStage.CamInkCanvas.IsActivelyWriting;
-        if (activelyWriting)
+        var result = await _saveCoordinator.TryAutoSaveAsync(BuildAutoSaveOptions(includeWritingCheck: true));
+        if (result.Status == SaveStatus.Succeeded)
         {
-            if (_autoSaveDeferredSinceUtc == DateTime.MinValue) _autoSaveDeferredSinceUtc = DateTime.UtcNow;
-            if ((DateTime.UtcNow - _autoSaveDeferredSinceUtc).TotalSeconds < 30.0)
-            {
-                _autoSaveRetryTimer.Stop();
-                _autoSaveRetryTimer.Start();
-                return;
-            }
+            OhiBoardDebugLogger.Log("AUTOSAVE", $"AsyncAutoSave OK rev={result.Revision} strokes={result.TotalStrokes} uiBlock={result.UiBlockMs:0.00}ms bg={result.BackgroundMs:0.0}ms");
         }
-        _autoSaveDeferredSinceUtc = DateTime.MinValue;
-
-        if (!_saveGate.Wait(0))
+        else if (result.Status == SaveStatus.Failed && result.Error != null)
         {
-            _autoSaveCoalescePending = true;
-            return;
-        }
-
-        try
-        {
-            var sessionAtStart = _session;
-            long revToSave = sessionAtStart.DocumentRevision;
-            string autoDir = _settings.ResolveAutoSaveDirectory();
-            string target = Path.Combine(autoDir, _sessionAutoSaveFileName);
-            int maxKeep = Math.Clamp(_settings.AutoSaveMaxKeep, 5, 200);
-
-            long uiT0 = Stopwatch.GetTimestamp();
-            var snapshot = OhibDocumentService.CaptureSnapshot(
-                sessionAtStart.Pages,
-                sessionAtStart.CurrentPageIndex,
-                explicitPreviewThumbnail: null, // Background software cover -> 0ms RenderTargetBitmap cost on UI!
-                workspaceConfig: BuildCurrentWorkspaceConfig(),
-                documentRevision: revToSave);
-            double uiBlockMs = (Stopwatch.GetTimestamp() - uiT0) * 1000.0 / Stopwatch.Frequency;
-            OhiBoardPerfMonitor.RecordAutoSaveUiBlock(uiBlockMs);
-
-            long bgT0 = Stopwatch.GetTimestamp();
-            await OhibDocumentService.SaveSnapshotAsync(target, snapshot);
-            await Task.Run(() => PruneOldAutoSaves(autoDir, maxKeep));
-            double bgMs = (Stopwatch.GetTimestamp() - bgT0) * 1000.0 / Stopwatch.Frequency;
-            OhiBoardPerfMonitor.RecordAutoSaveBackground(bgMs);
-
-            if (sessionAtStart.SessionId == _session.SessionId)
-            {
-                _session.MarkAutoSaveCompleted(revToSave);
-            }
-            OhiBoardDebugLogger.Log("AUTOSAVE", $"AsyncAutoSave OK rev={revToSave} strokes={snapshot.TotalStrokes} uiBlock={uiBlockMs:0.00}ms bg={bgMs:0.0}ms");
-        }
-        catch (Exception ex)
-        {
-            OhiBoardDebugLogger.LogError("AUTOSAVE", "AsyncAutoSave failed", ex);
-        }
-        finally
-        {
-            _saveGate.Release();
-            if (_autoSaveCoalescePending)
-            {
-                _autoSaveCoalescePending = false;
-                if (_session.NeedsAutoSave)
-                {
-                    _ = Dispatcher.BeginInvoke(() => _ = TriggerAutoSaveAsync());
-                }
-            }
+            OhiBoardDebugLogger.LogError("AUTOSAVE", "AsyncAutoSave failed", result.Error);
         }
     }
 
     private async Task CompleteExitSaveAndCloseAsync()
     {
-        bool acquired = false;
+        SaveResult result;
         try
         {
-            // Non-blocking async wait on UI thread -> any in-flight TriggerAutoSaveAsync continuation completes
-            // immediately with ZERO WPF SynchronizationContext deadlock!
-            acquired = await _saveGate.WaitAsync(TimeSpan.FromSeconds(6));
-            if (acquired && _settings.AutoSaveEnabled && _session.NeedsAutoSave)
-            {
-                string autoDir = _settings.ResolveAutoSaveDirectory();
-                string target = Path.Combine(autoDir, _sessionAutoSaveFileName);
-                int maxKeep = Math.Clamp(_settings.AutoSaveMaxKeep, 5, 200);
-                var sessionAtExit = _session;
-                long rev = sessionAtExit.DocumentRevision;
-                var snapshot = OhibDocumentService.CaptureSnapshot(
-                    sessionAtExit.Pages,
-                    sessionAtExit.CurrentPageIndex,
-                    explicitPreviewThumbnail: null,
-                    workspaceConfig: BuildCurrentWorkspaceConfig(),
-                    documentRevision: rev);
-                await OhibDocumentService.SaveSnapshotAsync(target, snapshot);
-                await Task.Run(() => PruneOldAutoSaves(autoDir, maxKeep));
-                sessionAtExit.MarkAutoSaveCompleted(rev);
-                OhiBoardDebugLogger.Log("AUTOSAVE", $"Exit async flush OK rev={rev} strokes={snapshot.TotalStrokes}");
-            }
+            // Non-blocking async wait on UI thread -> any in-flight save continuation completes cleanly with ZERO WPF deadlock.
+            result = await _saveCoordinator.FlushForExitAsync(
+                BuildAutoSaveOptions(includeWritingCheck: false),
+                waitTimeout: TimeSpan.FromSeconds(6));
         }
         catch (Exception ex)
         {
-            OhiBoardDebugLogger.LogError("AUTOSAVE", "CompleteExitSaveAndCloseAsync failed", ex);
+            result = new SaveResult(SaveStatus.Failed, SaveKind.ExitAutoSave, _session.SessionId, _session.DocumentRevision, 0, null, Error: ex);
         }
-        finally
+
+        if (result.Status == SaveStatus.Succeeded)
         {
-            if (acquired) _saveGate.Release();
-            _isExitFlushComplete = true;
-            _isExitFlushInProgress = false;
-            try { Close(); } catch { }
+            OhiBoardDebugLogger.Log("AUTOSAVE", $"Exit async flush OK rev={result.Revision} strokes={result.TotalStrokes}");
         }
+        else if (result.Status is SaveStatus.TimedOut or SaveStatus.Failed)
+        {
+            OhiBoardDebugLogger.LogError("AUTOSAVE", $"Exit flush did not complete cleanly: {result.Status}", result.Error ?? new Exception(result.Status.ToString()));
+            _isExitFlushInProgress = false;
+            try { Visibility = Visibility.Visible; } catch { }
+
+            string reason = result.Status == SaveStatus.TimedOut
+                ? "后台保存任务超时未能完成，强行退出可能丢失最近的板书修改。"
+                : $"自动备份写入失败（{result.Error?.Message ?? "未知错误"}），强行退出可能丢失最近的板书修改。";
+            var choice = MessageBox.Show(
+                this,
+                $"{reason}\n\n是否仍要退出？（点击“否”返回白板以便手动保存）",
+                "板书尚未完成备份",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+
+            if (choice != MessageBoxResult.Yes)
+            {
+                ConfigureAutoSaveTimer();
+                _clockTimer.Start();
+                if (_settings.DebugShowPerfHud) ConfigurePerfStatusHud(true);
+                ShowToast("已取消退出，请手动保存板书");
+                return;
+            }
+        }
+
+        _isExitFlushComplete = true;
+        _isExitFlushInProgress = false;
+        try { Close(); } catch { }
     }
 
     private void RestoreRealWorkspaceFromStressBackupIfNeeded()
@@ -516,23 +480,7 @@ public partial class MainWindow
             _stressSavedSessionBackup = null;
         }
         _stressIsolatingAutoSave = false;
-    }
-
-    private static void PruneOldAutoSaves(string autoDir, int maxKeep)
-    {
-        try
-        {
-            if (!Directory.Exists(autoDir)) return;
-            var existing = Directory.GetFiles(autoDir, "*" + OhibDocumentService.FileExtension)
-                .Select(f => new FileInfo(f))
-                .OrderByDescending(fi => fi.LastWriteTimeUtc)
-                .Skip(maxKeep);
-            foreach (var old in existing)
-            {
-                try { old.Delete(); } catch { }
-            }
-        }
-        catch { }
+        _saveCoordinator.SetSuspended(false);
     }
 
     private void ApplyToolbarLayouts()
@@ -905,13 +853,13 @@ public partial class MainWindow
     private void SaveOhib_Click(object sender, RoutedEventArgs e)
     {
         ClosePopovers();
-        SaveOhibDocument(forceSaveAs: false);
+        _ = SaveOhibDocumentAsync(forceSaveAs: false);
     }
 
     private void SaveAsOhib_Click(object sender, RoutedEventArgs e)
     {
         ClosePopovers();
-        SaveOhibDocument(forceSaveAs: true);
+        _ = SaveOhibDocumentAsync(forceSaveAs: true);
     }
 
     private void OpenOhibDialog()
@@ -988,7 +936,7 @@ public partial class MainWindow
         }
     }
 
-    private async void SaveOhibDocument(bool forceSaveAs)
+    private async Task SaveOhibDocumentAsync(bool forceSaveAs)
     {
         try
         {
@@ -1014,33 +962,26 @@ public partial class MainWindow
                 targetPath = Path.Combine(_settings.ResolveSaveDirectory(), $"OhiBoard_{DateTime.Now:yyyyMMdd_HHmmss}.ohib");
             }
 
-            long revToSave = sessionAtStart.DocumentRevision;
-            long uiT0 = Stopwatch.GetTimestamp();
-            var snapshot = OhibDocumentService.CaptureSnapshot(
-                sessionAtStart.Pages,
-                sessionAtStart.CurrentPageIndex,
-                explicitPreviewThumbnail: null,
-                workspaceConfig: BuildCurrentWorkspaceConfig(),
-                documentRevision: revToSave);
-            double uiBlockMs = (Stopwatch.GetTimestamp() - uiT0) * 1000.0 / Stopwatch.Frequency;
-            OhiBoardPerfMonitor.RecordAutoSaveUiBlock(uiBlockMs);
+            var result = await _saveCoordinator.SaveManualAsync(
+                targetPath,
+                forceSaveAs ? SaveKind.SaveAs : SaveKind.ManualSave,
+                BuildCurrentWorkspaceConfig());
 
-            await _saveGate.WaitAsync();
-            try
+            if (result.Status == SaveStatus.Succeeded)
             {
-                await OhibDocumentService.SaveSnapshotAsync(targetPath, snapshot);
+                OhiBoardDebugLogger.Log("DOC", $"SaveOhib OK file={result.TargetPath} pages={result.PageCount} uiBlock={result.UiBlockMs:0.00}ms forceSaveAs={forceSaveAs}");
+                ShowToast($"已保存板书：{Path.GetFileName(result.TargetPath)}（共 {result.PageCount} 页）");
             }
-            finally
+            else if (result.Status == SaveStatus.StaleSessionIgnored)
             {
-                _saveGate.Release();
+                OhiBoardDebugLogger.Log("DOC", $"SaveOhib finished for prior session file={result.TargetPath} pages={result.PageCount}");
+                ShowToast($"上一份板书已保存：{Path.GetFileName(result.TargetPath)}");
             }
-
-            if (sessionAtStart.SessionId == _session.SessionId)
+            else if (result.Status == SaveStatus.Failed)
             {
-                _session.MarkManualSaveCompleted(revToSave, targetPath);
+                OhiBoardDebugLogger.LogError("DOC", $"SaveOhib failed forceSaveAs={forceSaveAs}", result.Error ?? new Exception("Unknown save error"));
+                ShowToast("保存 .ohib 失败: " + (result.Error?.Message ?? "未知错误"));
             }
-            OhiBoardDebugLogger.Log("DOC", $"SaveOhib OK file={targetPath} pages={snapshot.Pages.Count} uiBlock={uiBlockMs:0.00}ms forceSaveAs={forceSaveAs}");
-            ShowToast($"已保存板书：{Path.GetFileName(targetPath)}（共 {snapshot.Pages.Count} 页）");
         }
         catch (Exception ex)
         {
@@ -1154,7 +1095,7 @@ public partial class MainWindow
         else if (e.Key == Key.S && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {
             bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
-            SaveOhibDocument(forceSaveAs: shift);
+            _ = SaveOhibDocumentAsync(forceSaveAs: shift);
             e.Handled = true;
         }
         else if (e.Key == Key.O && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
@@ -1210,7 +1151,7 @@ public partial class MainWindow
 
         if (!_isExitFlushComplete)
         {
-            bool hasInFlightSave = _saveGate.CurrentCount == 0;
+            bool hasInFlightSave = _saveCoordinator.IsBusy;
             bool hasUnsavedEdits = _settings.AutoSaveEnabled && _session.NeedsAutoSave;
 
             if (hasInFlightSave || hasUnsavedEdits)

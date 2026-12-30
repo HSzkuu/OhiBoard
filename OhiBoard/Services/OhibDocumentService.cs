@@ -327,9 +327,14 @@ public static class OhibDocumentService
                     src.Freeze();
                 }
 
-                byte[]? cachedPng = (img.CachedPngBytes != null && ReferenceEquals(img.CachedPngOwner, src))
-                    ? img.CachedPngBytes
-                    : null;
+                byte[]? cachedPng = img.TryGetCachedPng(src);
+                // If BitmapSource still cannot be frozen (e.g. live WriteableBitmap/binding),
+                // pre-encode PNG on the UI thread now so the background thread NEVER touches a DispatcherObject!
+                if (cachedPng == null && !src.IsFrozen)
+                {
+                    cachedPng = EncodePngToBytes(src);
+                    img.SetCachedPng(src, cachedPng);
+                }
 
                 imgSnaps.Add(new OhibImageSnapshot
                 {
@@ -492,13 +497,11 @@ public static class OhibDocumentService
                         imgCounter++;
                         string assetName = $"assets/img_{imgCounter:D4}.png";
                         byte[] pngBytes = img.PreEncodedPng
-                            ?? (img.OwnerItem.CachedPngBytes != null && ReferenceEquals(img.OwnerItem.CachedPngOwner, img.ImageSource)
-                                ? img.OwnerItem.CachedPngBytes
-                                : EncodePngToBytes(img.ImageSource));
-                        if (img.OwnerItem.CachedPngBytes == null || !ReferenceEquals(img.OwnerItem.CachedPngOwner, img.ImageSource))
+                            ?? img.OwnerItem.TryGetCachedPng(img.ImageSource)
+                            ?? EncodePngToBytes(img.ImageSource);
+                        if (img.OwnerItem.TryGetCachedPng(img.ImageSource) == null)
                         {
-                            img.OwnerItem.CachedPngOwner = img.ImageSource;
-                            img.OwnerItem.CachedPngBytes = pngBytes;
+                            img.OwnerItem.SetCachedPng(img.ImageSource, pngBytes);
                         }
 
                         var entry = zip.CreateEntry(assetName, CompressionLevel.NoCompression);
@@ -735,8 +738,7 @@ public static class OhibDocumentService
                 {
                     RotationDegrees = imgDto.RotationDegrees,
                     IsAboveStrokes = imgDto.IsAboveStrokes,
-                    CachedPngBytes = rawPng,
-                    CachedPngOwner = bmp
+                    CachedPng = new BoardImageItem.PngCacheSlot(bmp, rawPng)
                 });
             }
 

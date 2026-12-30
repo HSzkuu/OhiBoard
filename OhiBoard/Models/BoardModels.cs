@@ -436,8 +436,24 @@ public sealed class BoardImageItem
     public bool IsAboveStrokes { get; set; } = false;
 
     // Cached lossless PNG bytes so moving/rotating an image or repeated auto-saves never re-encode the same photo!
-    internal byte[]? CachedPngBytes;
-    internal BitmapSource? CachedPngOwner;
+    internal sealed class PngCacheSlot(BitmapSource owner, byte[] bytes)
+    {
+        public readonly BitmapSource Owner = owner;
+        public readonly byte[] Bytes = bytes;
+    }
+
+    internal volatile PngCacheSlot? CachedPng;
+
+    internal byte[]? TryGetCachedPng(BitmapSource owner)
+    {
+        var slot = CachedPng;
+        return slot != null && ReferenceEquals(slot.Owner, owner) ? slot.Bytes : null;
+    }
+
+    internal void SetCachedPng(BitmapSource owner, byte[] bytes)
+    {
+        CachedPng = new PngCacheSlot(owner, bytes);
+    }
 
     public BoardImageItem(BitmapSource image, double x, double y, double width, double height)
     {
