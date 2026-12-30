@@ -34,6 +34,7 @@ public partial class SettingsOverlay : UserControl
     public event Action? ApplyCameraDefaultsNowRequested;
     public event Action? ReconnectClassIslandRequested;
     public event Action? OpenOhibLibraryRequested;
+    public event Action? ExportPerfReportRequested;
     public event Action? RunBenchmarkRequested;
     public event Action? CheckUpdatesRequested;
     public event Action<string>? ToastMessage;
@@ -1079,6 +1080,11 @@ public partial class SettingsOverlay : UserControl
         {
             ToastMessage?.Invoke("打开日志文件失败: " + ex.Message);
         }
+    }
+
+    private void ExportPerfReport_Click(object sender, RoutedEventArgs e)
+    {
+        ExportPerfReportRequested?.Invoke();
     }
 
     private void ClearLogs_Click(object sender, RoutedEventArgs e)

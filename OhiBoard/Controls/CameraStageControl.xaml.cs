@@ -1125,6 +1125,7 @@ public partial class CameraStageControl : UserControl, IDisposable
 
         if (_displayBuf == null) return;
 
+        long presentT0 = OhiBoardPerfMonitor.Enabled ? Stopwatch.GetTimestamp() : 0;
         bool presentedViaD3D11 = false;
         if (!_d3dBridgeDisabled && NativeGpuContext.Instance.HasD3DImageBridge)
         {
@@ -1185,6 +1186,11 @@ public partial class CameraStageControl : UserControl, IDisposable
             {
                 _writeableBitmap.Unlock();
             }
+        }
+
+        if (presentT0 > 0)
+        {
+            OhiBoardPerfMonitor.RecordCameraPresent((Stopwatch.GetTimestamp() - presentT0) * 1000.0 / Stopwatch.Frequency);
         }
 
         if (StatusOverlay.Visibility == Visibility.Visible)

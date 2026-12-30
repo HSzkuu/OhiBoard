@@ -1,25 +1,25 @@
 {
-    "version":  "1.11.01-20261229",
-    "tag":  "v1.11.01-20261229",
-    "publishedAt":  "2026-12-29T22:23:38+08:00",
-    "releasePageUrl":  "https://github.com/HSzkuu/OhiBoard/releases/tag/v1.11.01-20261229",
-    "notes":  "• 修复检查更新时部分 CDN 边缘缓存延迟与 UTF-8 BOM 导致的版本检测滞后问题\n• 优化国内镜像默认优先级（gh-proxy.com / ghproxy.net 实时源优先于静态 CDN）并严格尊重「GitHub 直连」选择\n• 包含 v1.11.00 全部原生 D3D11/Direct2D 1.1 GPU 引擎、32 笔分桶缓存与 Win10 2019 兼容升级",
+    "version":  "1.12.00-20261230",
+    "tag":  "v1.12.00-20261230",
+    "publishedAt":  "2026-12-30T11:11:05+08:00",
+    "releasePageUrl":  "https://github.com/HSzkuu/OhiBoard/releases/tag/v1.12.00-20261230",
+    "notes":  "• 性能与稳定性专项大版本（Phase 0–3 落地）：全面优化书写延迟、大板书擦除、异步自动保存与低刷新率设备体验\n• 异步不可变快照保存 + 原子修订号：5000 笔大型板书自动保存 UI 阻塞降至 0.12ms，书写期间自动避让并修复贴图移动/缩放/图层变更漏存；板书文件库全面异步化 + LRU 缩略图缓存 + meta.json 秒读\n• 世界坐标空间哈希网格 + 连续扫掠局部橡皮擦：5000 笔板书擦除 P95 仅 0.33ms，杜绝快速擦除漏擦并保留原始压感与纹理；超长笔迹抬笔 O(1) 分段复用无卡顿\n• 30Hz–240Hz+ 全刷新率连续自适应：完整支持 29.97/30Hz 投影仪、HDMI 1.4 4K@30Hz 及多屏异刷新率动态切换，新增零开销性能监控与性能报告导出",
     "setup":  {
-                  "fileName":  "OhiBoard-Setup-1.11.01-20261229.exe",
-                  "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.11.01-20261229/OhiBoard-Setup-1.11.01-20261229.exe",
-                  "sizeBytes":  78253568,
-                  "sha256":  "d9f4c6f7d0b5ee2df8feb10d034e346a223957dd35c358a55c9d6f3232bfea16"
+                  "fileName":  "OhiBoard-Setup-1.12.00-20261230.exe",
+                  "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.12.00-20261230/OhiBoard-Setup-1.12.00-20261230.exe",
+                  "sizeBytes":  78303744,
+                  "sha256":  "d4ba2fe59ebe51eebdfde92792c9ee96769073d790da5b92599790346644130a"
               },
     "portable":  {
-                     "fileName":  "OhiBoard-Portable-1.11.01-20261229-win-x64.zip",
-                     "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.11.01-20261229/OhiBoard-Portable-1.11.01-20261229-win-x64.zip",
-                     "sizeBytes":  74930012,
-                     "sha256":  "afa5c0685d9072c1cf96d2f5dfce3d146d9746bdc3361edd5dc1c067bcae9829"
+                     "fileName":  "OhiBoard-Portable-1.12.00-20261230-win-x64.zip",
+                     "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.12.00-20261230/OhiBoard-Portable-1.12.00-20261230-win-x64.zip",
+                     "sizeBytes":  74980518,
+                     "sha256":  "84f56adbedad6605afbadbf17b8d9b229bd75b5b8cc707aae0cd3b6480cd557f"
                  },
     "singleFile":  {
-                       "fileName":  "OhiBoard-SingleFile-1.11.01-20261229-win-x64.exe",
-                       "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.11.01-20261229/OhiBoard-SingleFile-1.11.01-20261229-win-x64.exe",
-                       "sizeBytes":  65667446,
-                       "sha256":  "570b8033558ff33bb0fbea9718b59b34ea60bddce3cc01a28e75455a2508ca48"
+                       "fileName":  "OhiBoard-SingleFile-1.12.00-20261230-win-x64.exe",
+                       "url":  "https://github.com/HSzkuu/OhiBoard/releases/download/v1.12.00-20261230/OhiBoard-SingleFile-1.12.00-20261230-win-x64.exe",
+                       "sizeBytes":  65684673,
+                       "sha256":  "b6c6853d93f988d6ea92b371ef80cb10f3a39ee661f83f6e70e9d278be9256cf"
                    }
 }

@@ -52,11 +52,11 @@ public partial class App : Application
             args.Handled = true;
         };
 
-        // Keep full hardware acceleration enabled & unlock WPF animation frame rate to monitor's native Hz (60/120/144/165/240Hz — never capped at 60!)
+        // Keep full hardware acceleration enabled & unlock WPF animation frame rate to monitor's native Hz (30Hz–240Hz+ continuous — never locked to 60!)
         RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.Default;
         try
         {
-            int nativeHz = Math.Clamp(SystemPerformanceProfiler.Current.Display.RefreshRateHz, 60, 360);
+            int nativeHz = Math.Clamp(SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz, 24, 360);
             Timeline.DesiredFrameRateProperty.OverrideMetadata(
                 typeof(Timeline),
                 new FrameworkPropertyMetadata(nativeHz));

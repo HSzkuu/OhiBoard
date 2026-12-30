@@ -25,9 +25,24 @@ public partial class OhibLibraryOverlay : UserControl
         public BitmapSource? CoverImage { get; init; }
     }
 
+    private sealed class CachedOhibMeta
+    {
+        public long LastWriteUtcTicks;
+        public long SizeBytes;
+        public int PageCount;
+        public BitmapSource? CoverImage;
+        public long AccessSeq;
+    }
+
+    private const int MaxMetaCacheEntries = 48;
+    private static readonly Dictionary<string, CachedOhibMeta> MetaLruCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object MetaCacheSync = new();
+    private static long _metaAccessCounter;
+
     private AppSettings? _settings;
     private string _activeFilter = "all";
     private List<OhibEntryInfo> _entries = new();
+    private CancellationTokenSource? _loadCts;
 
     public event Action<string>? FileSelectedToOpen;
     public event Action? BrowseExternalRequested;
@@ -49,12 +64,29 @@ public partial class OhibLibraryOverlay : UserControl
 
     public void Close()
     {
+        CancelPendingScan();
         Visibility = Visibility.Collapsed;
+    }
+
+    private void CancelPendingScan()
+    {
+        try
+        {
+            _loadCts?.Cancel();
+            _loadCts?.Dispose();
+        }
+        catch { }
+        _loadCts = null;
     }
 
     public void RefreshList()
     {
         if (_settings == null) return;
+        CancelPendingScan();
+        var cts = new CancellationTokenSource();
+        _loadCts = cts;
+        var ct = cts.Token;
+
         string saveDir = _settings.ResolveSaveDirectory();
         string autoDir = _settings.ResolveAutoSaveDirectory();
         DirPathText.Text = saveDir;
@@ -67,25 +99,38 @@ public partial class OhibLibraryOverlay : UserControl
             ? new SolidColorBrush(Color.FromRgb(22, 163, 74))
             : new SolidColorBrush(Color.FromRgb(148, 163, 184));
 
-        var list = new List<OhibEntryInfo>();
-        CollectFiles(saveDir, isAuto: false, list);
-        CollectFiles(autoDir, isAuto: true, list);
-        _entries = list.OrderByDescending(x => x.LastModified).ToList();
+        CountBadgeText.Text = "加载中...";
 
-        RenderFilteredCards();
+        _ = Task.Run(() =>
+        {
+            var list = new List<OhibEntryInfo>();
+            CollectFiles(saveDir, isAuto: false, list, ct);
+            if (!ct.IsCancellationRequested)
+                CollectFiles(autoDir, isAuto: true, list, ct);
+            if (ct.IsCancellationRequested) return;
+
+            var ordered = list.OrderByDescending(x => x.LastModified).ToList();
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (ct.IsCancellationRequested || Visibility != Visibility.Visible) return;
+                _entries = ordered;
+                RenderFilteredCards();
+            });
+        }, ct);
     }
 
-    private static void CollectFiles(string dir, bool isAuto, List<OhibEntryInfo> target)
+    private static void CollectFiles(string dir, bool isAuto, List<OhibEntryInfo> target, CancellationToken ct)
     {
         try
         {
             if (!Directory.Exists(dir)) return;
             foreach (string path in Directory.GetFiles(dir, "*" + OhibDocumentService.FileExtension, SearchOption.TopDirectoryOnly))
             {
+                if (ct.IsCancellationRequested) return;
                 try
                 {
                     var fi = new FileInfo(path);
-                    var (thumb, pageCount) = ReadQuickMetadata(path);
+                    var (thumb, pageCount) = ReadQuickMetadataCached(path, fi.LastWriteTimeUtc.Ticks, fi.Length);
                     target.Add(new OhibEntryInfo
                     {
                         FilePath = path,
@@ -101,6 +146,51 @@ public partial class OhibLibraryOverlay : UserControl
             }
         }
         catch { }
+    }
+
+    private static (BitmapSource? Cover, int PageCount) ReadQuickMetadataCached(string path, long lastWriteUtcTicks, long sizeBytes)
+    {
+        lock (MetaCacheSync)
+        {
+            if (MetaLruCache.TryGetValue(path, out var hit)
+                && hit.LastWriteUtcTicks == lastWriteUtcTicks
+                && hit.SizeBytes == sizeBytes)
+            {
+                hit.AccessSeq = ++_metaAccessCounter;
+                return (hit.CoverImage, hit.PageCount);
+            }
+        }
+
+        var (cover, pages) = ReadQuickMetadata(path);
+
+        lock (MetaCacheSync)
+        {
+            if (MetaLruCache.Count >= MaxMetaCacheEntries && !MetaLruCache.ContainsKey(path))
+            {
+                string? oldestKey = null;
+                long oldestSeq = long.MaxValue;
+                foreach (var kv in MetaLruCache)
+                {
+                    if (kv.Value.AccessSeq < oldestSeq)
+                    {
+                        oldestSeq = kv.Value.AccessSeq;
+                        oldestKey = kv.Key;
+                    }
+                }
+                if (oldestKey != null) MetaLruCache.Remove(oldestKey);
+            }
+
+            MetaLruCache[path] = new CachedOhibMeta
+            {
+                LastWriteUtcTicks = lastWriteUtcTicks,
+                SizeBytes = sizeBytes,
+                PageCount = pages,
+                CoverImage = cover,
+                AccessSeq = ++_metaAccessCounter
+            };
+        }
+
+        return (cover, pages);
     }
 
     private static (BitmapSource? Cover, int PageCount) ReadQuickMetadata(string path)
@@ -129,6 +219,20 @@ public partial class OhibLibraryOverlay : UserControl
                 cover = bmp;
             }
 
+            // O(1) fast path: read tiny ~120B meta.json first (avoids parsing multi-MB manifest.json!)
+            var metaEntry = zip.GetEntry("meta.json");
+            if (metaEntry != null)
+            {
+                using var ms = metaEntry.Open();
+                using var doc = JsonDocument.Parse(ms);
+                if (doc.RootElement.TryGetProperty("pageCount", out var pc) && pc.TryGetInt32(out int n))
+                {
+                    pages = n;
+                    return (cover, pages);
+                }
+            }
+
+            // Backward-compatible fallback for older .ohib files without meta.json
             var manifest = zip.GetEntry("manifest.json");
             if (manifest != null)
             {

@@ -32,6 +32,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _updateNoticeTimer = new() { Interval = TimeSpan.FromSeconds(5.0) };
     private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _autoSaveTimer = new() { Interval = TimeSpan.FromMinutes(2) };
+    private readonly DispatcherTimer _autoSaveRetryTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly SemaphoreSlim _saveGate = new(1, 1);
     private UpdateCheckResult? _latestUpdateCheckResult;
     private string? _pendingSilentUpdatePath;
     private OhiBoardEdition _pendingSilentUpdateEdition;
@@ -46,12 +48,17 @@ public partial class MainWindow : Window
     private int _editingQuickSlotIndex = -1;
     private string? _currentDocumentPath;
     private readonly string _sessionAutoSaveFileName = $"AutoSave_{DateTime.Now:yyyyMMdd_HHmmss}.ohib";
-    private string _lastSavedFingerprint = "";
+    private long _documentRevision;
+    private long _lastAutoSavedRevision;
+    private bool _autoSaveCoalescePending;
+    private DateTime _autoSaveDeferredSinceUtc = DateTime.MinValue;
+    private IntPtr _lastMonitorHandle;
 
     // Live rendered FPS counter (ONLY subscribed to CompositionTarget.Rendering when status HUD is ON -> 0ns cost when OFF!)
     private bool _fpsHookAttached;
     private int _fpsRenderFrames;
     private long _fpsWindowStartTicks;
+    private long _fpsLastFrameTicks;
     private double _measuredRenderFps;
     private double _measuredFrameMs;
 
@@ -138,7 +145,11 @@ public partial class MainWindow : Window
         {
             ZoomText.Text = $"{BoardCanvas.Page.Zoom * 100:0}%";
         };
-        BoardCanvas.DocumentChanged += () => _pluginManager?.NotifyBoardContentChanged();
+        BoardCanvas.DocumentChanged += () =>
+        {
+            BumpDocumentRevision();
+            _pluginManager?.NotifyBoardContentChanged();
+        };
         // Auto-dismiss any open popover when touching/writing/erasing on canvas WITHOUT swallowing the stroke!
         BoardCanvas.PreviewMouseDown += (_, _) => { if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers(); };
         BoardCanvas.PreviewTouchDown += (_, _) => { if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers(); };
@@ -270,6 +281,7 @@ public partial class MainWindow : Window
             SettingsModal.Close();
             OhibLibraryModal.Open(_settings);
         };
+        SettingsModal.ExportPerfReportRequested += ExportPerformanceReport;
         OhibLibraryModal.FileSelectedToOpen += path => LoadOhibFile(path);
         OhibLibraryModal.BrowseExternalRequested += OpenOhibDialog;
         OhibLibraryModal.ToastMessage += ShowToast;
@@ -377,9 +389,19 @@ public partial class MainWindow : Window
         });
         _pluginManager.PluginsChanged += () => Dispatcher.BeginInvoke(RebuildPluginExtensionsUi);
 
-        // Periodic auto-save timer (saves to Documents\OhiBoard\AutoSave or user-configured directory)
-        _autoSaveTimer.Tick += (_, _) => PerformAutoSave(isExit: false);
+        // Periodic async auto-save timer (saves to Documents\OhiBoard\AutoSave or user-configured directory)
+        _autoSaveTimer.Tick += (_, _) => _ = TriggerAutoSaveAsync();
+        _autoSaveRetryTimer.Tick += (_, _) =>
+        {
+            _autoSaveRetryTimer.Stop();
+            _ = TriggerAutoSaveAsync();
+        };
         ConfigureAutoSaveTimer();
+
+        // Multi-monitor & projector hot-plug refresh rate tracking (30Hz–240Hz+ continuous adaptation)
+        SourceInitialized += (_, _) => RefreshWindowDisplayEnvironment(forceApply: true);
+        LocationChanged += (_, _) => CheckWindowMonitorChanged();
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnSystemDisplaySettingsChanged;
 
         // Start ClassIsland real-time IPC bridge + Top-Left live clock
         _ciBridge.PreferredPort = _settings.ClassIslandBridgePort;
@@ -1086,8 +1108,8 @@ public partial class MainWindow : Window
                     EasingFunction = ease,
                     FillBehavior = FillBehavior.HoldEnd
                 };
-                // Run at monitor's native refresh rate (60/120/144/165/240Hz — never capped at 60!)
-                int nativeHz = Math.Clamp(SystemPerformanceProfiler.Current.Display.RefreshRateHz, 60, 360);
+                // Run at active monitor's native refresh rate (30Hz–240Hz+ continuous, time-driven — never locked to 60!)
+                int nativeHz = Math.Clamp(SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz, 24, 360);
                 Timeline.SetDesiredFrameRate(slideIn, nativeHz);
                 Timeline.SetDesiredFrameRate(fadeIn, nativeHz);
 
@@ -1168,7 +1190,7 @@ public partial class MainWindow : Window
             EasingFunction = easeOut,
             FillBehavior = FillBehavior.HoldEnd
         };
-        int hideNativeHz = Math.Clamp(SystemPerformanceProfiler.Current.Display.RefreshRateHz, 60, 360);
+        int hideNativeHz = Math.Clamp(SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz, 24, 360);
         Timeline.SetDesiredFrameRate(slideOut, hideNativeHz);
         Timeline.SetDesiredFrameRate(fadeOut, hideNativeHz);
 
@@ -1627,6 +1649,7 @@ public partial class MainWindow : Window
             Pattern = cur.Pattern
         };
         _pages.Add(next);
+        BumpDocumentRevision();
         SwitchToPage(_pages.Count - 1);
         ShowToast($"已新建第 {_pages.Count} 页白板");
     }
@@ -1754,6 +1777,7 @@ public partial class MainWindow : Window
                 {
                     ev.Handled = true;
                     _pages.RemoveAt(idx);
+                    BumpDocumentRevision();
                     if (_currentPageIndex >= _pages.Count) _currentPageIndex = _pages.Count - 1;
                     SwitchToPage(_currentPageIndex);
                     RebuildPageDrawer();
@@ -1790,7 +1814,11 @@ public partial class MainWindow : Window
         };
         foreach (var img in src.Images)
         {
-            copy.Images.Add(new BoardImageItem(img.Image, img.X, img.Y, img.Width, img.Height) { RotationDegrees = img.RotationDegrees });
+            copy.Images.Add(new BoardImageItem(img.Image, img.X, img.Y, img.Width, img.Height)
+            {
+                RotationDegrees = img.RotationDegrees,
+                IsAboveStrokes = img.IsAboveStrokes
+            });
         }
         foreach (var s in src.Strokes)
         {
@@ -1808,6 +1836,7 @@ public partial class MainWindow : Window
             copy.Strokes.Add(ns);
         }
         _pages.Insert(index + 1, copy);
+        BumpDocumentRevision();
         SwitchToPage(index + 1);
         ShowToast($"已复制为第 {index + 2} 页");
     }
@@ -1825,6 +1854,7 @@ public partial class MainWindow : Window
     private void ApplyAllSettingsLive()
     {
         OhiBoardDebugLogger.Configure(_settings);
+        OhiBoardPerfMonitor.SetEnabled(_settings.DebugShowPerfHud || _settings.EnableDebugLogging);
         var tuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings);
         BoardCanvas.ApplyHardwareTuning(tuning);
         CameraStage.ApplyHardwareTuning(tuning);
@@ -1873,6 +1903,7 @@ public partial class MainWindow : Window
         {
             _fpsRenderFrames = 0;
             _fpsWindowStartTicks = Stopwatch.GetTimestamp();
+            _fpsLastFrameTicks = _fpsWindowStartTicks;
             _measuredRenderFps = 0;
             _measuredFrameMs = 0;
             CompositionTarget.Rendering += OnPerfHudCompositionRendering;
@@ -1910,6 +1941,16 @@ public partial class MainWindow : Window
     {
         _fpsRenderFrames++;
         long now = Stopwatch.GetTimestamp();
+        if (_fpsLastFrameTicks > 0)
+        {
+            double frameMs = (now - _fpsLastFrameTicks) * 1000.0 / Stopwatch.Frequency;
+            if (frameMs > 0.1 && frameMs < 2000.0)
+            {
+                OhiBoardPerfMonitor.RecordFrameTime(frameMs);
+            }
+        }
+        _fpsLastFrameTicks = now;
+
         double sec = (now - _fpsWindowStartTicks) / (double)Stopwatch.Frequency;
         if (sec >= 0.5)
         {
@@ -1927,7 +1968,7 @@ public partial class MainWindow : Window
         DebugPerfHud.Visibility = Visibility.Visible;
         var activeCanvas = _cameraVisible ? CameraStage.CamInkCanvas : BoardCanvas;
         int strokes = activeCanvas.Page.Strokes.Count;
-        int nativeHz = SystemPerformanceProfiler.Current.Display.RefreshRateHz;
+        int nativeHz = SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz;
         double memMb = Process.GetCurrentProcess().WorkingSet64 / (1024.0 * 1024.0);
         string fpsPart = _measuredRenderFps > 0.5
             ? $"{_measuredRenderFps:0} FPS/{nativeHz}Hz ({_measuredFrameMs:0.0}ms)"
@@ -1950,8 +1991,85 @@ public partial class MainWindow : Window
         }
         else
         {
-            DebugPerfText.Text = $"{fpsPart} | 活笔 {activeCanvas.LastLiveFlushMs:0.0}ms · 抬笔 {activeCanvas.LastCommitMs:0.0}ms | {cacheTag} | {strokes}笔 | {memMb:0}MB{logTag}";
+            DebugPerfText.Text = $"{fpsPart} | 活笔 {activeCanvas.LastLiveFlushMs:0.0}ms · 擦 {activeCanvas.LastEraserMs:0.0}ms | {cacheTag} | {strokes}笔 | {memMb:0}MB{logTag}";
         }
+    }
+
+    private void OnSystemDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        Dispatcher.BeginInvoke(() => RefreshWindowDisplayEnvironment(forceApply: true));
+    }
+
+    private void CheckWindowMonitorChanged()
+    {
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        IntPtr hMon = SystemPerformanceProfiler.GetMonitorHandleForWindow(hwnd);
+        if (hMon != IntPtr.Zero && hMon != _lastMonitorHandle)
+        {
+            _lastMonitorHandle = hMon;
+            RefreshWindowDisplayEnvironment(forceApply: false);
+        }
+    }
+
+    private void RefreshWindowDisplayEnvironment(bool forceApply)
+    {
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            _lastMonitorHandle = SystemPerformanceProfiler.GetMonitorHandleForWindow(hwnd);
+        }
+        bool changed = SystemPerformanceProfiler.RefreshActiveDisplay(hwnd);
+        if (changed || forceApply)
+        {
+            var disp = SystemPerformanceProfiler.ActiveDisplay;
+            var tuning = SystemPerformanceProfiler.ResolveTuningPlan(_settings);
+            BoardCanvas.ApplyHardwareTuning(tuning);
+            CameraStage.ApplyHardwareTuning(tuning);
+            OhiBoardDebugLogger.Log("DISPLAY", $"ActiveMonitor updated: {disp.ShortLabel} | liveFlush={tuning.LiveInkFlushIntervalMs:0.##}ms");
+            RefreshPerfHudText();
+        }
+    }
+
+    private void ExportPerformanceReport()
+    {
+        try
+        {
+            int totalStrokes = 0;
+            foreach (var p in _pages) totalStrokes += p.Strokes.Count;
+            double estVramMb = BoardCanvas.EstimateGpuCacheMemoryMb();
+            string path = OhiBoardPerfMonitor.ExportReportToLogs(
+                pageCount: _pages.Count,
+                totalStrokes: totalStrokes,
+                activeGpuBuckets: BoardCanvas.ActiveGpuBucketCount,
+                gpuCacheScale: BoardCanvas.CommittedCacheScale,
+                estimatedGpuCacheMb: estVramMb,
+                activeDisplay: SystemPerformanceProfiler.ActiveDisplay);
+            ShowToast($"已导出性能报告：{Path.GetFileName(path)}");
+            Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            ShowToast("导出性能报告失败: " + ex.Message);
+        }
+    }
+
+    private void BumpDocumentRevision()
+    {
+        _documentRevision++;
+        if (_currentPageIndex >= 0 && _currentPageIndex < _pages.Count)
+        {
+            _pages[_currentPageIndex].Touch();
+        }
+    }
+
+    private bool HasAnyDocumentContent()
+    {
+        for (int i = 0; i < _pages.Count; i++)
+        {
+            if (_pages[i].Strokes.Count > 0 || _pages[i].Images.Count > 0) return true;
+        }
+        return false;
     }
 
     private void ConfigureAutoSaveTimer()
@@ -1966,22 +2084,8 @@ public partial class MainWindow : Window
         else
         {
             _autoSaveTimer.Stop();
+            _autoSaveRetryTimer.Stop();
         }
-    }
-
-    private string ComputeBoardFingerprint()
-    {
-        int totalStrokes = 0, totalImages = 0, totalPts = 0;
-        long colorHash = 0;
-        foreach (var p in _pages)
-        {
-            totalStrokes += p.Strokes.Count;
-            totalImages += p.Images.Count;
-            colorHash = (colorHash * 31) ^ p.BackgroundColor.GetHashCode() ^ ((int)p.Pattern * 17);
-            foreach (var s in p.Strokes) totalPts += s.Points.Count;
-        }
-        if (totalStrokes == 0 && totalImages == 0) return "";
-        return $"{_pages.Count}:{totalStrokes}:{totalImages}:{totalPts}:{colorHash}";
     }
 
     private OhibDocumentService.OhibWorkspaceConfig BuildCurrentWorkspaceConfig() => new()
@@ -1995,22 +2099,118 @@ public partial class MainWindow : Window
         RecentPenColors = _recentPenColors.Select(c => $"#{c.R:X2}{c.G:X2}{c.B:X2}").ToList()
     };
 
-    private void PerformAutoSave(bool isExit)
+    /// <summary>
+    /// Phase 1 Async Auto-Save:
+    /// - Skips immediately when DocumentRevision is unchanged (O(1), 0 allocations).
+    /// - P4 writing-aware deferral: defers 2s while teacher is actively writing (max 30s deadline so it never starves).
+    /// - Captures lightweight immutable snapshot on UI thread (<= 1-2ms, ZERO PNG encoding / JSON / ZIP / disk IO!).
+    /// - Single-flight background save with request coalescing and atomic .tmp replacement.
+    /// </summary>
+    private async Task TriggerAutoSaveAsync()
+    {
+        if (!_settings.AutoSaveEnabled || _pages.Count == 0) return;
+        if (_documentRevision == _lastAutoSavedRevision || !HasAnyDocumentContent()) return;
+
+        // P4 Writing Priority: defer auto-save while teacher is actively drawing, with a 30s max starvation deadline
+        bool activelyWriting = BoardCanvas.IsActivelyWriting || CameraStage.CamInkCanvas.IsActivelyWriting;
+        if (activelyWriting)
+        {
+            if (_autoSaveDeferredSinceUtc == DateTime.MinValue) _autoSaveDeferredSinceUtc = DateTime.UtcNow;
+            if ((DateTime.UtcNow - _autoSaveDeferredSinceUtc).TotalSeconds < 30.0)
+            {
+                _autoSaveRetryTimer.Stop();
+                _autoSaveRetryTimer.Start();
+                return;
+            }
+        }
+        _autoSaveDeferredSinceUtc = DateTime.MinValue;
+
+        if (!_saveGate.Wait(0))
+        {
+            _autoSaveCoalescePending = true;
+            return;
+        }
+
+        try
+        {
+            long revToSave = _documentRevision;
+            string autoDir = _settings.ResolveAutoSaveDirectory();
+            string target = Path.Combine(autoDir, _sessionAutoSaveFileName);
+            int maxKeep = Math.Clamp(_settings.AutoSaveMaxKeep, 5, 200);
+
+            long uiT0 = Stopwatch.GetTimestamp();
+            var snapshot = OhibDocumentService.CaptureSnapshot(
+                _pages,
+                _currentPageIndex,
+                explicitPreviewThumbnail: null, // Background software cover -> 0ms RenderTargetBitmap cost on UI!
+                workspaceConfig: BuildCurrentWorkspaceConfig(),
+                documentRevision: revToSave);
+            double uiBlockMs = (Stopwatch.GetTimestamp() - uiT0) * 1000.0 / Stopwatch.Frequency;
+            OhiBoardPerfMonitor.RecordAutoSaveUiBlock(uiBlockMs);
+
+            long bgT0 = Stopwatch.GetTimestamp();
+            await OhibDocumentService.SaveSnapshotAsync(target, snapshot);
+            await Task.Run(() => PruneOldAutoSaves(autoDir, maxKeep));
+            double bgMs = (Stopwatch.GetTimestamp() - bgT0) * 1000.0 / Stopwatch.Frequency;
+            OhiBoardPerfMonitor.RecordAutoSaveBackground(bgMs);
+
+            _lastAutoSavedRevision = Math.Max(_lastAutoSavedRevision, revToSave);
+            OhiBoardDebugLogger.Log("AUTOSAVE", $"AsyncAutoSave OK rev={revToSave} strokes={snapshot.TotalStrokes} uiBlock={uiBlockMs:0.00}ms bg={bgMs:0.0}ms");
+        }
+        catch (Exception ex)
+        {
+            OhiBoardDebugLogger.LogError("AUTOSAVE", "AsyncAutoSave failed", ex);
+        }
+        finally
+        {
+            _saveGate.Release();
+            if (_autoSaveCoalescePending)
+            {
+                _autoSaveCoalescePending = false;
+                if (_documentRevision != _lastAutoSavedRevision)
+                {
+                    _ = Dispatcher.BeginInvoke(() => _ = TriggerAutoSaveAsync());
+                }
+            }
+        }
+    }
+
+    private void FlushFinalAutoSaveOnExit()
     {
         if (!_settings.AutoSaveEnabled || _pages.Count == 0) return;
         try
         {
-            string fp = ComputeBoardFingerprint();
-            if (string.IsNullOrEmpty(fp) || fp == _lastSavedFingerprint) return;
+            // Wait up to 4 seconds for any in-flight background save to finish cleanly before exit flush
+            if (!_saveGate.Wait(TimeSpan.FromSeconds(4))) return;
+            try
+            {
+                if (_documentRevision == _lastAutoSavedRevision || !HasAnyDocumentContent()) return;
+                string autoDir = _settings.ResolveAutoSaveDirectory();
+                string target = Path.Combine(autoDir, _sessionAutoSaveFileName);
+                int maxKeep = Math.Clamp(_settings.AutoSaveMaxKeep, 5, 200);
+                var snapshot = OhibDocumentService.CaptureSnapshot(
+                    _pages,
+                    _currentPageIndex,
+                    explicitPreviewThumbnail: null,
+                    workspaceConfig: BuildCurrentWorkspaceConfig(),
+                    documentRevision: _documentRevision);
+                OhibDocumentService.WriteSnapshot(target, snapshot);
+                PruneOldAutoSaves(autoDir, maxKeep);
+                _lastAutoSavedRevision = _documentRevision;
+            }
+            finally
+            {
+                _saveGate.Release();
+            }
+        }
+        catch { }
+    }
 
-            string autoDir = _settings.ResolveAutoSaveDirectory();
-            string target = Path.Combine(autoDir, _sessionAutoSaveFileName);
-            BitmapSource? cover = BoardCanvas.RenderPageThumbnail(_pages[0], 320, 180);
-            OhibDocumentService.Save(target, _pages, _currentPageIndex, cover, BuildCurrentWorkspaceConfig());
-            _lastSavedFingerprint = fp;
-
-            // Prune oldest auto-saves beyond AutoSaveMaxKeep
-            int maxKeep = Math.Clamp(_settings.AutoSaveMaxKeep, 5, 200);
+    private static void PruneOldAutoSaves(string autoDir, int maxKeep)
+    {
+        try
+        {
+            if (!Directory.Exists(autoDir)) return;
             var existing = Directory.GetFiles(autoDir, "*" + OhibDocumentService.FileExtension)
                 .Select(f => new FileInfo(f))
                 .OrderByDescending(fi => fi.LastWriteTimeUtc)
@@ -2020,9 +2220,7 @@ public partial class MainWindow : Window
                 try { old.Delete(); } catch { }
             }
         }
-        catch
-        {
-        }
+        catch { }
     }
 
     private void ApplyToolbarLayouts()
@@ -2470,6 +2668,7 @@ public partial class MainWindow : Window
             CameraStage.SyncInkFromSettings();
 
             SwitchToPage(pageIdx);
+            _lastAutoSavedRevision = _documentRevision;
             OhiBoardDebugLogger.Log("DOC", $"LoadOhib OK file={filePath} pages={_pages.Count} activePage={pageIdx + 1}");
             ShowToast($"已打开板书：{Path.GetFileName(filePath)}（共 {_pages.Count} 页，已还原画笔配置）");
         }
@@ -2480,7 +2679,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void SaveOhibDocument(bool forceSaveAs)
+    private async void SaveOhibDocument(bool forceSaveAs)
     {
         try
         {
@@ -2505,12 +2704,31 @@ public partial class MainWindow : Window
                 targetPath = Path.Combine(_settings.ResolveSaveDirectory(), $"OhiBoard_{DateTime.Now:yyyyMMdd_HHmmss}.ohib");
             }
 
-            BitmapSource? cover = _pages.Count > 0 ? BoardCanvas.RenderPageThumbnail(_pages[0], 320, 180) : null;
-            OhibDocumentService.Save(targetPath, _pages, _currentPageIndex, cover, BuildCurrentWorkspaceConfig());
+            long revToSave = _documentRevision;
+            long uiT0 = Stopwatch.GetTimestamp();
+            var snapshot = OhibDocumentService.CaptureSnapshot(
+                _pages,
+                _currentPageIndex,
+                explicitPreviewThumbnail: null,
+                workspaceConfig: BuildCurrentWorkspaceConfig(),
+                documentRevision: revToSave);
+            double uiBlockMs = (Stopwatch.GetTimestamp() - uiT0) * 1000.0 / Stopwatch.Frequency;
+            OhiBoardPerfMonitor.RecordAutoSaveUiBlock(uiBlockMs);
+
+            await _saveGate.WaitAsync();
+            try
+            {
+                await OhibDocumentService.SaveSnapshotAsync(targetPath, snapshot);
+            }
+            finally
+            {
+                _saveGate.Release();
+            }
+
             _currentDocumentPath = targetPath;
-            _lastSavedFingerprint = ComputeBoardFingerprint();
-            OhiBoardDebugLogger.Log("DOC", $"SaveOhib OK file={targetPath} pages={_pages.Count} forceSaveAs={forceSaveAs}");
-            ShowToast($"已保存板书：{Path.GetFileName(targetPath)}（共 {_pages.Count} 页）");
+            _lastAutoSavedRevision = Math.Max(_lastAutoSavedRevision, revToSave);
+            OhiBoardDebugLogger.Log("DOC", $"SaveOhib OK file={targetPath} pages={snapshot.Pages.Count} uiBlock={uiBlockMs:0.00}ms forceSaveAs={forceSaveAs}");
+            ShowToast($"已保存板书：{Path.GetFileName(targetPath)}（共 {snapshot.Pages.Count} 页）");
         }
         catch (Exception ex)
         {
@@ -2672,8 +2890,10 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnSystemDisplaySettingsChanged;
         _autoSaveTimer.Stop();
-        PerformAutoSave(isExit: true);
+        _autoSaveRetryTimer.Stop();
+        FlushFinalAutoSaveOnExit();
         _clockTimer.Stop();
         _pluginManager.Dispose();
         _settings.Save();

@@ -126,7 +126,7 @@ public sealed class PluginHostCallbacks
 /// </summary>
 public sealed class PluginManager : IDisposable
 {
-    public const string CurrentAppVersion = "1.11.01-20261229";
+    public const string CurrentAppVersion = "1.12.00-20261230";
     public const string CurrentApiVersion = "2.0.0";
 
     private readonly AppSettings _settings;

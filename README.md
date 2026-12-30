@@ -9,11 +9,11 @@
 
   <p>
     <a href="https://github.com/HSzkuu/OhiBoard/releases/latest">
-      <img src="https://img.shields.io/badge/release-v1.11.01--20261229-2563EB?style=flat-square&logo=github" alt="Release v1.11.01-20261229" />
+      <img src="https://img.shields.io/badge/release-v1.12.00--20261230-2563EB?style=flat-square&logo=github" alt="Release v1.12.00-20261230" />
     </a>
     <img src="https://img.shields.io/badge/.NET-10.0%20ReadyToRun-512BD4?style=flat-square&logo=dotnet" alt=".NET 10" />
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows" alt="Windows x64" />
-    <img src="https://img.shields.io/badge/Adaptive-720p~4K%20%7C%2060~240Hz%2B-16A34A?style=flat-square" alt="All-Config Adaptive" />
+    <img src="https://img.shields.io/badge/Adaptive-720p~4K%20%7C%2030~240Hz%2B-16A34A?style=flat-square" alt="All-Config Adaptive" />
     <img src="https://img.shields.io/badge/ClassIsland-2.0%20%2F%202.1%20Compatible-0EA5E9?style=flat-square" alt="ClassIsland 2.x" />
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/License-MIT-64748B?style=flat-square" alt="MIT License" />

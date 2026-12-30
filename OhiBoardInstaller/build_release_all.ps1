@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.11.01-20261229",
+    [string]$Version = "1.12.00-20261230",
     [string]$PluginVersion = "1.2.0",
     [string]$DotnetExe = "C:\Users\HShiz\AppData\Local\Microsoft\dotnet-sdk10\dotnet.exe"
 )
@@ -103,9 +103,10 @@ $manifest = [ordered]@{
     publishedAt = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ssK")
     releasePageUrl = "https://github.com/HSzkuu/OhiBoard/releases/tag/$tag"
     notes = @"
-• 修复检查更新时部分 CDN 边缘缓存延迟与 UTF-8 BOM 导致的版本检测滞后问题
-• 优化国内镜像默认优先级（gh-proxy.com / ghproxy.net 实时源优先于静态 CDN）并严格尊重「GitHub 直连」选择
-• 包含 v1.11.00 全部原生 D3D11/Direct2D 1.1 GPU 引擎、32 笔分桶缓存与 Win10 2019 兼容升级
+• 性能与稳定性专项大版本（Phase 0–3 落地）：全面优化书写延迟、大板书擦除、异步自动保存与低刷新率设备体验
+• 异步不可变快照保存 + 原子修订号：5000 笔大型板书自动保存 UI 阻塞降至 0.12ms，书写期间自动避让并修复贴图移动/缩放/图层变更漏存；板书文件库全面异步化 + LRU 缩略图缓存 + meta.json 秒读
+• 世界坐标空间哈希网格 + 连续扫掠局部橡皮擦：5000 笔板书擦除 P95 仅 0.33ms，杜绝快速擦除漏擦并保留原始压感与纹理；超长笔迹抬笔 O(1) 分段复用无卡顿
+• 30Hz–240Hz+ 全刷新率连续自适应：完整支持 29.97/30Hz 投影仪、HDMI 1.4 4K@30Hz 及多屏异刷新率动态切换，新增零开销性能监控与性能报告导出
 "@
     setup = Build-AssetEntry $setupDst
     portable = Build-AssetEntry $portableZip

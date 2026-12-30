@@ -62,6 +62,24 @@ public sealed class StrokeItem
     public int TextureSeed { get; set; } = Random.Shared.Next(1, 100000);
     public List<StrokePoint> Points { get; } = new();
 
+    internal StrokePoint[]? FrozenSnapshotPoints;
+    internal int FrozenSnapshotCount;
+    internal int SpatialQueryStamp;
+
+    public StrokePoint[] GetOrCreateSnapshotPoints()
+    {
+        int n = Points.Count;
+        if (FrozenSnapshotPoints != null && FrozenSnapshotCount == n)
+        {
+            return FrozenSnapshotPoints;
+        }
+        var arr = new StrokePoint[n];
+        Points.CopyTo(arr);
+        FrozenSnapshotPoints = arr;
+        FrozenSnapshotCount = n;
+        return arr;
+    }
+
     public Rect Bounds { get; private set; } = Rect.Empty;
     public StreamGeometry? CachedGeometry { get; set; }
 
@@ -138,6 +156,119 @@ public sealed class StrokeItem
         return false;
     }
 
+    public bool HitTestSegment(Point segA, Point segB, double radius)
+    {
+        if (Points.Count == 0) return false;
+        double effR = radius + BaseThickness * 0.5;
+        double minX = Math.Min(segA.X, segB.X) - effR;
+        double maxX = Math.Max(segA.X, segB.X) + effR;
+        double minY = Math.Min(segA.Y, segB.Y) - effR;
+        double maxY = Math.Max(segA.Y, segB.Y) + effR;
+        if (Bounds.IsEmpty) RecomputeBounds();
+        if (Bounds.Right < minX || Bounds.Left > maxX || Bounds.Bottom < minY || Bounds.Top > maxY) return false;
+
+        double rSq = effR * effR;
+        if (ShapeKind == BoardTool.Rectangle && Points.Count >= 2)
+        {
+            Rect r = new Rect(new Point(Points[0].X, Points[0].Y), new Point(Points[^1].X, Points[^1].Y));
+            Point tl = r.TopLeft, tr = r.TopRight, br = r.BottomRight, bl = r.BottomLeft;
+            return SegmentToSegmentDistSq(segA, segB, tl, tr) <= rSq
+                || SegmentToSegmentDistSq(segA, segB, tr, br) <= rSq
+                || SegmentToSegmentDistSq(segA, segB, br, bl) <= rSq
+                || SegmentToSegmentDistSq(segA, segB, bl, tl) <= rSq;
+        }
+        if (ShapeKind == BoardTool.Ellipse && Points.Count >= 2)
+        {
+            var a = Points[0];
+            var b = Points[^1];
+            double cx = (a.X + b.X) * 0.5;
+            double cy = (a.Y + b.Y) * 0.5;
+            double rx = Math.Abs(b.X - a.X) * 0.5;
+            double ry = Math.Abs(b.Y - a.Y) * 0.5;
+            const int segs = 36;
+            Point prev = new Point(cx + rx, cy);
+            for (int i = 1; i <= segs; i++)
+            {
+                double ang = 2.0 * Math.PI * i / segs;
+                Point cur = new Point(cx + rx * Math.Cos(ang), cy + ry * Math.Sin(ang));
+                if (SegmentToSegmentDistSq(segA, segB, prev, cur) <= rSq) return true;
+                prev = cur;
+            }
+            return false;
+        }
+        if (Points.Count == 1)
+        {
+            return DistToSegmentSq(new Point(Points[0].X, Points[0].Y), segA, segB) <= rSq;
+        }
+
+        for (int i = 0; i < Points.Count - 1; i++)
+        {
+            Point p0 = new Point(Points[i].X, Points[i].Y);
+            Point p1 = new Point(Points[i + 1].X, Points[i + 1].Y);
+            // Fast per-segment AABB reject before exact segment-segment distance
+            if (Math.Max(p0.X, p1.X) < minX || Math.Min(p0.X, p1.X) > maxX ||
+                Math.Max(p0.Y, p1.Y) < minY || Math.Min(p0.Y, p1.Y) > maxY)
+            {
+                continue;
+            }
+            if (SegmentToSegmentDistSq(segA, segB, p0, p1) <= rSq) return true;
+        }
+        return false;
+    }
+
+    public static double PointToSegmentDistSq(Point p, Point a, Point b) => DistToSegmentSq(p, a, b);
+
+    public static double SegmentToSegmentDistSq(Point p1, Point q1, Point p2, Point q2)
+    {
+        double d1x = q1.X - p1.X, d1y = q1.Y - p1.Y;
+        double d2x = q2.X - p2.X, d2y = q2.Y - p2.Y;
+        double rx = p1.X - p2.X, ry = p1.Y - p2.Y;
+        double a = d1x * d1x + d1y * d1y;
+        double e = d2x * d2x + d2y * d2y;
+        double f = d2x * rx + d2y * ry;
+
+        double s, t;
+        if (a <= 1e-9 && e <= 1e-9)
+        {
+            return rx * rx + ry * ry;
+        }
+        if (a <= 1e-9)
+        {
+            s = 0.0;
+            t = Math.Clamp(f / e, 0.0, 1.0);
+        }
+        else
+        {
+            double c = d1x * rx + d1y * ry;
+            if (e <= 1e-9)
+            {
+                t = 0.0;
+                s = Math.Clamp(-c / a, 0.0, 1.0);
+            }
+            else
+            {
+                double b = d1x * d2x + d1y * d2y;
+                double denom = a * e - b * b;
+                s = denom > 1e-9 ? Math.Clamp((b * f - c * e) / denom, 0.0, 1.0) : 0.0;
+                t = (b * s + f) / e;
+                if (t < 0.0)
+                {
+                    t = 0.0;
+                    s = Math.Clamp(-c / a, 0.0, 1.0);
+                }
+                else if (t > 1.0)
+                {
+                    t = 1.0;
+                    s = Math.Clamp((b - c) / a, 0.0, 1.0);
+                }
+            }
+        }
+
+        double cx = (p1.X + d1x * s) - (p2.X + d2x * t);
+        double cy = (p1.Y + d1y * s) - (p2.Y + d2y * t);
+        return cx * cx + cy * cy;
+    }
+
     private static double DistToSegmentSq(Point p, Point a, Point b)
     {
         double vx = b.X - a.X;
@@ -164,6 +295,10 @@ public sealed class BoardImageItem
     public double RotationDegrees { get; set; }
 
     public bool IsAboveStrokes { get; set; } = false;
+
+    // Cached lossless PNG bytes so moving/rotating an image or repeated auto-saves never re-encode the same photo!
+    internal byte[]? CachedPngBytes;
+    internal BitmapSource? CachedPngOwner;
 
     public BoardImageItem(BitmapSource image, double x, double y, double width, double height)
     {
@@ -303,8 +438,13 @@ public sealed class RemoveImageAction : IBoardUndoAction
 public sealed class BoardPage
 {
     public Guid Id { get; } = Guid.NewGuid();
+    public long Revision { get; private set; }
+    internal long CachedSnapshotRevision = -1;
+    internal object? CachedPageSnapshot;
     public Color BackgroundColor { get; set; } = (Color)ColorConverter.ConvertFromString("#1B4332");
     public BackgroundPattern Pattern { get; set; } = BackgroundPattern.None;
+
+    public void Touch() => Revision++;
 
     // Infinite canvas camera transform: screen = world * Zoom + (OffsetX, OffsetY)
     public double OffsetX { get; set; } = 0;

@@ -33,11 +33,11 @@ This document defines mandatory engineering, UX, and architecture rules for all 
 
 - **Never assume 4K or 60Hz.** Optimize for every configuration:
   - Resolutions: `720p / 768p / 1080p / 1440p / 4K` and all DPI scales (`100%–200%+`).
-  - Refresh rates: `60Hz / 75Hz / 120Hz / 144Hz / 165Hz / 240Hz+`.
+  - Refresh rates: **`30Hz–240Hz+` continuous adaptation** (including `29.97Hz / 30Hz / 50Hz / 59.94Hz / 60Hz / 75Hz / 90Hz / 120Hz / 144Hz / 165Hz / 240Hz+`, HDMI 1.4 4K@30Hz, projectors, and mixed multi-monitor setups like 60Hz primary + 30Hz extended). Never clamp display Hz up to 60Hz, and never demote PC performance tier just because a monitor runs at 30Hz.
   - Hardware: low-power dual/quad-core CPUs (Celeron/Pentium/Athlon/old i3), mainstream Intel/AMD iGPUs, and discrete NVIDIA / AMD Radeon / Intel Arc GPUs, plus software renderer fallback.
 - **Never lock WPF transition animations to 60 FPS**:
-  - `App.xaml.cs` overrides `Timeline.DesiredFrameRateProperty` using the monitor's native `EnumDisplaySettings` refresh rate.
-  - Individual animations (`ShowCameraStage` / `HideCameraStage`) must follow native refresh rate.
+  - `App.xaml.cs` overrides `Timeline.DesiredFrameRateProperty` using the monitor's native `EnumDisplaySettings` refresh rate (`[24, 360]`).
+  - Individual animations (`ShowCameraStage` / `HideCameraStage`) follow the window's active monitor refresh rate (`MonitorFromWindow`) and remain time-driven so 30Hz displays maintain exact animation duration.
 - **6-Stage Real-Algorithm Benchmark (`OhiBoardBenchmarkEngine`)**:
   - Evaluates (1) Live Ink 1-Euro + Bezier hot path, (2) 500-stroke vector build + partial eraser sweep, (3) Real DirectX GPU `RenderCapability.Tier` + live `CompositionTarget` compositing + DXGI adapter, (4) Camera frame copy + tile motion + Laplacian focus, (5) `PaperAutoFitDetector` vision, and (6) Multi-core compute + `.ohib` ZIP compression.
 

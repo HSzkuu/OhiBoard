@@ -111,8 +111,91 @@ public sealed record SystemHardwareProfile(
 public static class SystemPerformanceProfiler
 {
     private static readonly Lazy<SystemHardwareProfile> CachedProfile = new(DetectCore);
+    private static volatile DisplayEnvironmentInfo? _activeDisplayOverride;
 
     public static SystemHardwareProfile Current => CachedProfile.Value;
+
+    /// <summary>
+    /// Live display environment of the monitor currently hosting the OhiBoard window
+    /// (supports 30Hz–240Hz+, multi-monitor mixed Hz, projector hot-plug &amp; display changes).
+    /// </summary>
+    public static DisplayEnvironmentInfo ActiveDisplay => _activeDisplayOverride ?? Current.Display;
+
+    /// <summary>
+    /// Refreshes ActiveDisplay for the given window handle (returns true if resolution, Hz, or DPI changed).
+    /// </summary>
+    public static bool RefreshActiveDisplay(IntPtr hwnd)
+    {
+        var prev = ActiveDisplay;
+        var next = hwnd != IntPtr.Zero ? DetectDisplayForWindow(hwnd) : DetectPrimaryDisplay();
+        _activeDisplayOverride = next;
+        return prev.PhysicalWidth != next.PhysicalWidth
+            || prev.PhysicalHeight != next.PhysicalHeight
+            || prev.RefreshRateHz != next.RefreshRateHz
+            || Math.Abs(prev.DpiScale - next.DpiScale) > 0.01;
+    }
+
+    /// <summary>
+    /// Continuous refresh-rate &amp; CPU-aware live ink flush interval (30Hz–240Hz+ — never hardcodes fixed tiers,
+    /// decouples high-Hz touch sampling from low-Hz displays, and never demotes PC tier just because screen is 30Hz!).
+    /// </summary>
+    public static double ComputeLiveInkFlushIntervalMs(int refreshRateHz, PerformanceTier tier, int logicalCores, bool isSoftwareGpu)
+    {
+        int hz = Math.Clamp(refreshRateHz, 24, 540);
+        double baseMs;
+        if (hz <= 35)
+        {
+            // 29.97Hz / 30Hz: decouple 120–240Hz touch sampling from 33.33ms VSync; coalesce redraws while keeping tip ultra-fresh
+            baseMs = 4.5;
+        }
+        else if (hz <= 55)
+        {
+            // 35..55Hz (e.g., 50Hz PAL/projector): linear 4.5 -> 4.2ms
+            baseMs = 4.5 - (hz - 35.0) * (0.3 / 20.0);
+        }
+        else if (hz <= 65)
+        {
+            // 59.94Hz / 60Hz
+            baseMs = 4.0;
+        }
+        else if (hz <= 75)
+        {
+            // 65..75Hz: 4.0 -> 3.5ms
+            baseMs = 4.0 - (hz - 65.0) * (0.5 / 10.0);
+        }
+        else if (hz <= 90)
+        {
+            // 75..90Hz: 3.5 -> 3.0ms
+            baseMs = 3.5 - (hz - 75.0) * (0.5 / 15.0);
+        }
+        else if (hz <= 120)
+        {
+            // 90..120Hz: 3.0 -> 2.5ms
+            baseMs = 3.0 - (hz - 90.0) * (0.5 / 30.0);
+        }
+        else if (hz <= 144)
+        {
+            // 120..144Hz: 2.5 -> 2.0ms
+            baseMs = 2.5 - (hz - 120.0) * (0.5 / 24.0);
+        }
+        else if (hz <= 165)
+        {
+            // 144..165Hz: 2.0 -> 1.8ms
+            baseMs = 2.0 - (hz - 144.0) * (0.2 / 21.0);
+        }
+        else
+        {
+            // 165..240Hz+: 1.8 -> 1.5ms (floor 1.4ms)
+            baseMs = Math.Clamp(1.8 - (hz - 165.0) * (0.3 / 75.0), 1.4, 1.8);
+        }
+
+        if (tier == PerformanceTier.UltraLight && (logicalCores <= 4 || isSoftwareGpu))
+        {
+            baseMs = Math.Min(5.5, baseMs + 1.0);
+        }
+
+        return Math.Round(baseMs, 2);
+    }
 
     /// <summary>
     /// Resolves the active tuning plan given user's PerformanceMode override ("Auto", "UltraLight", "Balanced", "HighPerformance", "Extreme", "Custom").
@@ -128,7 +211,7 @@ public static class SystemPerformanceProfiler
             _ => prof.DetectedTier
         };
 
-        return BuildTuningPlan(effective, prof.PrimaryGpu, prof.LogicalCores, prof.TotalRamGb, prof.Display,
+        return BuildTuningPlan(effective, prof.PrimaryGpu, prof.LogicalCores, prof.TotalRamGb, ActiveDisplay,
             isExtreme: string.Equals(performanceMode, "Extreme", StringComparison.OrdinalIgnoreCase));
     }
 
@@ -340,18 +423,13 @@ public static class SystemPerformanceProfiler
     {
         bool strongDiscrete = (gpu.IsDiscrete && gpu.DedicatedVramMb >= 3072 && !gpu.IsSoftware) || isExtreme;
         bool hasRealGpu = !gpu.IsSoftware && gpu.Vendor != GpuVendor.Unknown;
-        int hz = Math.Clamp(display.RefreshRateHz, 60, 360);
+        int hz = Math.Clamp(display.RefreshRateHz, 24, 360);
         int longEdge = Math.Max(display.PhysicalWidth, display.PhysicalHeight);
         bool isLowResDisplay = display.PhysicalHeight <= 900;   // 720p / 768p / 900p
         bool isHighResDisplay = display.PhysicalHeight >= 1400; // 2K / 1440p / 4K
 
-        // Refresh-rate & CPU-aware live ink flush interval:
-        // - High-Hz monitors (>=120Hz) on capable CPUs flush up to ~400Hz (2.5ms) for native high-Hz pen tracking!
-        // - Standard 60~90Hz screens flush at 4.0ms (~250Hz)
-        // - Weak dual/quad-core UltraLight CPUs use 5.5ms to prevent UI dispatcher saturation
-        double flushMs = (tier == PerformanceTier.UltraLight && (cores <= 4 || gpu.IsSoftware))
-            ? 5.5
-            : (hz >= 120 ? 2.5 : 4.0);
+        // Continuous 30Hz–240Hz+ & CPU-aware live ink flush interval (never demotes PC tier due to 30Hz monitor!)
+        double flushMs = ComputeLiveInkFlushIntervalMs(hz, tier, cores, gpu.IsSoftware);
 
         // Display-aware GPU texture cache budget (never waste 4K VRAM on a 1080p/768p screen, and scale cleanly up to 4K!)
         double ultraLightTex = gpu.IsSoftware ? 1600.0 : (isLowResDisplay ? 1600.0 : 2048.0);
@@ -723,6 +801,74 @@ public static class SystemPerformanceProfiler
         public ulong ullAvailExtendedVirtual;
     }
 
+    public static DisplayEnvironmentInfo DetectDisplayForWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return DetectPrimaryDisplay();
+        try
+        {
+            IntPtr hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if (hMon != IntPtr.Zero)
+            {
+                var mi = new MONITORINFOEX { cbSize = Marshal.SizeOf<MONITORINFOEX>() };
+                if (GetMonitorInfo(hMon, ref mi) && !string.IsNullOrWhiteSpace(mi.szDevice))
+                {
+                    int w = Math.Max(1, mi.rcMonitor.Right - mi.rcMonitor.Left);
+                    int h = Math.Max(1, mi.rcMonitor.Bottom - mi.rcMonitor.Top);
+                    int hz = 60;
+                    double dpiScale = 1.0;
+
+                    var dm = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
+                    if (EnumDisplaySettings(mi.szDevice, ENUM_CURRENT_SETTINGS, ref dm))
+                    {
+                        if (dm.dmPelsWidth > 0 && dm.dmPelsHeight > 0)
+                        {
+                            w = dm.dmPelsWidth;
+                            h = dm.dmPelsHeight;
+                        }
+                        if (dm.dmDisplayFrequency >= 24 && dm.dmDisplayFrequency <= 540)
+                        {
+                            hz = dm.dmDisplayFrequency;
+                        }
+                    }
+
+                    try
+                    {
+                        if (GetDpiForMonitor(hMon, MDT_EFFECTIVE_DPI, out uint dpiX, out _) == 0 && dpiX >= 72 && dpiX <= 480)
+                        {
+                            dpiScale = dpiX / 96.0;
+                        }
+                        else
+                        {
+                            uint sysDpi = GetDpiForSystem();
+                            if (sysDpi >= 72 && sysDpi <= 480) dpiScale = sysDpi / 96.0;
+                        }
+                    }
+                    catch
+                    {
+                        try
+                        {
+                            uint sysDpi = GetDpiForSystem();
+                            if (sysDpi >= 72 && sysDpi <= 480) dpiScale = sysDpi / 96.0;
+                        }
+                        catch { }
+                    }
+
+                    return new DisplayEnvironmentInfo(w, h, Math.Clamp(hz, 24, 540), dpiScale);
+                }
+            }
+        }
+        catch { }
+
+        return DetectPrimaryDisplay();
+    }
+
+    public static IntPtr GetMonitorHandleForWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return IntPtr.Zero;
+        try { return MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST); }
+        catch { return IntPtr.Zero; }
+    }
+
     private static DisplayEnvironmentInfo DetectPrimaryDisplay()
     {
         int w = 1920, h = 1080, hz = 60;
@@ -737,7 +883,7 @@ public static class SystemPerformanceProfiler
                     w = dm.dmPelsWidth;
                     h = dm.dmPelsHeight;
                 }
-                if (dm.dmDisplayFrequency >= 30 && dm.dmDisplayFrequency <= 540)
+                if (dm.dmDisplayFrequency >= 24 && dm.dmDisplayFrequency <= 540)
                 {
                     hz = dm.dmDisplayFrequency;
                 }
@@ -752,10 +898,42 @@ public static class SystemPerformanceProfiler
         }
         catch { }
 
-        return new DisplayEnvironmentInfo(w, h, Math.Max(60, hz), dpiScale);
+        // Support 29.97/30Hz..240Hz+ natively — NEVER clamp 30Hz/50Hz up to 60Hz!
+        return new DisplayEnvironmentInfo(w, h, Math.Clamp(hz, 24, 540), dpiScale);
     }
 
     private const int ENUM_CURRENT_SETTINGS = -1;
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+    private const int MDT_EFFECTIVE_DPI = 0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT_WIN32
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MONITORINFOEX
+    {
+        public int cbSize;
+        public RECT_WIN32 rcMonitor;
+        public RECT_WIN32 rcWork;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string szDevice;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFOEX lpmi);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct DEVMODE

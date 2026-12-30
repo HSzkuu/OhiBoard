@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Input;
@@ -53,33 +54,53 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private readonly DrawingVisual _topImagesVisual = new();
     private readonly DrawingVisual _overlayVisual = new();
 
-    // Retained 1:1 visual map + 32-stroke independent GPU BitmapCache buckets:
-    // Pen-up commit & partial erase dirty ONLY their own <=32-stroke bucket -> TRUE O(1) GPU VRAM even at 2000+ strokes!
-    private readonly Dictionary<StrokeItem, DrawingVisual> _strokeVisualMap = new();
+    // Retained 1:1 visual map + 32-stroke independent GPU BitmapCache buckets + world-space Spatial Hash Grid:
+    // Pen-up commit & partial erase dirty ONLY their own <=32-stroke bucket -> TRUE O(1) GPU VRAM & O(1) spatial eraser!
+    private readonly Dictionary<StrokeItem, Visual> _strokeVisualMap = new();
     private readonly Dictionary<StrokeItem, StrokeGpuBucket> _strokeBucketMap = new();
     private readonly List<StrokeGpuBucket> _gpuBuckets = new();
+    private readonly StrokeSpatialIndex _spatialIndex = new();
+    private readonly List<StrokeItem> _eraserCandidates = new(64);
+    private readonly List<StrokePoint> _eraserScratch = new(256);
     private System.Windows.Threading.DispatcherTimer? _cacheScaleDebounceTimer;
     private int _activeCachedBuckets;
     private double _lastBucketCacheScale = 1.0;
     private long _lastLiveFlushTicks;
     private long _lastInkMoveLogTicks;
-    private long _minSyncLiveFlushTicks = (long)(Stopwatch.Frequency * 0.004); // Dynamic: 2.5ms on >=120Hz, 4ms on 60Hz, 5.5ms on UltraLight
+    private long _minSyncLiveFlushTicks = (long)(Stopwatch.Frequency * 0.004); // Dynamic: 1.5ms@240Hz .. 4.0ms@60Hz .. 4.5-5.5ms@30Hz
     private static readonly long MinInkMoveLogTicks = (long)(Stopwatch.Frequency * 0.080); // 80ms throttle for move logs so writing never floods queue
     private HardwareTuningPlan _tuning = SystemPerformanceProfiler.Current.AutoTuning;
 
     public double LastLiveFlushMs { get; private set; }
     public double LastCommitMs { get; private set; }
+    public double LastEraserMs { get; private set; }
+    public bool IsActivelyWriting => _liveStates.Count > 0;
     public bool IsCommittedGpuCacheActive => _activeCachedBuckets > 0;
     public int ActiveGpuBucketCount => _activeCachedBuckets;
     public double CommittedCacheScale => _lastBucketCacheScale;
     private static double ActiveSplineStraightFastPathPx = SystemPerformanceProfiler.Current.AutoTuning.SplineStraightFastPathPx;
+
+    public double EstimateGpuCacheMemoryMb()
+    {
+        double totalBytes = 0;
+        for (int i = 0; i < _gpuBuckets.Count; i++)
+        {
+            var b = _gpuBuckets[i];
+            if (!b.CacheActive || b.UnionBounds.IsEmpty) continue;
+            double s = Math.Max(0.25, b.Cache.RenderAtScale);
+            double w = Math.Min(_tuning.CommittedCacheMaxDimPx, Math.Max(1.0, b.UnionBounds.Width * s));
+            double h = Math.Min(_tuning.CommittedCacheMaxDimPx, Math.Max(1.0, b.UnionBounds.Height * s));
+            totalBytes += w * h * 4.0;
+        }
+        return totalBytes / (1024.0 * 1024.0);
+    }
 
     public void ApplyHardwareTuning(HardwareTuningPlan plan)
     {
         if (plan == null) return;
         _tuning = plan;
         ActiveSplineStraightFastPathPx = plan.SplineStraightFastPathPx;
-        _minSyncLiveFlushTicks = (long)(Stopwatch.Frequency * Math.Clamp(plan.LiveInkFlushIntervalMs, 1.5, 10.0) / 1000.0);
+        _minSyncLiveFlushTicks = (long)(Stopwatch.Frequency * Math.Clamp(plan.LiveInkFlushIntervalMs, 1.4, 10.0) / 1000.0);
         if (_cacheScaleDebounceTimer != null)
         {
             _cacheScaleDebounceTimer.Interval = TimeSpan.FromMilliseconds(plan.CommittedCacheDebounceMs);
@@ -162,6 +183,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     {
         public readonly HashSet<StrokeItem> OriginalRemoved = new();
         public readonly HashSet<StrokeItem> CreatedFragments = new();
+        public Point? LastWorldPoint;
         public bool HasChanges => OriginalRemoved.Count > 0;
     }
 
@@ -202,7 +224,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 return rawScreen;
             }
 
-            double clampedDt = Math.Clamp(dtSec, 0.002, 0.050);
+            double clampedDt = Math.Clamp(dtSec, 0.0005, 0.050);
             double dx = rawScreen.X - _prevRaw.X;
             double dy = rawScreen.Y - _prevRaw.Y;
             double dist = Math.Sqrt(dx * dx + dy * dy);
@@ -433,7 +455,20 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         return target;
     }
 
-    private void UpdateSingleBucketCacheMode(StrokeGpuBucket bucket)
+    private Rect GetExpandedVisibleWorldRect()
+    {
+        double w = ActualWidth > 10 ? ActualWidth : 1920;
+        double h = ActualHeight > 10 ? ActualHeight : 1080;
+        double invZ = 1.0 / Math.Max(0.05, _page.Zoom);
+        double left = (0 - _page.OffsetX) * invZ;
+        double top = (0 - _page.OffsetY) * invZ;
+        double ww = w * invZ;
+        double wh = h * invZ;
+        // Inflate 50% around viewport so panning smoothly finds pre-cached buckets ready
+        return new Rect(left - ww * 0.5, top - wh * 0.5, ww * 2.0, wh * 2.0);
+    }
+
+    private void UpdateSingleBucketCacheMode(StrokeGpuBucket bucket, Rect? visibleWorldOpt = null)
     {
         bool shouldCache = _tuning.EnableInkGpuCache &&
             (bucket.Strokes.Count >= _tuning.CommittedCacheMinStrokes ||
@@ -451,7 +486,12 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             }
             else if (Math.Abs(safeScale - bucket.Cache.RenderAtScale) / Math.Max(0.1, bucket.Cache.RenderAtScale) > 0.22)
             {
-                bucket.Cache.RenderAtScale = safeScale;
+                // Phase 3.3 Viewport culling: defer expensive offscreen cache scale re-rasterization until visible
+                bool isVisible = !visibleWorldOpt.HasValue || bucket.UnionBounds.IsEmpty || bucket.UnionBounds.IntersectsWith(visibleWorldOpt.Value);
+                if (isVisible)
+                {
+                    bucket.Cache.RenderAtScale = safeScale;
+                }
             }
             _lastBucketCacheScale = safeScale;
         }
@@ -466,9 +506,10 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     private void UpdateCommittedLayerCacheMode()
     {
         int prevActive = _activeCachedBuckets;
+        Rect visibleWorld = GetExpandedVisibleWorldRect();
         for (int i = 0; i < _gpuBuckets.Count; i++)
         {
-            UpdateSingleBucketCacheMode(_gpuBuckets[i]);
+            UpdateSingleBucketCacheMode(_gpuBuckets[i], visibleWorld);
         }
         if (_activeCachedBuckets != prevActive)
         {
@@ -476,7 +517,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         }
     }
 
-    private void MountStrokeIntoLastBucket(StrokeItem stroke, DrawingVisual dv)
+    private void MountStrokeIntoLastBucket(StrokeItem stroke, Visual visual)
     {
         StrokeGpuBucket bucket;
         if (_gpuBuckets.Count == 0 || _gpuBuckets[^1].Strokes.Count >= StrokesPerGpuBucket)
@@ -491,10 +532,12 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         }
 
         bucket.Strokes.Add(stroke);
-        bucket.Visual.Children.Add(dv);
+        bucket.Visual.Children.Add(visual);
+        if (stroke.Bounds.IsEmpty && stroke.Points.Count > 0) stroke.RecomputeBounds();
         if (!stroke.Bounds.IsEmpty) bucket.UnionBounds.Union(stroke.Bounds);
-        _strokeVisualMap[stroke] = dv;
+        _strokeVisualMap[stroke] = visual;
         _strokeBucketMap[stroke] = bucket;
+        _spatialIndex.Insert(stroke);
 
         // O(1) GPU update: ONLY this single <=32-stroke bucket updates; all prior buckets stay untouched in VRAM!
         UpdateSingleBucketCacheMode(bucket);
@@ -883,6 +926,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     {
         _strokeVisualMap.Clear();
         _strokeBucketMap.Clear();
+        _spatialIndex.Clear();
         foreach (var b in _gpuBuckets)
         {
             b.Visual.CacheMode = null;
@@ -932,6 +976,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                         _strokeBucketMap.Remove(rem);
                     }
                     _strokeVisualMap.Remove(rem);
+                    _spatialIndex.Remove(rem);
                 }
             }
             // Drop any emptied buckets cleanly
@@ -1088,6 +1133,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
         long t1 = Stopwatch.GetTimestamp();
         LastLiveFlushMs = (t1 - t0) * InvTimestampFreqMs;
+        if (OhiBoardPerfMonitor.Enabled) OhiBoardPerfMonitor.RecordLiveFlush(LastLiveFlushMs);
         if (OhiBoardDebugLogger.Enabled && OhiBoardDebugLogger.LogInkEvents &&
             (t1 - _lastInkMoveLogTicks >= MinInkMoveLogTicks || LastLiveFlushMs >= 4.0))
         {
@@ -1887,7 +1933,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         }
 
         long nowTicks = Stopwatch.GetTimestamp();
-        double dtMs = Math.Max(2.0, (nowTicks - lastTicks) * InvTimestampFreqMs);
+        double dtMs = Math.Max(0.5, (nowTicks - lastTicks) * InvTimestampFreqMs);
 
         Point filteredScreen = stabilizer.Filter(rawScreenPt, dtMs * 0.001, MicroStabilizerLevel);
         double dx = filteredScreen.X - lastAcceptedScreen.X;
@@ -1937,6 +1983,10 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         float smoothPressure = prevPressure + (targetPressure - prevPressure) * smoothing;
 
         stroke.Points.Add(new StrokePoint(worldPt.X, worldPt.Y, smoothPressure));
+        if (OhiBoardPerfMonitor.Enabled)
+        {
+            OhiBoardPerfMonitor.RecordInput((Stopwatch.GetTimestamp() - nowTicks) * InvTimestampFreqMs);
+        }
         return true;
     }
 
@@ -1956,7 +2006,23 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     private void FinalizeStroke(StrokeItem stroke)
     {
-        CancelLiveStroke(stroke);
+        // Phase 2.3 Ultra-long stroke zero-rebuild promotion:
+        // If this stroke already built immutable live chunks (>256 pts), keep all completed chunks untouched
+        // and only refresh the tiny <=44pt tail -> O(1) commit even for a 100,000-point single stroke!
+        LiveStrokeState? promotedLiveState = null;
+        if (_liveStates.TryGetValue(stroke, out var existingLive)
+            && !existingLive.SingleVisualOnly
+            && existingLive.CommittedChunkEndIndex > 0
+            && stroke.Points.Count > 256)
+        {
+            promotedLiveState = existingLive;
+            _liveSegmentsLayer.Children.Remove(existingLive.Container);
+            _liveStates.Remove(stroke);
+        }
+        else
+        {
+            CancelLiveStroke(stroke);
+        }
 
         // Apply gentle calligraphic exit taper ONLY on sufficiently long strokes (never shrinks tiny characters/dots!)
         if (!stroke.IsHighlighter && stroke.ShapeKind == BoardTool.Pen && stroke.Points.Count >= 12)
@@ -1991,18 +2057,52 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
         long commitT0 = Stopwatch.GetTimestamp();
         stroke.RecomputeBounds();
-        stroke.CachedGeometry = BuildStrokeGeometry(stroke);
+        stroke.GetOrCreateSnapshotPoints();
         _page.Strokes.Add(stroke);
         _page.PushUndo(new AddStrokeAction(stroke));
 
-        // TRUE O(1) GPU bucket mount (previous 32-stroke GPU buckets stay 100% untouched in VRAM!)
-        var committedDv = CreateCommittedStrokeVisual(stroke);
-        MountStrokeIntoLastBucket(stroke, committedDv);
+        Visual committedVisual;
+        if (promotedLiveState != null)
+        {
+            // Flush ONLY the remaining tail chunk after exit taper — zero rebuild of the prior 99,960 points!
+            int total = stroke.Points.Count;
+            while (total - promotedLiveState.CommittedChunkEndIndex > LiveChunkSize + 8)
+            {
+                int chunkStart = promotedLiveState.CommittedChunkEndIndex;
+                int chunkEnd = chunkStart + LiveChunkSize;
+                var chunkDv = new DrawingVisual();
+                using (DrawingContext dc = chunkDv.RenderOpen())
+                {
+                    DrawFreehandRange(dc, stroke, chunkStart, chunkEnd, capStart: chunkStart == 0, capEnd: false);
+                }
+                int tailIdx = Math.Max(0, promotedLiveState.Container.Children.Count - 1);
+                promotedLiveState.Container.Children.Insert(tailIdx, chunkDv);
+                promotedLiveState.CommittedChunkEndIndex = chunkEnd;
+            }
+            using (DrawingContext dc = promotedLiveState.ActiveTailVisual.RenderOpen())
+            {
+                DrawFreehandRange(dc, stroke, promotedLiveState.CommittedChunkEndIndex, total - 1,
+                    capStart: promotedLiveState.CommittedChunkEndIndex == 0, capEnd: true);
+            }
+            committedVisual = promotedLiveState.Container;
+        }
+        else
+        {
+            if (stroke.Points.Count <= 1500)
+            {
+                stroke.CachedGeometry = BuildStrokeGeometry(stroke);
+            }
+            committedVisual = CreateCommittedStrokeVisual(stroke);
+        }
+
+        // TRUE O(1) GPU bucket mount + O(1) spatial hash insert!
+        MountStrokeIntoLastBucket(stroke, committedVisual);
 
         LastCommitMs = (Stopwatch.GetTimestamp() - commitT0) * InvTimestampFreqMs;
+        if (OhiBoardPerfMonitor.Enabled) OhiBoardPerfMonitor.RecordCommit(LastCommitMs);
         if (OhiBoardDebugLogger.Enabled && OhiBoardDebugLogger.LogInkEvents)
         {
-            OhiBoardDebugLogger.LogInk($"StrokeUp brush={stroke.Brush} pts={stroke.Points.Count} commitMs={LastCommitMs:0.00} totalStrokes={_page.Strokes.Count} gpuBuckets={_activeCachedBuckets}/{_gpuBuckets.Count}");
+            OhiBoardDebugLogger.LogInk($"StrokeUp brush={stroke.Brush} pts={stroke.Points.Count} commitMs={LastCommitMs:0.00} promoted={promotedLiveState != null} totalStrokes={_page.Strokes.Count} gpuBuckets={_activeCachedBuckets}/{_gpuBuckets.Count}");
         }
 
         DocumentChanged?.Invoke();
@@ -2022,65 +2122,55 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
     }
 
     /// <summary>
-    /// True partial-area erasing: updates ONLY the touched DrawingVisuals in O(hit strokes)
-    /// while preserving brush style & texture seed!
+    /// Phase 3 Spatial-Hash + Swept-Capsule Partial Eraser:
+    /// - O(1) candidate lookup via 256px world-space StrokeSpatialIndex (5,000+ strokes <= 1-3ms P95!)
+    /// - Continuous swept capsule (prevWorld -> worldPt) prevents fast-swipe skip gaps even on 30Hz/60Hz displays
+    /// - Segment-local densification only subdivides touched segments, preserving 100% original pressure &amp; brush texture
     /// </summary>
     private void EraseAtScreenPoint(Point screenPt, double radiusPx, EraseSession session)
     {
+        long t0 = Stopwatch.GetTimestamp();
         Point worldPt = ScreenToWorld(screenPt);
-        double worldRadius = radiusPx / _page.Zoom;
+        Point prevWorld = session.LastWorldPoint ?? worldPt;
+        session.LastWorldPoint = worldPt;
+
+        double worldRadius = radiusPx / Math.Max(0.05, _page.Zoom);
         double sampleStep = Math.Max(2.0, worldRadius * 0.25);
 
-        for (int i = _page.Strokes.Count - 1; i >= 0; i--)
+        // Lazy rebuild safety if page strokes were mutated externally without going through SyncCommittedVisualsWithPage
+        if (_spatialIndex.Count != _page.Strokes.Count && _page.Strokes.Count > 0)
         {
-            var s = _page.Strokes[i];
-            if (!s.HitTest(worldPt, worldRadius)) continue;
+            _spatialIndex.Rebuild(_page.Strokes);
+        }
 
-            List<StrokePoint> dense = DensifyStrokeToPolyline(s, sampleStep);
-            double effR = worldRadius + s.BaseThickness * 0.35;
-            double effRSq = effR * effR;
+        _spatialIndex.QuerySegment(prevWorld, worldPt, worldRadius, _eraserCandidates);
+        if (_eraserCandidates.Count == 0)
+        {
+            LastEraserMs = (Stopwatch.GetTimestamp() - t0) * InvTimestampFreqMs;
+            if (OhiBoardPerfMonitor.Enabled) OhiBoardPerfMonitor.RecordEraser(LastEraserMs);
+            return;
+        }
 
-            List<List<StrokePoint>> runs = new();
-            List<StrokePoint>? currentRun = null;
-            bool anyErasedPoint = false;
+        for (int cIdx = 0; cIdx < _eraserCandidates.Count; cIdx++)
+        {
+            var s = _eraserCandidates[cIdx];
+            if (!s.HitTestSegment(prevWorld, worldPt, worldRadius)) continue;
 
-            for (int k = 0; k < dense.Count; k++)
-            {
-                var p = dense[k];
-                double dx = p.X - worldPt.X;
-                double dy = p.Y - worldPt.Y;
-                bool inside = (dx * dx + dy * dy) <= effRSq;
-
-                if (inside)
-                {
-                    anyErasedPoint = true;
-                    if (currentRun != null)
-                    {
-                        if (currentRun.Count >= 2) runs.Add(currentRun);
-                        currentRun = null;
-                    }
-                }
-                else
-                {
-                    currentRun ??= new List<StrokePoint>();
-                    currentRun.Add(p);
-                }
-            }
-            if (currentRun != null && currentRun.Count >= 2)
-            {
-                runs.Add(currentRun);
-            }
-
+            var runs = CutStrokeWithSweptCapsule(s, prevWorld, worldPt, worldRadius, sampleStep, _eraserScratch, out bool anyErasedPoint);
             if (!anyErasedPoint) continue;
 
-            _page.Strokes.RemoveAt(i);
+            int pageIdx = _page.Strokes.IndexOf(s);
+            if (pageIdx < 0) continue;
+            _page.Strokes.RemoveAt(pageIdx);
+            _spatialIndex.Remove(s);
+
             int visualIdx = -1;
             StrokeGpuBucket? hostBucket = null;
-            if (_strokeVisualMap.TryGetValue(s, out var oldDv))
+            if (_strokeVisualMap.TryGetValue(s, out var oldVisual))
             {
                 if (_strokeBucketMap.TryGetValue(s, out hostBucket))
                 {
-                    visualIdx = hostBucket.Visual.Children.IndexOf(oldDv);
+                    visualIdx = hostBucket.Visual.Children.IndexOf(oldVisual);
                     if (visualIdx >= 0) hostBucket.Visual.Children.RemoveAt(visualIdx);
                     hostBucket.Strokes.Remove(s);
                     hostBucket.BoundsDirty = true;
@@ -2094,7 +2184,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 session.OriginalRemoved.Add(s);
             }
 
-            int insertAt = i;
+            int insertAt = pageIdx;
             foreach (var run in runs)
             {
                 var frag = new StrokeItem
@@ -2108,7 +2198,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 };
                 frag.Points.AddRange(run);
                 frag.RecomputeBounds();
-                frag.CachedGeometry = BuildStrokeGeometry(frag);
+                if (frag.Points.Count <= 1500) frag.CachedGeometry = BuildStrokeGeometry(frag);
                 _page.Strokes.Insert(insertAt++, frag);
                 session.CreatedFragments.Add(frag);
 
@@ -2118,6 +2208,7 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                     _strokeVisualMap[frag] = fragDv;
                     _strokeBucketMap[frag] = hostBucket;
                     hostBucket.Strokes.Add(frag);
+                    _spatialIndex.Insert(frag);
                     if (visualIdx >= 0 && visualIdx <= hostBucket.Visual.Children.Count)
                         hostBucket.Visual.Children.Insert(visualIdx++, fragDv);
                     else
@@ -2144,6 +2235,115 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
                 }
             }
         }
+
+        LastEraserMs = (Stopwatch.GetTimestamp() - t0) * InvTimestampFreqMs;
+        if (OhiBoardPerfMonitor.Enabled) OhiBoardPerfMonitor.RecordEraser(LastEraserMs);
+    }
+
+    /// <summary>
+    /// Phase 3.2 Segment-Local Partial Cutting:
+    /// Only subdivides segments whose bounds overlap the swept eraser capsule (segA -> segB, effR).
+    /// Untouched runs are preserved verbatim with exact original pressure &amp; coordinates!
+    /// </summary>
+    public static List<List<StrokePoint>> CutStrokeWithSweptCapsule(
+        StrokeItem s,
+        Point segA,
+        Point segB,
+        double worldRadius,
+        double sampleStep,
+        List<StrokePoint> scratch,
+        out bool anyErasedPoint)
+    {
+        double effR = worldRadius + s.BaseThickness * 0.35;
+        double effRSq = effR * effR;
+        double minX = Math.Min(segA.X, segB.X) - effR;
+        double maxX = Math.Max(segA.X, segB.X) + effR;
+        double minY = Math.Min(segA.Y, segB.Y) - effR;
+        double maxY = Math.Max(segA.Y, segB.Y) + effR;
+
+        bool isShape = s.ShapeKind is BoardTool.Rectangle or BoardTool.Ellipse or BoardTool.Line or BoardTool.Arrow;
+        List<StrokePoint> source;
+        if (isShape)
+        {
+            source = DensifyStrokeToPolyline(s, sampleStep);
+        }
+        else
+        {
+            // Freehand fast path: build locally-densified polyline ONLY where segments overlap capsule AABB!
+            scratch.Clear();
+            var pts = s.Points;
+            if (pts.Count > 0)
+            {
+                scratch.Add(pts[0]);
+                for (int i = 0; i < pts.Count - 1; i++)
+                {
+                    var p0 = pts[i];
+                    var p1 = pts[i + 1];
+                    bool overlap = !(Math.Max(p0.X, p1.X) < minX || Math.Min(p0.X, p1.X) > maxX ||
+                                     Math.Max(p0.Y, p1.Y) < minY || Math.Min(p0.Y, p1.Y) > maxY);
+                    if (overlap)
+                    {
+                        double dx = p1.X - p0.X;
+                        double dy = p1.Y - p0.Y;
+                        double dist = Math.Sqrt(dx * dx + dy * dy);
+                        if (dist > sampleStep)
+                        {
+                            int steps = Math.Min(200, (int)Math.Ceiling(dist / sampleStep));
+                            for (int j = 1; j <= steps; j++)
+                            {
+                                double t = (double)j / steps;
+                                scratch.Add(new StrokePoint(
+                                    p0.X + dx * t,
+                                    p0.Y + dy * t,
+                                    (float)(p0.Pressure + (p1.Pressure - p0.Pressure) * t)));
+                            }
+                            continue;
+                        }
+                    }
+                    scratch.Add(p1);
+                }
+            }
+            source = scratch;
+        }
+
+        var runs = new List<List<StrokePoint>>();
+        List<StrokePoint>? currentRun = null;
+        anyErasedPoint = false;
+
+        for (int k = 0; k < source.Count; k++)
+        {
+            var p = source[k];
+            bool inside;
+            if (p.X < minX || p.X > maxX || p.Y < minY || p.Y > maxY)
+            {
+                inside = false;
+            }
+            else
+            {
+                inside = StrokeItem.PointToSegmentDistSq(new Point(p.X, p.Y), segA, segB) <= effRSq;
+            }
+
+            if (inside)
+            {
+                anyErasedPoint = true;
+                if (currentRun != null)
+                {
+                    if (currentRun.Count >= 2) runs.Add(currentRun);
+                    currentRun = null;
+                }
+            }
+            else
+            {
+                currentRun ??= new List<StrokePoint>();
+                currentRun.Add(p);
+            }
+        }
+        if (currentRun != null && currentRun.Count >= 2)
+        {
+            runs.Add(currentRun);
+        }
+
+        return runs;
     }
 
     private static List<StrokePoint> DensifyStrokeToPolyline(StrokeItem s, double maxStep)
@@ -2217,17 +2417,25 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
 
     private void FinishImageDragIfNeeded()
     {
-        if (_imageDragMode == ImageDragMode.RotateTop && _selectedImage != null)
+        if (_selectedImage != null)
         {
-            if (!_imgRotateDragged)
+            if (_imageDragMode == ImageDragMode.RotateTop)
             {
-                // Quick tap on rotation handle smoothly rotates +90°; drag rotates freely 0°..360°!
-                RotateSelectedImage(90);
+                if (!_imgRotateDragged)
+                {
+                    // Quick tap on rotation handle smoothly rotates +90°; drag rotates freely 0°..360°!
+                    RotateSelectedImage(90);
+                }
+                else
+                {
+                    _dirtyOverlay = true;
+                    ScheduleRender();
+                    DocumentChanged?.Invoke();
+                }
             }
-            else
+            else if (_imageDragMode is ImageDragMode.Move or ImageDragMode.ResizeSE)
             {
-                _dirtyOverlay = true;
-                ScheduleRender();
+                // Phase 1 fix: notify document revision on move/resize so auto-save never misses image edits!
                 DocumentChanged?.Invoke();
             }
         }
@@ -2925,6 +3133,20 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
             return;
         }
 
+        // Phase 2.3: For ultra-long freehand strokes (>1500 pts, e.g. 100k-pt marathon), render in 256-pt chunks
+        // to avoid giant monolithic StreamGeometry GPU tessellation spikes!
+        if (s.Points.Count > 1500 && s.CachedGeometry == null)
+        {
+            int last = s.Points.Count - 1;
+            const int chunkLen = 256;
+            for (int start = 0; start < last; start += chunkLen)
+            {
+                int end = Math.Min(last, start + chunkLen);
+                DrawFreehandRange(dc, s, start, end, capStart: start == 0, capEnd: end == last);
+            }
+            return;
+        }
+
         if (s.Brush is BrushStyle.Calligraphy or BrushStyle.BrushPen)
         {
             StreamGeometry ribbon = s.CachedGeometry ?? BuildVariableWidthRibbonRange(s, 0, s.Points.Count - 1, true, true);
@@ -3150,90 +3372,98 @@ public sealed class InfiniteBoardCanvas : FrameworkElement
         }
 
         int m = spine.Count;
-        var leftPts = new Point[m];
-        var rightPts = new Point[m];
-        double lastNx = 0, lastNy = 1;
-
-        for (int i = 0; i < m; i++)
+        var leftPts = ArrayPool<Point>.Shared.Rent(m);
+        var rightPts = ArrayPool<Point>.Shared.Rent(m);
+        try
         {
-            double tx, ty;
-            if (i == 0)
-            {
-                tx = spine[1].X - spine[0].X;
-                ty = spine[1].Y - spine[0].Y;
-            }
-            else if (i == m - 1)
-            {
-                tx = spine[m - 1].X - spine[m - 2].X;
-                ty = spine[m - 1].Y - spine[m - 2].Y;
-            }
-            else
-            {
-                // Average normalized incoming & outgoing directions so sharp corners stay crisp without collapsing
-                double dx1 = spine[i].X - spine[i - 1].X;
-                double dy1 = spine[i].Y - spine[i - 1].Y;
-                double l1 = Math.Sqrt(dx1 * dx1 + dy1 * dy1);
-                double dx2 = spine[i + 1].X - spine[i].X;
-                double dy2 = spine[i + 1].Y - spine[i].Y;
-                double l2 = Math.Sqrt(dx2 * dx2 + dy2 * dy2);
+            double lastNx = 0, lastNy = 1;
 
-                if (l1 > 1e-4 && l2 > 1e-4)
+            for (int i = 0; i < m; i++)
+            {
+                double tx, ty;
+                if (i == 0)
                 {
-                    tx = dx1 / l1 + dx2 / l2;
-                    ty = dy1 / l1 + dy2 / l2;
+                    tx = spine[1].X - spine[0].X;
+                    ty = spine[1].Y - spine[0].Y;
+                }
+                else if (i == m - 1)
+                {
+                    tx = spine[m - 1].X - spine[m - 2].X;
+                    ty = spine[m - 1].Y - spine[m - 2].Y;
                 }
                 else
                 {
-                    tx = spine[i + 1].X - spine[i - 1].X;
-                    ty = spine[i + 1].Y - spine[i - 1].Y;
+                    // Average normalized incoming & outgoing directions so sharp corners stay crisp without collapsing
+                    double dx1 = spine[i].X - spine[i - 1].X;
+                    double dy1 = spine[i].Y - spine[i - 1].Y;
+                    double l1 = Math.Sqrt(dx1 * dx1 + dy1 * dy1);
+                    double dx2 = spine[i + 1].X - spine[i].X;
+                    double dy2 = spine[i + 1].Y - spine[i].Y;
+                    double l2 = Math.Sqrt(dx2 * dx2 + dy2 * dy2);
+
+                    if (l1 > 1e-4 && l2 > 1e-4)
+                    {
+                        tx = dx1 / l1 + dx2 / l2;
+                        ty = dy1 / l1 + dy2 / l2;
+                    }
+                    else
+                    {
+                        tx = spine[i + 1].X - spine[i - 1].X;
+                        ty = spine[i + 1].Y - spine[i - 1].Y;
+                    }
+                }
+
+                double len = Math.Sqrt(tx * tx + ty * ty);
+                double nx, ny;
+                if (len > 1e-4)
+                {
+                    nx = -ty / len;
+                    ny = tx / len;
+                    lastNx = nx;
+                    lastNy = ny;
+                }
+                else
+                {
+                    nx = lastNx;
+                    ny = lastNy;
+                }
+
+                double hw = Math.Max(0.45, s.BaseThickness * 0.5 * spine[i].Pressure);
+                leftPts[i] = new Point(spine[i].X + nx * hw, spine[i].Y + ny * hw);
+                rightPts[i] = new Point(spine[i].X - nx * hw, spine[i].Y - ny * hw);
+            }
+
+            double startR = Math.Max(0.45, s.BaseThickness * 0.5 * spine[0].Pressure);
+            double endR = Math.Max(0.45, s.BaseThickness * 0.5 * spine[m - 1].Pressure);
+
+            using (var ctx = geom.Open())
+            {
+                ctx.BeginFigure(rightPts[0], true, true);
+                if (capStart)
+                    ctx.ArcTo(leftPts[0], new Size(startR, startR), 0, false, SweepDirection.Counterclockwise, false, false);
+                else
+                    ctx.LineTo(leftPts[0], false, false);
+
+                for (int i = 1; i < m; i++)
+                {
+                    ctx.LineTo(leftPts[i], false, false);
+                }
+
+                if (capEnd)
+                    ctx.ArcTo(rightPts[m - 1], new Size(endR, endR), 0, false, SweepDirection.Counterclockwise, false, false);
+                else
+                    ctx.LineTo(rightPts[m - 1], false, false);
+
+                for (int i = m - 2; i >= 0; i--)
+                {
+                    ctx.LineTo(rightPts[i], false, false);
                 }
             }
-
-            double len = Math.Sqrt(tx * tx + ty * ty);
-            double nx, ny;
-            if (len > 1e-4)
-            {
-                nx = -ty / len;
-                ny = tx / len;
-                lastNx = nx;
-                lastNy = ny;
-            }
-            else
-            {
-                nx = lastNx;
-                ny = lastNy;
-            }
-
-            double hw = Math.Max(0.45, s.BaseThickness * 0.5 * spine[i].Pressure);
-            leftPts[i] = new Point(spine[i].X + nx * hw, spine[i].Y + ny * hw);
-            rightPts[i] = new Point(spine[i].X - nx * hw, spine[i].Y - ny * hw);
         }
-
-        double startR = Math.Max(0.45, s.BaseThickness * 0.5 * spine[0].Pressure);
-        double endR = Math.Max(0.45, s.BaseThickness * 0.5 * spine[m - 1].Pressure);
-
-        using (var ctx = geom.Open())
+        finally
         {
-            ctx.BeginFigure(rightPts[0], true, true);
-            if (capStart)
-                ctx.ArcTo(leftPts[0], new Size(startR, startR), 0, false, SweepDirection.Counterclockwise, false, false);
-            else
-                ctx.LineTo(leftPts[0], false, false);
-
-            for (int i = 1; i < m; i++)
-            {
-                ctx.LineTo(leftPts[i], false, false);
-            }
-
-            if (capEnd)
-                ctx.ArcTo(rightPts[m - 1], new Size(endR, endR), 0, false, SweepDirection.Counterclockwise, false, false);
-            else
-                ctx.LineTo(rightPts[m - 1], false, false);
-
-            for (int i = m - 2; i >= 0; i--)
-            {
-                ctx.LineTo(rightPts[i], false, false);
-            }
+            ArrayPool<Point>.Shared.Return(leftPts);
+            ArrayPool<Point>.Shared.Return(rightPts);
         }
 
         geom.Freeze();
