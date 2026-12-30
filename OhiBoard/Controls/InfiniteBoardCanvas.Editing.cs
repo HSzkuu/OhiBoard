@@ -302,7 +302,10 @@ public sealed partial class InfiniteBoardCanvas
 
             int pageIdx = _page.Strokes.IndexOf(s);
             if (pageIdx < 0) continue;
-            _page.Strokes.RemoveAt(pageIdx);
+            // O(1) swap-remove avoids shifting 10,000 stroke references on every erased hit!
+            int lastPageIdx = _page.Strokes.Count - 1;
+            if (pageIdx != lastPageIdx) _page.Strokes[pageIdx] = _page.Strokes[lastPageIdx];
+            _page.Strokes.RemoveAt(lastPageIdx);
             _spatialIndex.Remove(s);
 
             StrokeGpuBucket? hostBucket = null;
@@ -310,8 +313,17 @@ public sealed partial class InfiniteBoardCanvas
             {
                 if (_strokeBucketMap.TryGetValue(s, out hostBucket))
                 {
+                    // Suspend BitmapCache ONLY on this actively-erased 512x512 tile so WPF renders directly
+                    // to the GPU backbuffer instead of rebuilding an offscreen RenderTarget every frame!
+                    SuspendTileCacheDuringErase(hostBucket);
                     hostBucket.Visual.Children.Remove(oldVisual);
-                    hostBucket.Strokes.Remove(s);
+                    int bIdx = hostBucket.Strokes.IndexOf(s);
+                    if (bIdx >= 0)
+                    {
+                        int lastBIdx = hostBucket.Strokes.Count - 1;
+                        if (bIdx != lastBIdx) hostBucket.Strokes[bIdx] = hostBucket.Strokes[lastBIdx];
+                        hostBucket.Strokes.RemoveAt(lastBIdx);
+                    }
                     _strokeBucketMap.Remove(s);
                 }
                 _strokeVisualMap.Remove(s);
@@ -322,7 +334,6 @@ public sealed partial class InfiniteBoardCanvas
                 session.OriginalRemoved.Add(s);
             }
 
-            int insertAt = pageIdx;
             foreach (var run in runs)
             {
                 var frag = new StrokeItem
@@ -337,7 +348,7 @@ public sealed partial class InfiniteBoardCanvas
                 frag.Points.AddRange(run);
                 frag.RecomputeBounds();
                 if (frag.Points.Count <= 1500) frag.CachedGeometry = BuildStrokeGeometry(frag);
-                _page.Strokes.Insert(insertAt++, frag);
+                _page.Strokes.Add(frag);
                 session.CreatedFragments.Add(frag);
 
                 var fragDv = CreateCommittedStrokeVisual(frag);

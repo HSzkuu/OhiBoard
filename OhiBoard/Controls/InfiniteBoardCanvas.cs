@@ -28,8 +28,8 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 {
     private const int LiveChunkSize = 36;
     private int _strokesPerGpuBucket = 32;
-    private const double GpuTileSizeWorld = 1024.0;
-    private const double MaxSingleTileCacheDimPx = 1536.0;
+    private const double GpuTileSizeWorld = 512.0;
+    private const double MaxSingleTileCacheDimPx = 1024.0;
     private const int HotTailCapacity = 16;
 
     private sealed class StrokeGpuBucket
@@ -75,6 +75,8 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     private StrokeGpuBucket? _hotTailBucket;
     private readonly Queue<StrokeGpuBucket> _pendingScaleRefreshQueue = new();
     private bool _staggeredScaleRefreshScheduled;
+    private readonly HashSet<StrokeGpuBucket> _eraserDemotedBuckets = new();
+    private System.Windows.Threading.DispatcherTimer? _eraserRecacheTimer;
     private readonly StrokeSpatialIndex _spatialIndex = new();
     private readonly List<StrokeItem> _eraserCandidates = new(64);
     private readonly List<StrokePoint> _eraserScratch = new(256);
@@ -106,8 +108,8 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     private double GetEffectiveTileDimCap() => _tuning.EffectiveTier switch
     {
-        PerformanceTier.UltraLight => 1024.0,
-        PerformanceTier.Balanced => 1280.0,
+        PerformanceTier.UltraLight => 768.0,
+        PerformanceTier.Balanced => 896.0,
         _ => MaxSingleTileCacheDimPx
     };
 
@@ -563,7 +565,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     private void UpdateSingleBucketCacheMode(StrokeGpuBucket bucket, Rect? visibleWorldOpt = null, bool allowOffscreenPreCache = false)
     {
-        if (bucket.IsHotTail) return;
+        if (bucket.IsHotTail || _eraserDemotedBuckets.Contains(bucket)) return;
         bool isVisible = !visibleWorldOpt.HasValue || bucket.UnionBounds.IsEmpty || bucket.UnionBounds.IntersectsWith(visibleWorldOpt.Value);
         bool shouldCache = _tuning.EnableInkGpuCache && (isVisible || allowOffscreenPreCache) &&
             (bucket.Strokes.Count >= _tuning.CommittedCacheMinStrokes ||
@@ -720,8 +722,51 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         return ((long)tx << 32) | (uint)ty;
     }
 
+    /// <summary>
+    /// Temporarily suspends BitmapCache ONLY on the small 512x512 tile(s) actively being erased.
+    /// Prevents WPF MIL from re-allocating &amp; re-rasterizing an offscreen RenderTarget every single frame
+    /// while the user drags the eraser, then smoothly re-caches touched tiles 240ms after erasing stops!
+    /// </summary>
+    private void SuspendTileCacheDuringErase(StrokeGpuBucket bucket)
+    {
+        if (bucket.IsHotTail) return;
+        if (bucket.CacheActive)
+        {
+            bucket.Visual.CacheMode = null;
+            bucket.CacheActive = false;
+            _activeCachedBuckets = Math.Max(0, _activeCachedBuckets - 1);
+        }
+        _eraserDemotedBuckets.Add(bucket);
+
+        if (_eraserRecacheTimer == null)
+        {
+            _eraserRecacheTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(240)
+            };
+            _eraserRecacheTimer.Tick += (_, _) =>
+            {
+                _eraserRecacheTimer.Stop();
+                if (_eraserDemotedBuckets.Count == 0) return;
+                foreach (var b in _eraserDemotedBuckets)
+                {
+                    if (b.Strokes.Count > 0 && !b.IsHotTail)
+                    {
+                        b.BoundsDirty = true;
+                        _pendingScaleRefreshQueue.Enqueue(b);
+                    }
+                }
+                _eraserDemotedBuckets.Clear();
+                PumpStaggeredScaleRefresh();
+            };
+        }
+        _eraserRecacheTimer.Stop();
+        _eraserRecacheTimer.Start();
+    }
+
     private void RemoveEmptyBucket(StrokeGpuBucket bucket)
     {
+        _eraserDemotedBuckets.Remove(bucket);
         if (bucket.CacheActive) _activeCachedBuckets = Math.Max(0, _activeCachedBuckets - 1);
         bucket.Visual.CacheMode = null;
         bucket.CacheActive = false;
@@ -1512,6 +1557,8 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     private void ClearCommittedStrokeVisuals()
     {
+        _eraserRecacheTimer?.Stop();
+        _eraserDemotedBuckets.Clear();
         _pendingScaleRefreshQueue.Clear();
         _strokeVisualMap.Clear();
         _strokeBucketMap.Clear();
