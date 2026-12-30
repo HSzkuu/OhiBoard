@@ -184,4 +184,57 @@ public sealed class StrokeSpatialIndex
             }
         }
     }
+
+    /// <summary>
+    /// Queries all candidate strokes intersecting an arbitrary world-space rectangle (used by Direct2D GPU
+    /// dirty-rect eraser redraw, pan edge-strip fill, and viewport culling). Zero allocations when reusing results!
+    /// </summary>
+    public void QueryRect(Rect queryRect, List<StrokeItem> results)
+    {
+        results.Clear();
+        if (_spans.Count == 0 || queryRect.IsEmpty || queryRect.Width <= 0 || queryRect.Height <= 0) return;
+
+        int stamp = unchecked(++_queryStamp);
+        if (stamp == 0)
+        {
+            foreach (var s in _spans.Keys) s.SpatialQueryStamp = 0;
+            stamp = ++_queryStamp;
+        }
+
+        int minX = ToCell(queryRect.Left);
+        int maxX = ToCell(queryRect.Right);
+        int minY = ToCell(queryRect.Top);
+        int maxY = ToCell(queryRect.Bottom);
+
+        for (int gx = minX; gx <= maxX; gx++)
+        {
+            for (int gy = minY; gy <= maxY; gy++)
+            {
+                if (_cells.TryGetValue(PackCellKey(gx, gy), out var list))
+                {
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        var s = list[i];
+                        if (s.SpatialQueryStamp == stamp) continue;
+                        s.SpatialQueryStamp = stamp;
+                        if (!s.Bounds.IsEmpty && s.Bounds.IntersectsWith(queryRect))
+                        {
+                            results.Add(s);
+                        }
+                    }
+                }
+            }
+        }
+
+        for (int i = 0; i < _largeStrokes.Count; i++)
+        {
+            var s = _largeStrokes[i];
+            if (s.SpatialQueryStamp == stamp) continue;
+            s.SpatialQueryStamp = stamp;
+            if (!s.Bounds.IsEmpty && s.Bounds.IntersectsWith(queryRect))
+            {
+                results.Add(s);
+            }
+        }
+    }
 }

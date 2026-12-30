@@ -9,10 +9,10 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>OhiBoard</AssemblyName>
     <RootNamespace>OhiBoard</RootNamespace>
-    <Version>1.12.02-20261230</Version>
-    <AssemblyVersion>1.12.2.0</AssemblyVersion>
-    <FileVersion>1.12.2.0</FileVersion>
-    <InformationalVersion>1.12.02-20261230</InformationalVersion>
+    <Version>1.13.00-20261230</Version>
+    <AssemblyVersion>1.13.0.0</AssemblyVersion>
+    <FileVersion>1.13.0.0</FileVersion>
+    <InformationalVersion>1.13.00-20261230</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationIcon>Assets\OhiBoard.ico</ApplicationIcon>
     <PublishSingleFile>false</PublishSingleFile>

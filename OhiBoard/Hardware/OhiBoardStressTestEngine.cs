@@ -65,7 +65,8 @@ public sealed record StressGlobalTelemetry(
     double DwmVsyncFps = 0,
     double DwmVsyncMs = 0,
     string PerformanceModeLabel = "",
-    int[]? FrameHistogramCounts = null);
+    int[]? FrameHistogramCounts = null,
+    string InkBackendLabel = "");
 
 public sealed record StressScenarioResult(
     int Index,
@@ -761,6 +762,10 @@ public static class OhiBoardStressTestEngine
         }
         sb.AppendLine($"| 系统与运行时 | {Environment.OSVersion} · .NET `{Environment.Version}` · 64 位进程 |");
         sb.AppendLine($"| 性能档位与渲染参数 | 档位 `{plan.ModeLabel}` · 每 GPU 分桶 `{plan.StrokesPerGpuBucket}` 笔 · 缓存上限 `{plan.CommittedCacheMaxDimPx:0}px` · 显存预算 `{plan.GpuCacheVramBudgetMb:0}MB` · 活笔同步间隔 `{plan.LiveInkFlushIntervalMs:0.0}ms` · 推荐展台 `{plan.RecommendedCamWidth}×{plan.RecommendedCamHeight}` |");
+        if (!string.IsNullOrWhiteSpace(gt?.InkBackendLabel))
+        {
+            sb.AppendLine($"| 当前白板画布引擎 | **{gt.InkBackendLabel}** |");
+        }
         sb.AppendLine();
 
         // =========================================================================

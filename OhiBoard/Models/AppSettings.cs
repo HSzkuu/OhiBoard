@@ -87,6 +87,7 @@ public sealed class AppSettings
 
     // Granular Runtime Performance Controls (auto-configured by benchmark, freely customizable!)
     public bool EnableInkGpuCache { get; set; } = true;
+    public string InkRenderBackend { get; set; } = "Auto"; // "Auto" (Direct2D 1.1 GPU优先) | "Direct2D" | "Wpf"
     public int InkCacheMaxTextureDim { get; set; } = 3072; // 1600 | 2048 | 2560 | 3072 | 3584 | 4096
     public int InkCacheMinStrokes { get; set; } = 8;       // 4 | 8 | 12 | 16 | 24
     public bool EnableLowLatencySyncInk { get; set; } = true;

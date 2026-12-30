@@ -33,6 +33,7 @@ public partial class MainWindow
         OhiBoardDebugLogger.Configure(_settings);
         OhiBoardPerfMonitor.SetEnabled(_settings.DebugShowPerfHud || _settings.EnableDebugLogging);
         var tuning = _perfScheduler.ApplyDegradation(SystemPerformanceProfiler.ResolveTuningPlan(_settings));
+        BoardCanvas.SetInkRenderBackend(_settings.InkRenderBackend);
         BoardCanvas.ApplyHardwareTuning(tuning);
         CameraStage.ApplyHardwareTuning(tuning);
         ConfigurePerfStatusHud(_settings.DebugShowPerfHud);
@@ -1166,7 +1167,6 @@ public partial class MainWindow
         try { _fullscreenReassertCts?.Cancel(); _fullscreenReassertCts?.Dispose(); } catch { }
         HighResFramePacer.Shutdown();
         OhiBoardDebugLogger.FlushAndStop();
-        NativeGpuContext.Instance.Dispose();
         if (!_silentUpdateLaunched && !string.IsNullOrEmpty(_pendingSilentUpdatePath))
         {
             UpdateService.LaunchSilentUpdateHandoff(_pendingSilentUpdatePath, _pendingSilentUpdateEdition, relaunchAfter: false, out _);
@@ -1174,7 +1174,9 @@ public partial class MainWindow
         }
         _ciBridge.Dispose();
         _uvcMonitor.Dispose();
+        BoardCanvas.DisposeGpuResources();
         CameraStage.Dispose();
+        NativeGpuContext.Instance.Dispose();
     }
 
     private void ShowToast(string msg)

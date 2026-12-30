@@ -33,6 +33,12 @@ public sealed unsafe class NativeGpuContext : IDisposable
     public bool HasD3DImageBridge => IsAvailable && _d3d9DeviceEx != IntPtr.Zero;
     public string StatusReason { get; private set; } = "Uninitialized";
 
+    internal IntPtr D2DFactoryPtr => _d2dFactory;
+    internal IntPtr D2DDevicePtr => _d2dDevice;
+    internal IntPtr D3D11DevicePtr => _d3d11Device;
+    internal IntPtr D3D11ContextPtr => _d3d11Context;
+    internal object SyncRoot => _sync;
+
     private NativeGpuContext()
     {
         try
@@ -514,6 +520,37 @@ public sealed unsafe class D3D11SharedSurface : IDisposable
     public int Height { get; }
     public D3DImage ImageSource { get; }
     public bool IsValid => !_disposed && _d3d11Tex != IntPtr.Zero && _d3d9Surface != IntPtr.Zero;
+    internal IntPtr D3D11TexturePtr => _d3d11Tex;
+
+    public bool PresentDirtyRect(Int32Rect dirtyRect)
+    {
+        if (!IsValid) return false;
+        // During initial window creation / lock screen, DWM front buffer may transiently be unavailable:
+        // GPU VRAM backing surface is still intact; IsFrontBufferAvailableChanged will present automatically!
+        if (!ImageSource.IsFrontBufferAvailable) return true;
+        int x = Math.Clamp(dirtyRect.X, 0, Width);
+        int y = Math.Clamp(dirtyRect.Y, 0, Height);
+        int w = Math.Clamp(dirtyRect.Width, 0, Width - x);
+        int h = Math.Clamp(dirtyRect.Height, 0, Height - y);
+        if (w <= 0 || h <= 0) return true;
+        try
+        {
+            ImageSource.Lock();
+            try
+            {
+                ImageSource.AddDirtyRect(new Int32Rect(x, y, w, h));
+            }
+            finally
+            {
+                ImageSource.Unlock();
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private D3D11SharedSurface(int width, int height, IntPtr d3d11Tex, IntPtr d3d9Tex, IntPtr d3d9Surface)
     {
@@ -524,6 +561,14 @@ public sealed unsafe class D3D11SharedSurface : IDisposable
         _d3d9Surface = d3d9Surface;
 
         ImageSource = new D3DImage();
+        ImageSource.IsFrontBufferAvailableChanged += (_, _) =>
+        {
+            if (!_disposed && ImageSource.IsFrontBufferAvailable)
+            {
+                BindBackBuffer();
+                PresentDirtyRect(new Int32Rect(0, 0, Width, Height));
+            }
+        };
         BindBackBuffer();
     }
 

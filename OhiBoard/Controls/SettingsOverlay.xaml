@@ -574,6 +574,15 @@
                                             </ComboBox>
                                         </DockPanel>
 
+                                        <DockPanel Margin="0,0,0,8">
+                                            <TextBlock Text="画布引擎" Width="88" Foreground="#334155" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <ComboBox x:Name="CmbInkBackend" Height="28" FontSize="11.5" SelectionChanged="SettingChanged">
+                                                <ComboBoxItem Content="自动（Direct2D GPU 优先）" Tag="Auto"/>
+                                                <ComboBoxItem Content="Direct2D GPU 引擎" Tag="Direct2D"/>
+                                                <ComboBoxItem Content="WPF 兼容模式" Tag="Wpf"/>
+                                            </ComboBox>
+                                        </DockPanel>
+
                                         <Rectangle Height="1" Fill="#E2E8F0" Margin="0,2,0,8"/>
 
                                         <WrapPanel Margin="0,0,0,6">

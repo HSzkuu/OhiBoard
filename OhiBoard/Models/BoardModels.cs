@@ -65,6 +65,7 @@ public sealed class StrokeItem
     internal StrokePoint[]? FrozenSnapshotPoints;
     internal int FrozenSnapshotCount;
     internal int SpatialQueryStamp;
+    internal long RenderOrder;
 
     public StrokePoint[] GetOrCreateSnapshotPoints()
     {

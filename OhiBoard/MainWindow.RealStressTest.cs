@@ -1092,7 +1092,8 @@ public partial class MainWindow
                 DwmVsyncFps: dwmVsyncFps,
                 DwmVsyncMs: dwmVsyncMs,
                 PerformanceModeLabel: _settings.PerformanceMode,
-                FrameHistogramCounts: histogram);
+                FrameHistogramCounts: histogram,
+                InkBackendLabel: BoardCanvas.ActiveInkBackendLabel);
 
             string reportPath = OhiBoardStressTestEngine.ExportReport(mode, totalSw.Elapsed.TotalSeconds, results, overallScore, headline, globalTel);
             var report = new ClassroomStressReport(

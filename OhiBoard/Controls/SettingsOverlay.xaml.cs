@@ -240,6 +240,7 @@ public partial class SettingsOverlay : UserControl
         if (TxtHardwareDetail != null) TxtHardwareDetail.Text = SystemPerformanceProfiler.Current.DetailedSummaryText;
         UpdateBenchmarkSummaryLabel(s);
         SelectComboByTag(CmbPerformanceMode, s.PerformanceMode, 0);
+        if (CmbInkBackend != null) SelectComboByTag(CmbInkBackend, s.InkRenderBackend, 0);
         if (ChkEnableInkGpuCache != null) ChkEnableInkGpuCache.IsChecked = s.EnableInkGpuCache;
         if (ChkLowLatencyInk != null) ChkLowLatencyInk.IsChecked = s.EnableLowLatencySyncInk;
         if (CmbInkCacheTexDim != null) SelectComboByTag(CmbInkCacheTexDim, s.InkCacheMaxTextureDim.ToString(), 2);
@@ -456,6 +457,7 @@ public partial class SettingsOverlay : UserControl
 
         // Tab 4: System, Hardware Performance & Auto-Save
         _settings.PerformanceMode = GetSelectedTag(CmbPerformanceMode, "Auto");
+        if (CmbInkBackend != null) _settings.InkRenderBackend = GetSelectedTag(CmbInkBackend, "Auto");
         if (ChkEnableInkGpuCache != null) _settings.EnableInkGpuCache = ChkEnableInkGpuCache.IsChecked == true;
         if (ChkLowLatencyInk != null) _settings.EnableLowLatencySyncInk = ChkLowLatencyInk.IsChecked == true;
         if (CmbInkCacheTexDim != null && int.TryParse(GetSelectedTag(CmbInkCacheTexDim, "3072"), out int texDim))
