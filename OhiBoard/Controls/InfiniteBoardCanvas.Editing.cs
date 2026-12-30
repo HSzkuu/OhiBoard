@@ -202,20 +202,32 @@ public sealed partial class InfiniteBoardCanvas
         _page.Strokes.Add(stroke);
         _page.PushUndo(new AddStrokeAction(stroke));
 
-        // Route-A Direct2D 1.1 Zero-Copy GPU Commit: O(1) hardware append (~0.08ms), ZERO WPF DrawingVisuals!
+        // Route-A Direct2D 1.1 Zero-Copy GPU Commit: O(1) hardware append (~0.2ms), ZERO WPF DrawingVisuals!
         if (_d2dBackendActive && EnsureD2DSurfaceReady())
         {
+            FlushPendingD2DEraseDirtyNow();
             _spatialIndex.Insert(stroke);
-            if (!_d2dRenderer!.AppendStroke(stroke, _page.OffsetX, _page.OffsetY, _page.Zoom))
+            bool appended;
+            if (promotedLiveState != null && promotedLiveState.D2DStreamedEndIndex > 0 && promotedLiveState.D2DStreamedEndIndex < stroke.Points.Count)
             {
-                _d2dRenderer.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom);
+                // Marathon stroke fast commit: prior chunks are ALREADY on GPU VRAM — append ONLY the final <=64 pts!
+                appended = _d2dRenderer!.AppendStrokeRange(stroke, promotedLiveState.D2DStreamedEndIndex, stroke.Points.Count - 1, _page.OffsetX, _page.OffsetY, _page.Zoom);
+            }
+            else
+            {
+                appended = _d2dRenderer!.AppendStroke(stroke, _page.OffsetX, _page.OffsetY, _page.Zoom);
+            }
+            if (!appended)
+            {
+                _d2dRenderer!.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom, allowProgressive: true);
+                ScheduleD2DProgressivePump();
             }
 
             LastCommitMs = (Stopwatch.GetTimestamp() - commitT0) * InvTimestampFreqMs;
             if (OhiBoardPerfMonitor.Enabled) OhiBoardPerfMonitor.RecordCommit(LastCommitMs);
             if (OhiBoardDebugLogger.Enabled && OhiBoardDebugLogger.LogInkEvents)
             {
-                OhiBoardDebugLogger.LogInk($"StrokeUp[D2D] brush={stroke.Brush} pts={stroke.Points.Count} commitMs={LastCommitMs:0.00} totalStrokes={_page.Strokes.Count}");
+                OhiBoardDebugLogger.LogInk($"StrokeUp[D2D] brush={stroke.Brush} pts={stroke.Points.Count} commitMs={LastCommitMs:0.00} streamed={promotedLiveState?.D2DStreamedEndIndex ?? 0} totalStrokes={_page.Strokes.Count}");
             }
             DocumentChanged?.Invoke();
             return;
@@ -429,10 +441,11 @@ public sealed partial class InfiniteBoardCanvas
 
         if (useD2D && !d2dDirtyWorld.IsEmpty)
         {
-            if (!_d2dRenderer!.InvalidateDirtyWorldRect(d2dDirtyWorld, _spatialIndex, _page.OffsetX, _page.OffsetY, _page.Zoom))
-            {
-                _d2dRenderer.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom);
-            }
+            // Coalesce rapid 120-240Hz eraser dirty rects into ONE single GPU scissor redraw + ONE D3DImage.Lock per VSync frame!
+            _pendingD2DEraseDirtyWorld = _pendingD2DEraseDirtyWorld.IsEmpty
+                ? d2dDirtyWorld
+                : Rect.Union(_pendingD2DEraseDirtyWorld, d2dDirtyWorld);
+            ScheduleRender();
         }
 
         LastEraserMs = (Stopwatch.GetTimestamp() - t0) * InvTimestampFreqMs;

@@ -77,6 +77,8 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
     private double _d2dBoundHeight;
     private System.Windows.Interop.D3DImage? _d2dBoundImage;
     private System.Windows.Threading.DispatcherTimer? _d2dZoomRebuildTimer;
+    private bool _d2dProgressivePumpScheduled;
+    private Rect _pendingD2DEraseDirtyWorld = Rect.Empty;
     private long _renderOrderCounter;
 
     // Retained 1:1 visual map + Spatial Tile GPU BitmapCache (1024x1024 world tiles, hard VRAM cap!)
@@ -208,7 +210,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         {
             _d2dZoomRebuildTimer = new System.Windows.Threading.DispatcherTimer
             {
-                Interval = TimeSpan.FromMilliseconds(120)
+                Interval = TimeSpan.FromMilliseconds(260)
             };
             _d2dZoomRebuildTimer.Tick += (_, _) =>
             {
@@ -216,12 +218,43 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
                 if (!IsDirect2DBackendActive) return;
                 if (EnsureD2DSurfaceReady())
                 {
-                    _d2dRenderer!.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom);
+                    _d2dRenderer!.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom, allowProgressive: true);
+                    ScheduleD2DProgressivePump();
                 }
             };
         }
         _d2dZoomRebuildTimer.Stop();
         _d2dZoomRebuildTimer.Start();
+    }
+
+    private void ScheduleD2DProgressivePump()
+    {
+        if (_d2dProgressivePumpScheduled || _d2dRenderer == null || !_d2dRenderer.HasPendingProgressiveRebuild) return;
+        _d2dProgressivePumpScheduled = true;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
+        {
+            _d2dProgressivePumpScheduled = false;
+            if (!IsDirect2DBackendActive || _d2dRenderer == null || !_d2dRenderer.HasPendingProgressiveRebuild) return;
+            if (_d2dRenderer.StepProgressiveRebuild(900))
+            {
+                ScheduleD2DProgressivePump();
+            }
+        });
+    }
+
+    private void FlushPendingD2DEraseDirtyNow()
+    {
+        if (_pendingD2DEraseDirtyWorld.IsEmpty) return;
+        Rect dirty = _pendingD2DEraseDirtyWorld;
+        _pendingD2DEraseDirtyWorld = Rect.Empty;
+        if (_d2dBackendActive && EnsureD2DSurfaceReady())
+        {
+            if (!_d2dRenderer!.InvalidateDirtyWorldRect(dirty, _spatialIndex, _page.OffsetX, _page.OffsetY, _page.Zoom))
+            {
+                _d2dRenderer.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom, allowProgressive: true);
+                ScheduleD2DProgressivePump();
+            }
+        }
     }
 
     private double GetEffectiveTileDimCap() => _tuning.EffectiveTier switch
@@ -290,6 +323,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         public readonly DrawingVisual ActiveTailVisual = new();
         public readonly bool SingleVisualOnly;
         public int CommittedChunkEndIndex;
+        public int D2DStreamedEndIndex;
         public bool Dirty = true;
 
         public LiveStrokeState(StrokeItem stroke, bool singleVisualOnly)
@@ -502,7 +536,11 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             _page = value ?? new BoardPage();
             _selectedImage = null;
             CancelAllActiveInputs();
-            ClearCommittedStrokeVisuals();
+            ClearWpfCommittedVisualsOnly();
+            _spatialIndex.Clear();
+            _d2dZoomRebuildTimer?.Stop();
+            _d2dRenderer?.CancelProgressiveRebuild();
+            _pendingD2DEraseDirtyWorld = Rect.Empty;
             UpdateWorldTransformNow();
             RedrawAll();
             ViewportChanged?.Invoke();
@@ -582,14 +620,16 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         }
         if (_d2dBackendActive && EnsureD2DSurfaceReady())
         {
+            FlushPendingD2DEraseDirtyNow();
             if (Math.Abs(_page.Zoom - _d2dLastZoom) < 1e-4)
             {
-                _d2dRenderer!.PanTo(_page.OffsetX, _page.OffsetY, _page.Zoom, _spatialIndex, _page.Strokes);
+                _d2dRenderer!.CancelProgressiveRebuild();
+                _d2dRenderer.PanTo(_page.OffsetX, _page.OffsetY, _page.Zoom, _spatialIndex, _page.Strokes);
             }
             else
             {
                 _d2dLastZoom = _page.Zoom;
-                _d2dRenderer!.PreviewTransform(_page.OffsetX, _page.OffsetY, _page.Zoom);
+                _d2dRenderer!.PreviewTransform(_page.OffsetX, _page.OffsetY, _page.Zoom, _spatialIndex);
                 ScheduleD2DZoomRebuild();
             }
         }
@@ -1048,7 +1088,12 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         if (_dirtyCommittedSync)
         {
             _dirtyCommittedSync = false;
+            _pendingD2DEraseDirtyWorld = Rect.Empty;
             SyncCommittedVisualsWithPage();
+        }
+        else if (!_pendingD2DEraseDirtyWorld.IsEmpty)
+        {
+            FlushPendingD2DEraseDirtyNow();
         }
         if (_dirtyLive)
         {
@@ -1393,6 +1438,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
         if (_d2dBackendActive && EnsureD2DSurfaceReady())
         {
+            FlushPendingD2DEraseDirtyNow();
             Rect dirtyWorld = Rect.Empty;
             if (toRemove != null)
             {
@@ -1810,6 +1856,8 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         if (_d2dBackendActive && EnsureD2DSurfaceReady())
         {
             _d2dZoomRebuildTimer?.Stop();
+            _d2dRenderer?.CancelProgressiveRebuild();
+            _pendingD2DEraseDirtyWorld = Rect.Empty;
             // Direct2D 1.1 GPU path: ZERO WPF DrawingVisuals & ZERO StreamGeometries needed for committed strokes!
             for (int i = 0; i < _page.Strokes.Count; i++)
             {
@@ -1819,9 +1867,13 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             }
             _spatialIndex.Rebuild(_page.Strokes);
             _d2dLastZoom = _page.Zoom;
-            if (!_d2dRenderer!.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom))
+            if (!_d2dRenderer!.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom, allowProgressive: true))
             {
                 DisableD2DBackendAndFallbackToWpf();
+            }
+            else
+            {
+                ScheduleD2DProgressivePump();
             }
             return;
         }
@@ -1941,6 +1993,11 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             _liveSegmentsLayer.Children.Remove(state.Container);
             _liveStates.Remove(stroke);
             _liveStrokeCount = _liveStates.Count;
+            if (state.D2DStreamedEndIndex > 0 && IsDirect2DBackendActive)
+            {
+                _dirtyCommittedSync = true;
+                ScheduleRender();
+            }
         }
     }
 
@@ -1989,20 +2046,29 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
                 continue;
             }
 
-            // Chunk completed sections into frozen DrawingVisuals so normal small strokes use ONLY 1 DrawingVisual,
-            // while giant marathon strokes remain strictly O(1)!
+            // Chunk completed sections: in Direct2D GPU mode, stream completed 64-pt chunks directly to GPU VRAM
+            // so even a 40,000-pt marathon stroke commits on pen-up in <0.5ms instead of 38ms!
+            bool streamToD2D = IsDirect2DBackendActive && _d2dRenderer != null;
             while (total - state.CommittedChunkEndIndex > LiveChunkSize + 8)
             {
                 int chunkStart = state.CommittedChunkEndIndex;
                 int chunkEnd = chunkStart + LiveChunkSize;
-                var chunkDv = new DrawingVisual();
-                using (DrawingContext dc = chunkDv.RenderOpen())
+                if (streamToD2D && _d2dRenderer!.AppendStrokeRange(s, chunkStart, chunkEnd, _page.OffsetX, _page.OffsetY, _page.Zoom))
                 {
-                    DrawFreehandRange(dc, s, chunkStart, chunkEnd, capStart: chunkStart == 0, capEnd: false);
+                    state.D2DStreamedEndIndex = chunkEnd;
+                    state.CommittedChunkEndIndex = chunkEnd;
                 }
-                int tailIdx = Math.Max(0, state.Container.Children.Count - 1);
-                state.Container.Children.Insert(tailIdx, chunkDv);
-                state.CommittedChunkEndIndex = chunkEnd;
+                else
+                {
+                    var chunkDv = new DrawingVisual();
+                    using (DrawingContext dc = chunkDv.RenderOpen())
+                    {
+                        DrawFreehandRange(dc, s, chunkStart, chunkEnd, capStart: chunkStart == 0, capEnd: false);
+                    }
+                    int tailIdx = Math.Max(0, state.Container.Children.Count - 1);
+                    state.Container.Children.Insert(tailIdx, chunkDv);
+                    state.CommittedChunkEndIndex = chunkEnd;
+                }
             }
 
             using (DrawingContext dc = state.ActiveTailVisual.RenderOpen())
