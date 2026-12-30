@@ -34,17 +34,10 @@ jobs:
           cd CustomOneKeyStart
           build.bat
 
-      - name: Publish OhiBoard (.NET 10 win-x64 ReadyToRun)
-        run: dotnet publish OhiBoard/OhiBoard.csproj -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -o OhiBoard/dist-net10-win-x64
-
-      - name: Build OhiBoard.ClassIslandPlugin (.cipx)
-        run: dotnet build OhiBoard.ClassIslandPlugin/OhiBoard.ClassIslandPlugin.csproj -c Release
-
-      - name: Build Windows Installer
-        shell: cmd
+      - name: Build All 4 Release Artifacts
+        shell: pwsh
         run: |
-          cd OhiBoardInstaller
-          build_installer.bat "${{ steps.version.outputs.version }}"
+          .\OhiBoardInstaller\build_release_all.ps1 -Version "${{ steps.version.outputs.version }}" -DotnetExe dotnet
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
@@ -52,5 +45,8 @@ jobs:
           name: OhiBoard-Release-Artifacts-${{ steps.version.outputs.version }}
           path: |
             OhiBoardInstaller/output/OhiBoard-Setup-*.exe
-            OhiBoard.ClassIslandPlugin/cipx/OhiBoard.ClassIslandPlugin.cipx
+            OhiBoardInstaller/output/OhiBoard-Portable-*.zip
+            OhiBoardInstaller/output/OhiBoard-SingleFile-*.exe
+            OhiBoardInstaller/output/OhiBoard.ClassIslandPlugin-*.cipx
+            OhiBoardInstaller/output/update.json
             OhiBoard.ClassIslandPlugin/cipx/checksums.md
