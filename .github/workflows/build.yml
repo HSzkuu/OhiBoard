@@ -39,14 +39,34 @@ jobs:
         run: |
           .\OhiBoardInstaller\build_release_all.ps1 -Version "${{ steps.version.outputs.version }}" -DotnetExe dotnet
 
-      - name: Upload Build Artifacts
+      - name: Upload Setup Installer
         uses: actions/upload-artifact@v4
         with:
-          name: OhiBoard-Release-Artifacts-${{ steps.version.outputs.version }}
+          name: OhiBoard-Setup-${{ steps.version.outputs.version }}
+          path: OhiBoardInstaller/output/OhiBoard-Setup-*.exe
+
+      - name: Upload Portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: OhiBoard-Portable-${{ steps.version.outputs.version }}
+          path: OhiBoardInstaller/output/OhiBoard-Portable-*.zip
+
+      - name: Upload SingleFile EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: OhiBoard-SingleFile-${{ steps.version.outputs.version }}
+          path: OhiBoardInstaller/output/OhiBoard-SingleFile-*.exe
+
+      - name: Upload ClassIsland Plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: OhiBoard-ClassIslandPlugin-${{ steps.version.outputs.version }}
           path: |
-            OhiBoardInstaller/output/OhiBoard-Setup-*.exe
-            OhiBoardInstaller/output/OhiBoard-Portable-*.zip
-            OhiBoardInstaller/output/OhiBoard-SingleFile-*.exe
             OhiBoardInstaller/output/OhiBoard.ClassIslandPlugin-*.cipx
-            OhiBoardInstaller/output/update.json
             OhiBoard.ClassIslandPlugin/cipx/checksums.md
+
+      - name: Upload Update Manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: OhiBoard-UpdateJson-${{ steps.version.outputs.version }}
+          path: OhiBoardInstaller/output/update.json
