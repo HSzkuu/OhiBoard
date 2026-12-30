@@ -533,6 +533,7 @@ public sealed unsafe class D3D11SharedSurface : IDisposable
         IntPtr dxgiRes = IntPtr.Zero;
         IntPtr tex9 = IntPtr.Zero;
         IntPtr surf9 = IntPtr.Zero;
+        bool created = false;
 
         try
         {
@@ -574,16 +575,22 @@ public sealed unsafe class D3D11SharedSurface : IDisposable
             if (getSurf(tex9, 0, out surf9) < 0 || surf9 == IntPtr.Zero)
                 return null;
 
-            NativeGpuContext.ComRelease(dxgiRes);
+            created = true;
             return new D3D11SharedSurface(width, height, tex11, tex9, surf9);
         }
         catch
         {
-            NativeGpuContext.ComRelease(surf9);
-            NativeGpuContext.ComRelease(tex9);
-            NativeGpuContext.ComRelease(dxgiRes);
-            NativeGpuContext.ComRelease(tex11);
             return null;
+        }
+        finally
+        {
+            NativeGpuContext.ComRelease(dxgiRes);
+            if (!created)
+            {
+                NativeGpuContext.ComRelease(surf9);
+                NativeGpuContext.ComRelease(tex9);
+                NativeGpuContext.ComRelease(tex11);
+            }
         }
     }
 
@@ -654,5 +661,15 @@ public sealed unsafe class D3D11SharedSurface : IDisposable
         NativeGpuContext.ComRelease(_d3d9Surface); _d3d9Surface = IntPtr.Zero;
         NativeGpuContext.ComRelease(_d3d9Tex); _d3d9Tex = IntPtr.Zero;
         NativeGpuContext.ComRelease(_d3d11Tex); _d3d11Tex = IntPtr.Zero;
+        // Flush deferred GPU destruction so DXGI shared-resource kernel handles release promptly
+        try
+        {
+            NativeGpuContext.Instance.ExecuteUnderLock((_, ctx) =>
+            {
+                var flush = (delegate* unmanaged[Stdcall]<IntPtr, void>)NativeGpuContext.GetVtbl(ctx, 111);
+                flush(ctx);
+            });
+        }
+        catch { }
     }
 }
