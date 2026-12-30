@@ -58,6 +58,8 @@
                         <TextBlock x:Name="TxtProgressPct" Text="0%" Foreground="#2563EB" FontSize="12" FontWeight="Bold" HorizontalAlignment="Right"/>
                     </Grid>
                     <ProgressBar x:Name="BenchProgressBar" Minimum="0" Maximum="100" Value="0" Height="10" Foreground="#2563EB" Background="#E2E8F0" BorderThickness="0"/>
+                    <Button x:Name="BtnCancelRun" Content="取消测试" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#475569"
+                            Height="30" Padding="14,3" FontSize="11" HorizontalAlignment="Right" Margin="0,12,0,0" Visibility="Collapsed" Click="CancelStress_Click"/>
                 </StackPanel>
 
                 <!-- STATE 3: 6-Stage Detailed Scoreboard Results -->
@@ -151,13 +153,53 @@
                     </UniformGrid>
 
                     <Grid>
-                        <Button Content="重新检测" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#475569"
-                                Height="34" Padding="12,4" FontSize="11.5" HorizontalAlignment="Left" Click="StartBenchmark_Click"/>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                            <Button Content="重新检测" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#475569"
+                                    Height="34" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Click="StartBenchmark_Click"/>
+                            <Button Content="短压测" Style="{StaticResource PillButtonStyle}" Background="#ECFDF5" Foreground="#059669" FontWeight="SemiBold"
+                                    Height="34" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Click="StartShortStress_Click"/>
+                            <Button Content="完整压测" Style="{StaticResource PillButtonStyle}" Background="#FEF3C7" Foreground="#B45309" FontWeight="SemiBold"
+                                    Height="34" Padding="10,4" FontSize="11.5" Click="StartFullStress_Click"/>
+                        </StackPanel>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                             <Button Content="仅保存" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#475569"
-                                    Height="34" Padding="12,4" FontSize="11.5" Margin="0,0,8,0" Click="SaveScoreOnly_Click"/>
+                                    Height="34" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Click="SaveScoreOnly_Click"/>
                             <Button Content="应用推荐配置" Style="{StaticResource PrimaryPillButtonStyle}"
-                                    Height="34" Padding="16,4" FontSize="12" FontWeight="SemiBold" Click="ApplyRecommended_Click"/>
+                                    Height="34" Padding="14,4" FontSize="12" FontWeight="SemiBold" Click="ApplyRecommended_Click"/>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+
+                <!-- STATE 4: 7-Scenario Classroom Stress Test Results -->
+                <StackPanel x:Name="StressResultPanel" Visibility="Collapsed">
+                    <Border Background="#ECFDF5" BorderBrush="#A7F3D0" BorderThickness="1" CornerRadius="11" Padding="12,9" Margin="0,0,0,10">
+                        <Grid>
+                            <StackPanel>
+                                <TextBlock x:Name="TxtStressBannerTitle" Text="真实课堂压测完成" Foreground="#065F46" FontSize="13" FontWeight="Bold"/>
+                                <TextBlock x:Name="TxtStressBannerSub" Text="" Foreground="#047857" FontSize="10.5" Margin="0,2,0,0"/>
+                            </StackPanel>
+                            <Border x:Name="StressPassBadge" Background="#059669" CornerRadius="8" Padding="10,4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <TextBlock x:Name="TxtStressPassCount" Text="7 / 7 通过" Foreground="White" FontSize="11.5" FontWeight="Bold"/>
+                            </Border>
+                        </Grid>
+                    </Border>
+
+                    <ScrollViewer MaxHeight="290" VerticalScrollBarVisibility="Auto" Margin="0,0,0,12">
+                        <StackPanel x:Name="StressRowsHost"/>
+                    </ScrollViewer>
+
+                    <Grid>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                            <Button Content="返回评分" Style="{StaticResource PillButtonStyle}" Background="#F1F5F9" Foreground="#475569"
+                                    Height="34" Padding="11,4" FontSize="11.5" Margin="0,0,6,0" Click="BackToScore_Click"/>
+                            <Button Content="短压测" Style="{StaticResource PillButtonStyle}" Background="#ECFDF5" Foreground="#059669" FontWeight="SemiBold"
+                                    Height="34" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Click="StartShortStress_Click"/>
+                            <Button Content="完整压测" Style="{StaticResource PillButtonStyle}" Background="#FEF3C7" Foreground="#B45309" FontWeight="SemiBold"
+                                    Height="34" Padding="10,4" FontSize="11.5" Click="StartFullStress_Click"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button Content="打开报告" Style="{StaticResource PrimaryPillButtonStyle}"
+                                    Height="34" Padding="14,4" FontSize="12" FontWeight="SemiBold" Click="OpenStressReport_Click"/>
                         </StackPanel>
                     </Grid>
                 </StackPanel>

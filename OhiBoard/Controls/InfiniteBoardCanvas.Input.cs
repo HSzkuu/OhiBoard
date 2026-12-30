@@ -734,8 +734,8 @@ public sealed partial class InfiniteBoardCanvas
     protected override void OnMouseWheel(MouseWheelEventArgs e)
     {
         base.OnMouseWheel(e);
-        double factor = e.Delta > 0 ? 1.12 : 1.0 / 1.12;
-        ZoomBy(factor, e.GetPosition(this));
+        double factor = e.Delta > 0 ? 1.14 : 1.0 / 1.14;
+        ZoomBySmooth(factor, e.GetPosition(this));
         e.Handled = true;
     }
 

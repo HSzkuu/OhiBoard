@@ -65,6 +65,7 @@ public partial class MainWindow : Window
     private double _measuredRenderFps;
     private double _measuredFrameMs;
     private bool _hudShowingIdle;
+    private long _transitionActiveUntilTicks;
 
     // Bottom edge-swipe gesture tracking (right edge is now a click-only button!)
     private Point? _bottomEdgeStart;
@@ -1121,7 +1122,10 @@ public partial class MainWindow : Window
                     FillBehavior = FillBehavior.HoldEnd
                 };
                 // Run at active monitor's native refresh rate (30Hz–240Hz+ continuous, time-driven — never locked to 60!)
+                // Temporarily GPU-cache the 4K CameraFullscreenHost so slide+fade blends ONE VRAM texture at 144Hz+!
                 HighResFramePacer.PulseActivityBoost(600);
+                _transitionActiveUntilTicks = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 0.35);
+                CameraFullscreenHost.CacheMode = new BitmapCache { RenderAtScale = 1.0, EnableClearType = false };
                 int nativeHz = Math.Clamp(SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz, 24, 360);
                 Timeline.SetDesiredFrameRate(slideIn, nativeHz);
                 Timeline.SetDesiredFrameRate(fadeIn, nativeHz);
@@ -1131,6 +1135,7 @@ public partial class MainWindow : Window
                     if (gen != _cameraAnimGen || !_cameraVisible) return;
                     // Now camera completely covers the screen -> hide whiteboard chrome & release clocks seamlessly
                     SetWhiteboardChromeVisible(false);
+                    CameraFullscreenHost.CacheMode = null;
                     CameraSlideTransform.X = 0;
                     CameraSlideTransform.Y = 0;
                     CameraFullscreenHost.Opacity = 1.0;
@@ -1204,6 +1209,8 @@ public partial class MainWindow : Window
             FillBehavior = FillBehavior.HoldEnd
         };
         HighResFramePacer.PulseActivityBoost(600);
+        _transitionActiveUntilTicks = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 0.35);
+        CameraFullscreenHost.CacheMode = new BitmapCache { RenderAtScale = 1.0, EnableClearType = false };
         int hideNativeHz = Math.Clamp(SystemPerformanceProfiler.ActiveDisplay.RefreshRateHz, 24, 360);
         Timeline.SetDesiredFrameRate(slideOut, hideNativeHz);
         Timeline.SetDesiredFrameRate(fadeOut, hideNativeHz);
@@ -1213,6 +1220,7 @@ public partial class MainWindow : Window
             if (gen != _cameraAnimGen || _cameraVisible) return;
             // Collapse FIRST while Opacity is still held at 0.0 by HoldEnd -> 0% chance of flash!
             CameraFullscreenHost.Visibility = Visibility.Collapsed;
+            CameraFullscreenHost.CacheMode = null;
             CameraSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
             CameraSlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
             CameraFullscreenHost.BeginAnimation(OpacityProperty, null);

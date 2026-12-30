@@ -707,14 +707,72 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         OnViewportTransformChanged();
     }
 
+    // Smooth time-driven inertial mouse-wheel zoom (runs at native 30–240Hz+ VSync; unsubscribes immediately when settled -> 0 idle cost!)
+    private bool _smoothZoomActive;
+    private double _smoothZoomTarget = 1.0;
+    private Point _smoothZoomAnchor;
+    private long _smoothZoomLastTicks;
+
     public void ZoomBy(double factor, Point? screenAnchor = null)
     {
+        StopSmoothZoom();
         Point anchor = screenAnchor ?? new Point(ActualWidth * 0.5, ActualHeight * 0.5);
         Point worldBefore = ScreenToWorld(anchor);
         double newZoom = Math.Clamp(_page.Zoom * factor, 0.15, 10.0);
         _page.Zoom = newZoom;
         _page.OffsetX = anchor.X - worldBefore.X * newZoom;
         _page.OffsetY = anchor.Y - worldBefore.Y * newZoom;
+        OnViewportTransformChanged();
+    }
+
+    public void ZoomBySmooth(double factor, Point? screenAnchor = null)
+    {
+        Point anchor = screenAnchor ?? new Point(ActualWidth * 0.5, ActualHeight * 0.5);
+        double baseZoom = _smoothZoomActive ? _smoothZoomTarget : _page.Zoom;
+        _smoothZoomTarget = Math.Clamp(baseZoom * factor, 0.15, 10.0);
+        _smoothZoomAnchor = anchor;
+        MarkCanvasActive();
+
+        if (!_smoothZoomActive)
+        {
+            _smoothZoomActive = true;
+            _smoothZoomLastTicks = Stopwatch.GetTimestamp();
+            CompositionTarget.Rendering += OnSmoothZoomRendering;
+        }
+    }
+
+    private void StopSmoothZoom()
+    {
+        if (!_smoothZoomActive) return;
+        _smoothZoomActive = false;
+        CompositionTarget.Rendering -= OnSmoothZoomRendering;
+    }
+
+    private void OnSmoothZoomRendering(object? sender, EventArgs e)
+    {
+        if (!_smoothZoomActive) return;
+        long now = Stopwatch.GetTimestamp();
+        double dt = Math.Clamp((now - _smoothZoomLastTicks) / (double)Stopwatch.Frequency, 0.001, 0.050);
+        _smoothZoomLastTicks = now;
+
+        double diffRatio = Math.Abs(_smoothZoomTarget - _page.Zoom) / Math.Max(0.05, _page.Zoom);
+        double nextZoom;
+        if (diffRatio < 0.0015)
+        {
+            nextZoom = _smoothZoomTarget;
+            StopSmoothZoom();
+        }
+        else
+        {
+            // Time-driven exponential ease-out: consistent ~140ms feel across 30Hz, 60Hz, 120Hz, 144Hz & 240Hz!
+            double alpha = 1.0 - Math.Exp(-24.0 * dt);
+            nextZoom = _page.Zoom + (_smoothZoomTarget - _page.Zoom) * alpha;
+        }
+
+        Point worldBefore = ScreenToWorld(_smoothZoomAnchor);
+        _page.Zoom = nextZoom;
+        _page.OffsetX = _smoothZoomAnchor.X - worldBefore.X * nextZoom;
+        _page.OffsetY = _smoothZoomAnchor.Y - worldBefore.Y * nextZoom;
         OnViewportTransformChanged();
     }
 
@@ -959,6 +1017,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
 
     private void CancelAllActiveInputs()
     {
+        StopSmoothZoom();
         _touches.Clear();
         _liveStates.Clear();
         _liveStrokeCount = 0;

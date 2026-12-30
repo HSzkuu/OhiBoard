@@ -128,8 +128,9 @@ public partial class MainWindow
         long now = Stopwatch.GetTimestamp();
         var activeCanvas = _cameraVisible ? CameraStage.CamInkCanvas : BoardCanvas;
         bool isActivelyRendering = _cameraVisible
+            || now < _transitionActiveUntilTicks
             || activeCanvas.IsActivelyWriting
-            || (now - activeCanvas.LastActivityTicks) * 1000.0 / Stopwatch.Frequency < 1200.0;
+            || (now - activeCanvas.LastActivityTicks) * 1000.0 / Stopwatch.Frequency < 1000.0;
 
         if (isActivelyRendering)
         {
@@ -176,8 +177,9 @@ public partial class MainWindow
             return;
         }
 
+        // Short 200ms active sampling window so 220ms 144Hz transitions & 150ms smooth zooms report true native FPS!
         double sec = (now - _fpsWindowStartTicks) / (double)Stopwatch.Frequency;
-        if (sec >= 0.5)
+        if (sec >= 0.20)
         {
             _measuredRenderFps = _fpsRenderFrames / sec;
             _measuredFrameMs = _measuredRenderFps > 0.1 ? 1000.0 / _measuredRenderFps : 0;
