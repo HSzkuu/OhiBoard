@@ -11,6 +11,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using ClassIsland.Shared.Enums;
 using OhiBoard.Controls;
+using OhiBoard.Documents;
 using OhiBoard.Hardware;
 using OhiBoard.Models;
 using OhiBoard.Plugins;
@@ -21,8 +22,7 @@ namespace OhiBoard;
 public partial class MainWindow : Window
 {
     private readonly AppSettings _settings;
-    private readonly List<BoardPage> _pages = new();
-    private int _currentPageIndex = 0;
+    private BoardSession _session;
 
     private readonly SunplusUvcMonitor _uvcMonitor = new();
     private readonly ClassIslandBridge _ciBridge = new();
@@ -48,18 +48,11 @@ public partial class MainWindow : Window
     private bool _suppressInkSync;
     private int _cameraAnimGen = 0;
     private int _editingQuickSlotIndex = -1;
-    private string? _currentDocumentPath;
     private readonly string _sessionAutoSaveFileName = $"AutoSave_{DateTime.Now:yyyyMMdd_HHmmss}.ohib";
-    private long _documentRevision;
-    private long _lastAutoSavedRevision;
     private bool _autoSaveCoalescePending;
     private DateTime _autoSaveDeferredSinceUtc = DateTime.MinValue;
     private bool _stressIsolatingAutoSave;
-    private List<BoardPage>? _stressSavedPagesBackup;
-    private int _stressSavedPageIndexBackup;
-    private long _stressSavedDocRevBackup;
-    private long _stressSavedAutoRevBackup;
-    private string? _stressSavedDocPathBackup;
+    private BoardSession? _stressSavedSessionBackup;
     private bool _isExitFlushComplete;
     private bool _isExitFlushInProgress;
     private IntPtr _lastMonitorHandle;
@@ -127,14 +120,12 @@ public partial class MainWindow : Window
             while (_recentPenColors.Count < 3) _recentPenColors.Add(Colors.White);
         }
 
-        // Initialize first whiteboard page from saved settings
-        var firstPage = new BoardPage
-        {
-            BackgroundColor = ParseColor(_settings.DefaultBoardColor, Color.FromRgb(27, 67, 50)),
-            Pattern = _settings.DefaultPattern
-        };
-        _pages.Add(firstPage);
-        BoardCanvas.Page = firstPage;
+        // Initialize first whiteboard session (single source of truth for pages, selection, revision & doc path)
+        _session = BoardSession.CreateInitial(
+            ParseColor(_settings.DefaultBoardColor, Color.FromRgb(27, 67, 50)),
+            _settings.DefaultPattern);
+        AttachSessionEvents(_session);
+        BoardCanvas.Page = _session.CurrentPage;
         BoardCanvas.PenBrush = _settings.DefaultBrushStyle;
         BoardCanvas.PenColor = ParseColor(_settings.DefaultPenColor, Colors.White);
         BoardCanvas.HighlighterColor = ParseColor(_settings.DefaultHighlighterColor, Color.FromRgb(250, 204, 21));
@@ -320,9 +311,9 @@ public partial class MainWindow : Window
         _pluginManager = new PluginManager(_settings, new PluginHostCallbacks
         {
             // Board control
-            GetCurrentPageIndex = () => _currentPageIndex,
-            GetPageCount = () => _pages.Count,
-            GetCurrentPage = () => _pages.Count > 0 ? _pages[_currentPageIndex] : BoardCanvas.Page,
+            GetCurrentPageIndex = () => _session.CurrentPageIndex,
+            GetPageCount = () => _session.PageCount,
+            GetCurrentPage = () => _session.CurrentPage,
             GetCurrentTool = () => BoardCanvas.CurrentTool,
             SetCurrentTool = tool => Dispatcher.Invoke(() => SelectTool(tool)),
             GetPenColor = () => BoardCanvas.PenColor,
@@ -361,7 +352,7 @@ public partial class MainWindow : Window
                 CameraStage.SyncInkFromSettings();
             }),
             SwitchToPage = idx => Dispatcher.Invoke(() => SwitchToPage(idx)),
-            AddPage = () => Dispatcher.Invoke(() => AddPage_Click(this, new RoutedEventArgs())),
+            AddPage = () => Dispatcher.Invoke(() => CreateNewPage(showToast: true)),
             ClearCurrentPage = () => Dispatcher.Invoke(() => BoardCanvas.ClearPage()),
             Undo = () => Dispatcher.Invoke(() => BoardCanvas.Undo()),
             Redo = () => Dispatcher.Invoke(() => BoardCanvas.Redo()),
@@ -381,10 +372,10 @@ public partial class MainWindow : Window
             SaveCurrentBoard = () => Dispatcher.Invoke(() => SaveOhibDocument(forceSaveAs: false)),
             GetBoardInfo = () => new PluginBoardInfo
             {
-                CurrentPageIndex = _currentPageIndex,
-                PageCount = _pages.Count,
-                CurrentPageStrokeCount = _pages.Count > 0 ? _pages[_currentPageIndex].Strokes.Count : 0,
-                CurrentPageImageCount = _pages.Count > 0 ? _pages[_currentPageIndex].Images.Count : 0,
+                CurrentPageIndex = _session.CurrentPageIndex,
+                PageCount = _session.PageCount,
+                CurrentPageStrokeCount = _session.CurrentPage.Strokes.Count,
+                CurrentPageImageCount = _session.CurrentPage.Images.Count,
                 IsCameraVisible = _cameraVisible,
                 CurrentTool = BoardCanvas.CurrentTool
             },

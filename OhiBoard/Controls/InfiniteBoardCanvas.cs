@@ -611,7 +611,6 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
             UpdateWorldTransformNow();
             RedrawAll();
             ViewportChanged?.Invoke();
-            DocumentChanged?.Invoke();
         }
     }
 

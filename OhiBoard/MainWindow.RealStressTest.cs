@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using OhiBoard.Controls;
+using OhiBoard.Documents;
 using OhiBoard.Hardware;
 using OhiBoard.Models;
 using OhiBoard.Services;
@@ -53,30 +54,24 @@ public partial class MainWindow
         const int totalStages = 13;
 
         // 1. Flush any unsaved real teacher board BEFORE isolating workspace for stress testing!
-        if (_settings.AutoSaveEnabled && _documentRevision != _lastAutoSavedRevision && HasAnyDocumentContent())
+        if (_settings.AutoSaveEnabled && _session.NeedsAutoSave)
         {
             await TriggerAutoSaveAsync();
         }
 
-        // 2. Isolate real document workspace & pause real auto-save timers so synthetic stress strokes NEVER touch real backups!
+        // 2. Isolate real document workspace via an independent temporary BoardSession so synthetic stress strokes NEVER touch real session or backups!
         _autoSaveTimer.Stop();
         _autoSaveRetryTimer.Stop();
         _stressIsolatingAutoSave = true;
         DetachFrameSamplerHook();
 
-        // Backup user's real workspace cleanly (also stored on fields so Window_Closing mid-stress restores safely!)
-        var savedPages = new List<BoardPage>(_pages);
-        int savedPageIndex = _currentPageIndex;
+        var savedSession = _session;
         bool savedCameraVisible = _cameraVisible;
         var savedTool = BoardCanvas.CurrentTool;
         var savedColor = BoardCanvas.PenColor;
         var savedBrush = BoardCanvas.PenBrush;
         double savedThickness = BoardCanvas.PenThickness;
-        _stressSavedPagesBackup = savedPages;
-        _stressSavedPageIndexBackup = savedPageIndex;
-        _stressSavedDocRevBackup = _documentRevision;
-        _stressSavedAutoRevBackup = _lastAutoSavedRevision;
-        _stressSavedDocPathBackup = _currentDocumentPath;
+        _stressSavedSessionBackup = savedSession;
 
         ClosePopovers();
         BenchmarkModal.Visibility = Visibility.Collapsed;
@@ -301,11 +296,8 @@ public partial class MainWindow
         try
         {
             var mainTestPage = new BoardPage { BackgroundColor = Color.FromRgb(27, 67, 50) };
-            _pages.Clear();
-            _pages.Add(mainTestPage);
-            _currentPageIndex = 0;
-            BoardCanvas.Page = mainTestPage;
-            UpdatePageIndicator();
+            var stressSession = new BoardSession(mainTestPage);
+            ReplaceActiveSession(stressSession);
             await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Render);
 
             double viewW = Math.Max(900, BoardCanvas.ActualWidth);
@@ -646,9 +638,9 @@ public partial class MainWindow
                 for (int p = 1; p < multiPageCount; p++)
                 {
                     ct.ThrowIfCancellationRequested();
-                    var pg = new BoardPage { BackgroundColor = p % 2 == 0 ? Color.FromRgb(27, 67, 50) : Color.FromRgb(20, 24, 31) };
+                    var pg = _session.AddPage();
+                    pg.BackgroundColor = p % 2 == 0 ? Color.FromRgb(27, 67, 50) : Color.FromRgb(20, 24, 31);
                     pg.Strokes.AddRange(BuildSyntheticBoardStrokes(strokesPerExtraPage, 20, viewW, viewH, seed: 600 + p));
-                    _pages.Add(pg);
                 }
 
                 var flipMs = new List<double>(flipCount);
@@ -656,19 +648,19 @@ public partial class MainWindow
                 {
                     ct.ThrowIfCancellationRequested();
                     long ft0 = Stopwatch.GetTimestamp();
-                    SwitchToPage(f % _pages.Count);
+                    SwitchToPage(f % _session.PageCount);
                     await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Render);
                     flipMs.Add((Stopwatch.GetTimestamp() - ft0) * 1000.0 / Stopwatch.Frequency);
                 }
                 SwitchToPage(0);
 
                 long th0 = Stopwatch.GetTimestamp();
-                for (int p = 0; p < _pages.Count; p++)
-                    _ = BoardCanvas.RenderPageThumbnail(_pages[p], 192, 108);
+                for (int p = 0; p < _session.PageCount; p++)
+                    _ = BoardCanvas.RenderPageThumbnail(_session.Pages[p], 192, 108);
                 double thumbTotalMs = (Stopwatch.GetTimestamp() - th0) * 1000.0 / Stopwatch.Frequency;
 
                 var (flP50, flP95, flP99, flMax) = CalcPct(flipMs);
-                int totalMultiStrokes = _pages.Sum(x => x.Strokes.Count);
+                int totalMultiStrokes = _session.TotalStrokeCount();
                 bool pass = flP95 <= 80.0;
                 double sc = 1000.0 * Math.Clamp(25.0 / Math.Max(5.0, flP95), 0.3, 1.2);
                 var tel = BuildTelemetry(snap0, sc, "满载翻页 P95 ≤ 80.0ms",
@@ -700,10 +692,10 @@ public partial class MainWindow
                     BoardCanvas.TestBeginStroke(new Point(sx, viewH * 0.7), Colors.White, BrushStyle.Monoline, 6.0);
                     for (int p = 1; p <= 10; p++) BoardCanvas.TestMoveStroke(new Point(sx + p * 12, viewH * 0.7 + Math.Sin(p) * 18));
                     BoardCanvas.TestEndStroke();
-                    _pages[0].Touch();
+                    _session.Pages[0].Touch();
 
                     long uiT0 = Stopwatch.GetTimestamp();
-                    var snap = OhibDocumentService.CaptureSnapshot(_pages, _currentPageIndex, null, BuildCurrentWorkspaceConfig(), r + 1);
+                    var snap = OhibDocumentService.CaptureSnapshot(_session.Pages, _session.CurrentPageIndex, null, BuildCurrentWorkspaceConfig(), r + 1);
                     double uiMs = (Stopwatch.GetTimestamp() - uiT0) * 1000.0 / Stopwatch.Frequency;
                     if (r == 0) coldUiMs = uiMs;
                     if (r > 0 || saveRounds == 1) uiBlocks.Add(uiMs);
@@ -724,8 +716,8 @@ public partial class MainWindow
                 long loadT0 = Stopwatch.GetTimestamp();
                 var loaded = await Task.Run(() => OhibDocumentService.Load(tempSavePath), ct);
                 double reloadMs = (Stopwatch.GetTimestamp() - loadT0) * 1000.0 / Stopwatch.Frequency;
-                int expectedStrokes = _pages.Sum(p => p.Strokes.Count);
-                bool intact = loaded.Pages.Count == _pages.Count
+                int expectedStrokes = _session.TotalStrokeCount();
+                bool intact = loaded.Pages.Count == _session.PageCount
                     && loaded.Pages.Sum(p => p.Strokes.Count) == expectedStrokes
                     && loaded.Pages[0].Images.Count == 6;
 
@@ -735,12 +727,12 @@ public partial class MainWindow
                 bool pass = uiP50 <= 3.0 && intact;
                 double sc = 1000.0 * Math.Clamp(1.0 / Math.Max(0.2, uiP50), 0.35, 1.2);
                 var tel = BuildTelemetry(snap0, sc, "热快照 UI 阻塞 P50 ≤ 3.0ms 且 .ohib 往返 100% 完整",
-                    Kv("文档规模与打包体积", $"{_pages.Count} 页 {expectedStrokes:N0} 笔 + 6 张高清贴图 · 文件体积 {fileSizeKb:N0} KB"),
+                    Kv("文档规模与打包体积", $"{_session.PageCount} 页 {expectedStrokes:N0} 笔 + 6 张高清贴图 · 文件体积 {fileSizeKb:N0} KB"),
                     Kv("UI 快照阻塞 (首次冷 / 热 P50 / 热 P95 / 热 Max)", $"{coldUiMs:0.00} / {uiP50:0.00} / {uiP95:0.00} / {uiMax:0.00} ms"),
                     Kv("后台落盘耗时 (P50 / Max) 与完整回读", $"后台 P50 {bgP50:0.0}ms / Max {bgMax:0.0}ms · 完整回读 {reloadMs:0.0}ms · 校验 {(intact ? "100%完整" : "异常")}"));
                 AddResult(new StressScenarioResult(7, "巨型板书边写边异步保存", pass,
                     $"UI 阻塞 {uiP50:0.00}ms · Max {uiMax:0.00}ms",
-                    $"{_pages.Count} 页 {expectedStrokes:N0} 笔 + 6 贴图（{fileSizeKb:N0}KB）保存 {saveRounds} 轮 · 后台 P50 {bgP50:0}ms · 保存期 1% Low {fm.Low1Fps:0} FPS · 校验 {(intact ? "100%" : "异常")}",
+                    $"{_session.PageCount} 页 {expectedStrokes:N0} 笔 + 6 贴图（{fileSizeKb:N0}KB）保存 {saveRounds} 轮 · 后台 P50 {bgP50:0}ms · 保存期 1% Low {fm.Low1Fps:0} FPS · 校验 {(intact ? "100%" : "异常")}",
                     sw.Elapsed.TotalSeconds, tel));
             }
 
@@ -771,7 +763,7 @@ public partial class MainWindow
                     sw.Elapsed.TotalSeconds, tel));
 
                 // Release the 11 extra multi-page stress buffers before entering CameraStage tests
-                if (_pages.Count > 1) _pages.RemoveRange(1, _pages.Count - 1);
+                while (_session.PageCount > 1) _session.DeletePage(_session.PageCount - 1);
             }
 
             // =========================================================================
@@ -1180,22 +1172,13 @@ public partial class MainWindow
             CameraStage.TestResetTransform();
             OhibLibraryModal.Close();
 
-            // Restore user's original workspace & real document revision 100% cleanly!
-            _pages.Clear();
-            _pages.AddRange(savedPages);
-            if (_pages.Count == 0) _pages.Add(new BoardPage());
-            _currentPageIndex = Math.Clamp(savedPageIndex, 0, _pages.Count - 1);
-            _documentRevision = _stressSavedDocRevBackup;
-            _lastAutoSavedRevision = _stressSavedAutoRevBackup;
-            _currentDocumentPath = _stressSavedDocPathBackup;
-            _stressSavedPagesBackup = null;
-
-            BoardCanvas.Page = _pages[_currentPageIndex];
+            // Restore user's original untouched BoardSession cleanly!
+            ReplaceActiveSession(savedSession);
+            _stressSavedSessionBackup = null;
             BoardCanvas.CurrentTool = savedTool;
             BoardCanvas.PenColor = savedColor;
             BoardCanvas.PenBrush = savedBrush;
             BoardCanvas.PenThickness = savedThickness;
-            UpdatePageIndicator();
 
             if (savedCameraVisible && !_cameraVisible) ShowCameraStage(fromRight: true);
             else if (!savedCameraVisible && _cameraVisible) HideCameraStage();

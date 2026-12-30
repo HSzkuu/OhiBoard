@@ -11,6 +11,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using ClassIsland.Shared.Enums;
 using OhiBoard.Controls;
+using OhiBoard.Documents;
 using OhiBoard.Hardware;
 using OhiBoard.Models;
 using OhiBoard.Plugins;
@@ -331,11 +332,10 @@ public partial class MainWindow
     {
         try
         {
-            int totalStrokes = 0;
-            foreach (var p in _pages) totalStrokes += p.Strokes.Count;
+            int totalStrokes = _session.TotalStrokeCount();
             double estVramMb = BoardCanvas.EstimateGpuCacheMemoryMb();
             string path = OhiBoardPerfMonitor.ExportReportToLogs(
-                pageCount: _pages.Count,
+                pageCount: _session.PageCount,
                 totalStrokes: totalStrokes,
                 activeGpuBuckets: BoardCanvas.ActiveGpuBucketCount,
                 gpuCacheScale: BoardCanvas.CommittedCacheScale,
@@ -353,21 +353,10 @@ public partial class MainWindow
     private void BumpDocumentRevision()
     {
         if (_stressIsolatingAutoSave) return;
-        _documentRevision++;
-        if (_currentPageIndex >= 0 && _currentPageIndex < _pages.Count)
-        {
-            _pages[_currentPageIndex].Touch();
-        }
+        _session.MarkContentChanged(touchCurrentPage: true);
     }
 
-    private bool HasAnyDocumentContent()
-    {
-        for (int i = 0; i < _pages.Count; i++)
-        {
-            if (_pages[i].Strokes.Count > 0 || _pages[i].Images.Count > 0) return true;
-        }
-        return false;
-    }
+    private bool HasAnyDocumentContent() => _session.HasAnyContent();
 
     private void ConfigureAutoSaveTimer()
     {
@@ -406,8 +395,8 @@ public partial class MainWindow
     private async Task TriggerAutoSaveAsync()
     {
         if (_stressIsolatingAutoSave || _isExitFlushInProgress || _isExitFlushComplete) return;
-        if (!_settings.AutoSaveEnabled || _pages.Count == 0) return;
-        if (_documentRevision == _lastAutoSavedRevision || !HasAnyDocumentContent()) return;
+        if (!_settings.AutoSaveEnabled || _session.PageCount == 0) return;
+        if (!_session.NeedsAutoSave) return;
 
         // P4 Writing Priority: defer auto-save while teacher is actively drawing, with a 30s max starvation deadline
         bool activelyWriting = BoardCanvas.IsActivelyWriting || CameraStage.CamInkCanvas.IsActivelyWriting;
@@ -431,15 +420,16 @@ public partial class MainWindow
 
         try
         {
-            long revToSave = _documentRevision;
+            var sessionAtStart = _session;
+            long revToSave = sessionAtStart.DocumentRevision;
             string autoDir = _settings.ResolveAutoSaveDirectory();
             string target = Path.Combine(autoDir, _sessionAutoSaveFileName);
             int maxKeep = Math.Clamp(_settings.AutoSaveMaxKeep, 5, 200);
 
             long uiT0 = Stopwatch.GetTimestamp();
             var snapshot = OhibDocumentService.CaptureSnapshot(
-                _pages,
-                _currentPageIndex,
+                sessionAtStart.Pages,
+                sessionAtStart.CurrentPageIndex,
                 explicitPreviewThumbnail: null, // Background software cover -> 0ms RenderTargetBitmap cost on UI!
                 workspaceConfig: BuildCurrentWorkspaceConfig(),
                 documentRevision: revToSave);
@@ -452,7 +442,10 @@ public partial class MainWindow
             double bgMs = (Stopwatch.GetTimestamp() - bgT0) * 1000.0 / Stopwatch.Frequency;
             OhiBoardPerfMonitor.RecordAutoSaveBackground(bgMs);
 
-            _lastAutoSavedRevision = Math.Max(_lastAutoSavedRevision, revToSave);
+            if (sessionAtStart.SessionId == _session.SessionId)
+            {
+                _session.MarkAutoSaveCompleted(revToSave);
+            }
             OhiBoardDebugLogger.Log("AUTOSAVE", $"AsyncAutoSave OK rev={revToSave} strokes={snapshot.TotalStrokes} uiBlock={uiBlockMs:0.00}ms bg={bgMs:0.0}ms");
         }
         catch (Exception ex)
@@ -465,7 +458,7 @@ public partial class MainWindow
             if (_autoSaveCoalescePending)
             {
                 _autoSaveCoalescePending = false;
-                if (_documentRevision != _lastAutoSavedRevision)
+                if (_session.NeedsAutoSave)
                 {
                     _ = Dispatcher.BeginInvoke(() => _ = TriggerAutoSaveAsync());
                 }
@@ -481,22 +474,22 @@ public partial class MainWindow
             // Non-blocking async wait on UI thread -> any in-flight TriggerAutoSaveAsync continuation completes
             // immediately with ZERO WPF SynchronizationContext deadlock!
             acquired = await _saveGate.WaitAsync(TimeSpan.FromSeconds(6));
-            if (acquired && _settings.AutoSaveEnabled && _pages.Count > 0 &&
-                _documentRevision != _lastAutoSavedRevision && HasAnyDocumentContent())
+            if (acquired && _settings.AutoSaveEnabled && _session.NeedsAutoSave)
             {
                 string autoDir = _settings.ResolveAutoSaveDirectory();
                 string target = Path.Combine(autoDir, _sessionAutoSaveFileName);
                 int maxKeep = Math.Clamp(_settings.AutoSaveMaxKeep, 5, 200);
-                long rev = _documentRevision;
+                var sessionAtExit = _session;
+                long rev = sessionAtExit.DocumentRevision;
                 var snapshot = OhibDocumentService.CaptureSnapshot(
-                    _pages,
-                    _currentPageIndex,
+                    sessionAtExit.Pages,
+                    sessionAtExit.CurrentPageIndex,
                     explicitPreviewThumbnail: null,
                     workspaceConfig: BuildCurrentWorkspaceConfig(),
                     documentRevision: rev);
                 await OhibDocumentService.SaveSnapshotAsync(target, snapshot);
                 await Task.Run(() => PruneOldAutoSaves(autoDir, maxKeep));
-                _lastAutoSavedRevision = Math.Max(_lastAutoSavedRevision, rev);
+                sessionAtExit.MarkAutoSaveCompleted(rev);
                 OhiBoardDebugLogger.Log("AUTOSAVE", $"Exit async flush OK rev={rev} strokes={snapshot.TotalStrokes}");
             }
         }
@@ -515,18 +508,12 @@ public partial class MainWindow
 
     private void RestoreRealWorkspaceFromStressBackupIfNeeded()
     {
-        if (!_stressIsolatingAutoSave && _stressSavedPagesBackup == null) return;
+        if (!_stressIsolatingAutoSave && _stressSavedSessionBackup == null) return;
         try { _realStressCts?.Cancel(); } catch { }
-        if (_stressSavedPagesBackup != null)
+        if (_stressSavedSessionBackup != null)
         {
-            _pages.Clear();
-            _pages.AddRange(_stressSavedPagesBackup);
-            if (_pages.Count == 0) _pages.Add(new BoardPage());
-            _currentPageIndex = Math.Clamp(_stressSavedPageIndexBackup, 0, _pages.Count - 1);
-            _documentRevision = _stressSavedDocRevBackup;
-            _lastAutoSavedRevision = _stressSavedAutoRevBackup;
-            _currentDocumentPath = _stressSavedDocPathBackup;
-            _stressSavedPagesBackup = null;
+            ReplaceActiveSession(_stressSavedSessionBackup);
+            _stressSavedSessionBackup = null;
         }
         _stressIsolatingAutoSave = false;
     }
@@ -862,16 +849,16 @@ public partial class MainWindow
             string batchDir = Path.Combine(baseDir, $"BoardAll_{DateTime.Now:yyyyMMdd_HHmmss}");
             Directory.CreateDirectory(batchDir);
 
-            int origIdx = _currentPageIndex;
-            for (int i = 0; i < _pages.Count; i++)
+            var origPage = _session.CurrentPage;
+            for (int i = 0; i < _session.PageCount; i++)
             {
-                BoardCanvas.Page = _pages[i];
+                BoardCanvas.Page = _session.Pages[i];
                 var rtb = BoardCanvas.RenderToBitmap(exportAllContent: true);
                 string file = Path.Combine(batchDir, $"Page_{i + 1:00}.png");
                 CameraStageControl.SavePng(rtb, file);
             }
-            BoardCanvas.Page = _pages[origIdx];
-            ShowToast($"已导出全部 {_pages.Count} 页板书至: {batchDir}");
+            BoardCanvas.Page = origPage;
+            ShowToast($"已导出全部 {_session.PageCount} 页板书至: {batchDir}");
         }
         catch (Exception ex)
         {
@@ -959,9 +946,7 @@ public partial class MainWindow
         try
         {
             var (loadedPages, pageIdx, workspace) = OhibDocumentService.Load(filePath);
-            _pages.Clear();
-            _pages.AddRange(loadedPages);
-            _currentDocumentPath = filePath;
+            var nextSession = BoardSession.FromLoadedDocument(loadedPages, pageIdx, filePath);
 
             // Restore workspace ink configuration stored inside .ohib (or fallback to saved settings.json config)
             if (workspace != null)
@@ -992,10 +977,9 @@ public partial class MainWindow
             SyncInkFromSettings();
             CameraStage.SyncInkFromSettings();
 
-            SwitchToPage(pageIdx);
-            _lastAutoSavedRevision = _documentRevision;
-            OhiBoardDebugLogger.Log("DOC", $"LoadOhib OK file={filePath} pages={_pages.Count} activePage={pageIdx + 1}");
-            ShowToast($"已打开板书：{Path.GetFileName(filePath)}（共 {_pages.Count} 页，已还原画笔配置）");
+            ReplaceActiveSession(nextSession);
+            OhiBoardDebugLogger.Log("DOC", $"LoadOhib OK file={filePath} pages={_session.PageCount} activePage={_session.CurrentPageIndex + 1}");
+            ShowToast($"已打开板书：{Path.GetFileName(filePath)}（共 {_session.PageCount} 页，已还原画笔配置）");
         }
         catch (Exception ex)
         {
@@ -1008,7 +992,8 @@ public partial class MainWindow
     {
         try
         {
-            string? targetPath = forceSaveAs ? null : _currentDocumentPath;
+            var sessionAtStart = _session;
+            string? targetPath = forceSaveAs ? null : sessionAtStart.CurrentDocumentPath;
             if (forceSaveAs)
             {
                 var dlg = new Microsoft.Win32.SaveFileDialog
@@ -1029,11 +1014,11 @@ public partial class MainWindow
                 targetPath = Path.Combine(_settings.ResolveSaveDirectory(), $"OhiBoard_{DateTime.Now:yyyyMMdd_HHmmss}.ohib");
             }
 
-            long revToSave = _documentRevision;
+            long revToSave = sessionAtStart.DocumentRevision;
             long uiT0 = Stopwatch.GetTimestamp();
             var snapshot = OhibDocumentService.CaptureSnapshot(
-                _pages,
-                _currentPageIndex,
+                sessionAtStart.Pages,
+                sessionAtStart.CurrentPageIndex,
                 explicitPreviewThumbnail: null,
                 workspaceConfig: BuildCurrentWorkspaceConfig(),
                 documentRevision: revToSave);
@@ -1050,8 +1035,10 @@ public partial class MainWindow
                 _saveGate.Release();
             }
 
-            _currentDocumentPath = targetPath;
-            _lastAutoSavedRevision = Math.Max(_lastAutoSavedRevision, revToSave);
+            if (sessionAtStart.SessionId == _session.SessionId)
+            {
+                _session.MarkManualSaveCompleted(revToSave, targetPath);
+            }
             OhiBoardDebugLogger.Log("DOC", $"SaveOhib OK file={targetPath} pages={snapshot.Pages.Count} uiBlock={uiBlockMs:0.00}ms forceSaveAs={forceSaveAs}");
             ShowToast($"已保存板书：{Path.GetFileName(targetPath)}（共 {snapshot.Pages.Count} 页）");
         }
@@ -1115,7 +1102,7 @@ public partial class MainWindow
             var rtb = BoardCanvas.RenderToBitmap(exportAll);
             string dir = _settings.ResolveExportDirectory();
             string tag = exportAll ? "Full" : "View";
-            string path = Path.Combine(dir, $"Board_P{_currentPageIndex + 1}_{tag}_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+            string path = Path.Combine(dir, $"Board_P{_session.CurrentPageIndex + 1}_{tag}_{DateTime.Now:yyyyMMdd_HHmmss}.png");
             CameraStageControl.SavePng(rtb, path);
             ShowToast($"已导出高清图片: {path}");
         }
@@ -1224,10 +1211,7 @@ public partial class MainWindow
         if (!_isExitFlushComplete)
         {
             bool hasInFlightSave = _saveGate.CurrentCount == 0;
-            bool hasUnsavedEdits = _settings.AutoSaveEnabled
-                && _pages.Count > 0
-                && _documentRevision != _lastAutoSavedRevision
-                && HasAnyDocumentContent();
+            bool hasUnsavedEdits = _settings.AutoSaveEnabled && _session.NeedsAutoSave;
 
             if (hasInFlightSave || hasUnsavedEdits)
             {

@@ -11,6 +11,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using ClassIsland.Shared.Enums;
 using OhiBoard.Controls;
+using OhiBoard.Documents;
 using OhiBoard.Hardware;
 using OhiBoard.Models;
 using OhiBoard.Plugins;
@@ -387,43 +388,64 @@ public partial class MainWindow
 
     #region Multi-Page Whiteboard Management
 
+    private void AttachSessionEvents(BoardSession session)
+    {
+        session.PageSelectionChanged += OnSessionPageSelectionChanged;
+    }
+
+    private void DetachSessionEvents(BoardSession? session)
+    {
+        if (session != null) session.PageSelectionChanged -= OnSessionPageSelectionChanged;
+    }
+
+    private void ReplaceActiveSession(BoardSession nextSession)
+    {
+        DetachSessionEvents(_session);
+        _session = nextSession;
+        AttachSessionEvents(_session);
+        BoardCanvas.Page = _session.CurrentPage;
+        UpdatePageIndicator();
+        _pluginManager?.NotifyPageChanged(_session.CurrentPageIndex);
+    }
+
+    private void OnSessionPageSelectionChanged(PageSelectionChangedEventArgs args)
+    {
+        BoardCanvas.Page = args.CurrentPage;
+        OhiBoardDebugLogger.Log("BOARD", $"SwitchToPage index={args.CurrentIndex + 1}/{args.PageCount} strokes={args.CurrentPage.Strokes.Count} images={args.CurrentPage.Images.Count}");
+        UpdatePageIndicator();
+        _pluginManager?.NotifyPageChanged(args.CurrentIndex);
+    }
+
     private void UpdatePageIndicator()
     {
-        PageIndicatorBtn.Content = $"{_currentPageIndex + 1} / {_pages.Count}";
+        PageIndicatorBtn.Content = $"{_session.CurrentPageIndex + 1} / {_session.PageCount}";
     }
 
     private void SwitchToPage(int index)
     {
-        if (index < 0 || index >= _pages.Count) return;
-        _currentPageIndex = index;
-        BoardCanvas.Page = _pages[index];
-        OhiBoardDebugLogger.Log("BOARD", $"SwitchToPage index={index + 1}/{_pages.Count} strokes={_pages[index].Strokes.Count} images={_pages[index].Images.Count}");
-        UpdatePageIndicator();
-        _pluginManager?.NotifyPageChanged(index);
+        _session.SwitchToPage(index);
     }
 
     private void PrevPage_Click(object sender, RoutedEventArgs e)
     {
-        if (_currentPageIndex > 0) SwitchToPage(_currentPageIndex - 1);
+        _session.SwitchPrevious();
     }
 
     private void NextPage_Click(object sender, RoutedEventArgs e)
     {
-        if (_currentPageIndex < _pages.Count - 1) SwitchToPage(_currentPageIndex + 1);
+        _session.SwitchNext();
+    }
+
+    private BoardPage CreateNewPage(bool showToast = true)
+    {
+        var next = _session.AddPage();
+        if (showToast) ShowToast($"已新建第 {_session.PageCount} 页白板");
+        return next;
     }
 
     private void AddPage_Click(object sender, RoutedEventArgs e)
     {
-        var cur = _pages[_currentPageIndex];
-        var next = new BoardPage
-        {
-            BackgroundColor = cur.BackgroundColor,
-            Pattern = cur.Pattern
-        };
-        _pages.Add(next);
-        BumpDocumentRevision();
-        SwitchToPage(_pages.Count - 1);
-        ShowToast($"已新建第 {_pages.Count} 页白板");
+        CreateNewPage(showToast: true);
     }
 
     private void TogglePageDrawer_Click(object sender, RoutedEventArgs e)
@@ -434,20 +456,20 @@ public partial class MainWindow
 
     private void AddPageFromDrawer_Click(object sender, RoutedEventArgs e)
     {
-        AddPage_Click(sender, e);
+        CreateNewPage(showToast: true);
         RebuildPageDrawer();
     }
 
     private void RebuildPageDrawer()
     {
         PageListPanel.Children.Clear();
-        if (PageCountBadge != null) PageCountBadge.Text = $"共 {_pages.Count} 页";
+        if (PageCountBadge != null) PageCountBadge.Text = $"共 {_session.PageCount} 页";
 
-        for (int i = 0; i < _pages.Count; i++)
+        for (int i = 0; i < _session.PageCount; i++)
         {
             int idx = i;
-            var pg = _pages[i];
-            bool isCurrent = i == _currentPageIndex;
+            var pg = _session.Pages[i];
+            bool isCurrent = i == _session.CurrentPageIndex;
 
             // Render crisp 16:9 live thumbnail of this page (background + pattern + pasted images + ink strokes!)
             BitmapSource thumbBmp = BoardCanvas.RenderPageThumbnail(pg, 192, 108);
@@ -533,7 +555,7 @@ public partial class MainWindow
             };
             actionPanel.Children.Add(dupBtn);
 
-            if (_pages.Count > 1)
+            if (_session.PageCount > 1)
             {
                 var delBtn = new Button
                 {
@@ -548,11 +570,10 @@ public partial class MainWindow
                 delBtn.Click += (_, ev) =>
                 {
                     ev.Handled = true;
-                    _pages.RemoveAt(idx);
-                    BumpDocumentRevision();
-                    if (_currentPageIndex >= _pages.Count) _currentPageIndex = _pages.Count - 1;
-                    SwitchToPage(_currentPageIndex);
-                    RebuildPageDrawer();
+                    if (_session.DeletePage(idx))
+                    {
+                        RebuildPageDrawer();
+                    }
                 };
                 actionPanel.Children.Add(delBtn);
             }
@@ -574,43 +595,10 @@ public partial class MainWindow
 
     private void DuplicatePage(int index)
     {
-        if (index < 0 || index >= _pages.Count) return;
-        var src = _pages[index];
-        var copy = new BoardPage
+        if (_session.DuplicatePage(index) != null)
         {
-            BackgroundColor = src.BackgroundColor,
-            Pattern = src.Pattern,
-            OffsetX = src.OffsetX,
-            OffsetY = src.OffsetY,
-            Zoom = src.Zoom
-        };
-        foreach (var img in src.Images)
-        {
-            copy.Images.Add(new BoardImageItem(img.Image, img.X, img.Y, img.Width, img.Height)
-            {
-                RotationDegrees = img.RotationDegrees,
-                IsAboveStrokes = img.IsAboveStrokes
-            });
+            ShowToast($"已复制为第 {_session.CurrentPageIndex + 1} 页");
         }
-        foreach (var s in src.Strokes)
-        {
-            var ns = new StrokeItem
-            {
-                Color = s.Color,
-                BaseThickness = s.BaseThickness,
-                IsHighlighter = s.IsHighlighter,
-                ShapeKind = s.ShapeKind,
-                Brush = s.Brush,
-                TextureSeed = s.TextureSeed
-            };
-            ns.Points.AddRange(s.Points);
-            ns.RecomputeBounds();
-            copy.Strokes.Add(ns);
-        }
-        _pages.Insert(index + 1, copy);
-        BumpDocumentRevision();
-        SwitchToPage(index + 1);
-        ShowToast($"已复制为第 {index + 2} 页");
     }
 
     #endregion
