@@ -210,7 +210,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         {
             _d2dZoomRebuildTimer = new System.Windows.Threading.DispatcherTimer
             {
-                Interval = TimeSpan.FromMilliseconds(260)
+                Interval = TimeSpan.FromMilliseconds(180)
             };
             _d2dZoomRebuildTimer.Tick += (_, _) =>
             {
@@ -218,8 +218,8 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
                 if (!IsDirect2DBackendActive) return;
                 if (EnsureD2DSurfaceReady())
                 {
-                    _d2dRenderer!.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom, allowProgressive: true);
-                    ScheduleD2DProgressivePump();
+                    _d2dLastZoom = _page.Zoom;
+                    _d2dRenderer!.RebuildViewport(_spatialIndex, _page.Strokes, _page.OffsetX, _page.OffsetY, _page.Zoom);
                 }
             };
         }
@@ -621,15 +621,14 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement
         if (_d2dBackendActive && EnsureD2DSurfaceReady())
         {
             FlushPendingD2DEraseDirtyNow();
-            if (Math.Abs(_page.Zoom - _d2dLastZoom) < 1e-4)
+            if (_d2dRenderer!.IsZoomSynced(_page.Zoom))
             {
-                _d2dRenderer!.CancelProgressiveRebuild();
                 _d2dRenderer.PanTo(_page.OffsetX, _page.OffsetY, _page.Zoom, _spatialIndex, _page.Strokes);
             }
             else
             {
                 _d2dLastZoom = _page.Zoom;
-                _d2dRenderer!.PreviewTransform(_page.OffsetX, _page.OffsetY, _page.Zoom, _spatialIndex);
+                _d2dRenderer.PreviewTransform(_page.OffsetX, _page.OffsetY, _page.Zoom, _spatialIndex);
                 ScheduleD2DZoomRebuild();
             }
         }

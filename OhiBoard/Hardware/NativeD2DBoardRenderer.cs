@@ -71,6 +71,7 @@ public sealed unsafe class NativeD2DBoardRenderer : IDisposable
     public int PixelWidth => _pixelWidth;
     public int PixelHeight => _pixelHeight;
     public double EstimatedVramMb => IsReady ? (_pixelWidth * (double)_pixelHeight * 4.0 * 3.0) / (1024.0 * 1024.0) : 0.0;
+    public bool IsZoomSynced(double zoom) => _hasBakedViewport && Math.Abs(zoom - _bakedZoom) < 1e-4;
 
     public bool EnsureSurface(double logicalWidth, double logicalHeight, double dpiScale, HardwareTuningPlan tuning)
     {
@@ -223,12 +224,10 @@ public sealed unsafe class NativeD2DBoardRenderer : IDisposable
     }
 
     /// <summary>
-    /// Hardware Direct2D viewport rebuild of ONLY strokes intersecting the visible world rect.
-    /// When >1,200 strokes are visible simultaneously (e.g. 10,000-stroke board zoomed out),
-    /// renders the first 1,200 immediately (~10ms) and queues the rest for progressive frame-by-frame
-    /// completion via StepProgressiveRebuild() so no single frame ever stalls for 175ms!
+    /// Complete hardware Direct2D viewport rebuild of ALL strokes intersecting the visible world rect.
+    /// Always draws 100% of visible strokes atomically so no stroke can ever disappear during rapid zoom/pan!
     /// </summary>
-    public bool RebuildViewport(StrokeSpatialIndex spatialIndex, IReadOnlyList<StrokeItem> allStrokes, double offsetX, double offsetY, double zoom, bool allowProgressive = true)
+    public bool RebuildViewport(StrokeSpatialIndex spatialIndex, IReadOnlyList<StrokeItem> allStrokes, double offsetX, double offsetY, double zoom, bool allowProgressive = false)
     {
         if (!IsReady) return false;
         _progressiveQueue.Clear();
@@ -255,11 +254,6 @@ public sealed unsafe class NativeD2DBoardRenderer : IDisposable
             }
         }
 
-        const int firstBatchLimit = 1200;
-        int immediateCount = (allowProgressive && _queryScratch.Count > firstBatchLimit)
-            ? firstBatchLimit
-            : _queryScratch.Count;
-
         var gpu = NativeGpuContext.Instance;
         lock (gpu.SyncRoot)
         {
@@ -270,7 +264,7 @@ public sealed unsafe class NativeD2DBoardRenderer : IDisposable
             ClearTransparent();
             SetWorldToPixelTransform(offsetX, offsetY, zoom);
 
-            for (int i = 0; i < immediateCount; i++)
+            for (int i = 0; i < _queryScratch.Count; i++)
             {
                 DrawStrokeInternal(_queryScratch[i]);
             }
@@ -283,15 +277,6 @@ public sealed unsafe class NativeD2DBoardRenderer : IDisposable
             _hasBakedViewport = true;
 
             if (!CopyCommittedToPresentFull()) return false;
-        }
-
-        if (immediateCount < _queryScratch.Count)
-        {
-            _progressiveQueue.AddRange(_queryScratch);
-            _progressiveCursor = immediateCount;
-            _progressiveOx = offsetX;
-            _progressiveOy = offsetY;
-            _progressiveZoom = zoom;
         }
 
         return _presentSurface!.PresentDirtyRect(new Int32Rect(0, 0, _pixelWidth, _pixelHeight));
@@ -674,13 +659,25 @@ public sealed unsafe class NativeD2DBoardRenderer : IDisposable
             int clampedB = Math.Clamp(dstB, 0, _pixelHeight);
 
             if (clampedL > 0)
-                FillStripOnCurrentTarget(new Int32Rect(0, 0, clampedL + 1, _pixelHeight), offsetX, offsetY, zoom, spatialIndex);
+            {
+                int w = Math.Min(_pixelWidth, clampedL + 2);
+                FillStripOnCurrentTarget(new Int32Rect(0, 0, w, _pixelHeight), offsetX, offsetY, zoom, spatialIndex);
+            }
             if (clampedR < _pixelWidth)
-                FillStripOnCurrentTarget(new Int32Rect(Math.Max(0, clampedR - 1), 0, _pixelWidth - Math.Max(0, clampedR - 1), _pixelHeight), offsetX, offsetY, zoom, spatialIndex);
+            {
+                int x = Math.Max(0, clampedR - 2);
+                FillStripOnCurrentTarget(new Int32Rect(x, 0, _pixelWidth - x, _pixelHeight), offsetX, offsetY, zoom, spatialIndex);
+            }
             if (clampedT > 0 && clampedR > clampedL)
-                FillStripOnCurrentTarget(new Int32Rect(clampedL, 0, clampedR - clampedL, clampedT + 1), offsetX, offsetY, zoom, spatialIndex);
+            {
+                int h = Math.Min(_pixelHeight, clampedT + 2);
+                FillStripOnCurrentTarget(new Int32Rect(clampedL, 0, clampedR - clampedL, h), offsetX, offsetY, zoom, spatialIndex);
+            }
             if (clampedB < _pixelHeight && clampedR > clampedL)
-                FillStripOnCurrentTarget(new Int32Rect(clampedL, Math.Max(0, clampedB - 1), clampedR - clampedL, _pixelHeight - Math.Max(0, clampedB - 1)), offsetX, offsetY, zoom, spatialIndex);
+            {
+                int y = Math.Max(0, clampedB - 2);
+                FillStripOnCurrentTarget(new Int32Rect(clampedL, y, clampedR - clampedL, _pixelHeight - y), offsetX, offsetY, zoom, spatialIndex);
+            }
         }
 
         if (!EndDrawSafe()) return false;
