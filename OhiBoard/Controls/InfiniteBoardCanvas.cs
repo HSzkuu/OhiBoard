@@ -43,13 +43,18 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInput
     private readonly DrawingVisual _topImagesVisual = new();
     private readonly DrawingVisual _overlayVisual = new();
 
-    // R5 Isolated single active committed-ink backend (WPF 512px spatial tiles OR Direct2D 1.1 GPU; never both!)
+    // R5/R8 Isolated single active committed-ink backend (Direct3D 11 SwapChain, Direct2D 1.1 GPU, or WPF 512px spatial tiles; never mixed!)
     private readonly RenderBackendContext _renderContext;
     private IBoardRenderBackend _renderBackend;
     private string _inkBackendSetting = "Wpf";
     private int _forcedD2DPixelWidth;
     private int _forcedD2DPixelHeight;
     private double _cachedDpiScale = 1.0;
+
+    internal bool AllowNativeSwapChainHost { get; set; }
+    internal event Action<D3D11SwapChainBoardBackend?>? NativeSwapChainBackendChanged;
+    internal event Action? NativeCanvasPointerDown;
+    private static readonly SolidColorBrush ChromaKeyCutoutBrush = FreezeBrush(D3D11SwapChainBoardBackend.ChromaKeyColor);
 
     // R3/R4 Single owners for logical editing, viewport transforms & per-pointer input state
     private readonly BoardEditor _editor = new();
@@ -75,6 +80,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInput
         HighResFramePacer.PulseActivityBoost();
     }
     internal IBoardRenderBackend ActiveRenderBackend => _renderBackend;
+    public bool IsDirect3D11BackendActive => _renderBackend is D3D11SwapChainBoardBackend && _renderBackend.IsReady;
     public bool IsDirect2DBackendActive => _renderBackend is D2DBoardRenderBackend && _renderBackend.IsReady;
     public string ActiveInkBackendLabel => _renderBackend.DisplayLabel;
     public bool IsCommittedGpuCacheActive => _renderBackend.IsGpuCacheActive;
@@ -85,18 +91,46 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInput
     public void SetInkRenderBackend(string mode)
     {
         string normalized = string.IsNullOrWhiteSpace(mode) ? "Auto" : mode.Trim();
-        bool wantD2D = !normalized.Equals("Wpf", StringComparison.OrdinalIgnoreCase)
+        bool wantD3D11 = AllowNativeSwapChainHost &&
+            (normalized.Equals("Direct3D11", StringComparison.OrdinalIgnoreCase)
+             || normalized.Equals("Auto", StringComparison.OrdinalIgnoreCase));
+        bool wantD2D = !wantD3D11
+            && !normalized.Equals("Wpf", StringComparison.OrdinalIgnoreCase)
             && NativeGpuContext.Instance.HasDirect2D
             && NativeGpuContext.Instance.HasD3DImageBridge
             && !NativeGpuContext.Instance.IsDeviceLost();
 
-        bool currentlyMatches = wantD2D
-            ? (_renderBackend is D2DBoardRenderBackend)
-            : (_renderBackend is WpfTileRenderBackend);
+        bool currentlyMatches = wantD3D11
+            ? (_renderBackend is D3D11SwapChainBoardBackend && _renderBackend.IsReady)
+            : (wantD2D
+                ? (_renderBackend is D2DBoardRenderBackend)
+                : (_renderBackend is WpfTileRenderBackend));
         if (normalized.Equals(_inkBackendSetting, StringComparison.OrdinalIgnoreCase) && currentlyMatches)
             return;
 
         _inkBackendSetting = normalized;
+
+        if (wantD3D11)
+        {
+            try
+            {
+                double dpi = _cachedDpiScale > 0.25 ? _cachedDpiScale : 1.0;
+                int initW = ActualWidth >= 16 ? Math.Max(64, (int)Math.Round(ActualWidth * dpi)) : 1280;
+                int initH = ActualHeight >= 16 ? Math.Max(64, (int)Math.Round(ActualHeight * dpi)) : 720;
+                var d3d11 = new D3D11SwapChainBoardBackend(_renderContext, initW, initH, dpi);
+                SwitchRenderBackend(d3d11);
+                return;
+            }
+            catch (Exception ex)
+            {
+                OhiBoardDebugLogger.LogError("D3D11", "Direct3D 11 SwapChain backend unavailable, falling back", ex);
+                // Fall back to Direct2D if healthy, otherwise WPF
+                wantD2D = NativeGpuContext.Instance.HasDirect2D
+                    && NativeGpuContext.Instance.HasD3DImageBridge
+                    && !NativeGpuContext.Instance.IsDeviceLost();
+            }
+        }
+
         if (wantD2D)
         {
             var d2d = new D2DBoardRenderBackend(_renderContext);
@@ -116,14 +150,27 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInput
     {
         if (ReferenceEquals(_renderBackend, nextBackend)) return;
         var prev = _renderBackend;
+        if (prev is D3D11SwapChainBoardBackend prevD3D11)
+        {
+            UnhookNativeSwapChainInput(prevD3D11.Presenter);
+        }
         prev.Detach();
         prev.Dispose();
 
         _renderBackend = nextBackend;
         _renderBackend.Attach(_committedStrokesLayer, _d2dCommittedVisual);
         _renderBackend.BindPage(_page);
+        if (_renderBackend is D3D11SwapChainBoardBackend nextD3D11)
+        {
+            HookNativeSwapChainInput(nextD3D11.Presenter);
+        }
+
+        _dirtyBg = true;
+        _dirtyImages = true;
         _dirtyCommittedSync = true;
+        _dirtyOverlay = true;
         ScheduleRender();
+        NativeSwapChainBackendChanged?.Invoke(_renderBackend as D3D11SwapChainBoardBackend);
     }
 
     private void FallbackToWpfBackend()
@@ -134,9 +181,14 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInput
 
     public void DisposeGpuResources()
     {
+        if (_renderBackend is D3D11SwapChainBoardBackend prevD3D11)
+        {
+            UnhookNativeSwapChainInput(prevD3D11.Presenter);
+        }
         _renderBackend.Detach();
         _renderBackend.Dispose();
         _renderBackend = new WpfTileRenderBackend(_renderContext);
+        NativeSwapChainBackendChanged?.Invoke(null);
     }
 
     public double EstimateGpuCacheMemoryMb() => _renderBackend.EstimateMemoryMb();
@@ -352,7 +404,7 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInput
     {
         MarkCanvasActive();
         UpdateWorldTransformNow();
-        if (_page.Pattern != BackgroundPattern.None)
+        if (_page.Pattern != BackgroundPattern.None && !_renderBackend.OwnsFullCanvasPresentation)
         {
             _dirtyBg = true;
         }
@@ -373,22 +425,40 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInput
         _renderScheduled = false;
         if (ActualWidth <= 0 || ActualHeight <= 0) return;
 
+        bool fullGpu = _renderBackend.OwnsFullCanvasPresentation;
         if (_dirtyBg)
         {
             _dirtyBg = false;
             using DrawingContext dc = _backgroundVisual.RenderOpen();
-            DrawBackgroundForPage(dc, _page, ActualWidth, ActualHeight, _page.OffsetX, _page.OffsetY, _page.Zoom);
+            if (fullGpu)
+            {
+                dc.DrawRectangle(ChromaKeyCutoutBrush, null, new Rect(0, 0, ActualWidth, ActualHeight));
+                _renderBackend.OnBackgroundChanged(_page);
+            }
+            else
+            {
+                DrawBackgroundForPage(dc, _page, ActualWidth, ActualHeight, _page.OffsetX, _page.OffsetY, _page.Zoom);
+            }
         }
         if (_dirtyImages)
         {
             _dirtyImages = false;
-            using (DrawingContext dc = _imagesVisual.RenderOpen())
+            if (fullGpu)
             {
-                DrawImagesInWorldSpace(dc, _page, aboveStrokes: false);
+                using (DrawingContext dc = _imagesVisual.RenderOpen()) { }
+                using (DrawingContext dcTop = _topImagesVisual.RenderOpen()) { }
+                _renderBackend.OnImagesChanged(_page);
             }
-            using (DrawingContext dcTop = _topImagesVisual.RenderOpen())
+            else
             {
-                DrawImagesInWorldSpace(dcTop, _page, aboveStrokes: true);
+                using (DrawingContext dc = _imagesVisual.RenderOpen())
+                {
+                    DrawImagesInWorldSpace(dc, _page, aboveStrokes: false);
+                }
+                using (DrawingContext dcTop = _topImagesVisual.RenderOpen())
+                {
+                    DrawImagesInWorldSpace(dcTop, _page, aboveStrokes: true);
+                }
             }
         }
         if (_dirtyCommittedSync)
@@ -937,6 +1007,13 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInput
     {
         StopSmoothZoom();
         _inputController.CancelAllActive();
+        if (_renderBackend.OwnsFullCanvasPresentation && _liveStates.Count > 0)
+        {
+            foreach (var s in _liveStates.Keys)
+            {
+                _renderBackend.OnLiveStrokeCancelled(s);
+            }
+        }
         _liveStates.Clear();
         _liveStrokeCount = 0;
         _liveSegmentsLayer.Children.Clear();
@@ -963,11 +1040,24 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInput
         _liveStates[stroke] = state;
         _liveStrokeCount = _liveStates.Count;
         MarkCanvasActive();
-        _liveSegmentsLayer.Children.Add(state.Container);
-        // Flush initial pen-down dot synchronously (0ms queue delay for immediate tactile feedback!)
-        _dirtyLive = false;
-        FlushLiveStrokes();
-        _lastLiveFlushTicks = Stopwatch.GetTimestamp();
+
+        if (_renderBackend.OwnsFullCanvasPresentation)
+        {
+            long t0 = Stopwatch.GetTimestamp();
+            _renderBackend.OnLiveStrokeStarted(stroke);
+            state.Dirty = false;
+            LastLiveFlushMs = (Stopwatch.GetTimestamp() - t0) * InvTimestampFreqMs;
+            _lastLiveFlushTicks = Stopwatch.GetTimestamp();
+        }
+        else
+        {
+            _liveSegmentsLayer.Children.Add(state.Container);
+            // Flush initial pen-down dot synchronously (0ms queue delay for immediate tactile feedback!)
+            _dirtyLive = false;
+            FlushLiveStrokes();
+            _lastLiveFlushTicks = Stopwatch.GetTimestamp();
+        }
+
         if (OhiBoardDebugLogger.Enabled && OhiBoardDebugLogger.LogInkEvents)
         {
             OhiBoardDebugLogger.LogInk($"StrokeDown tool={stroke.ShapeKind} brush={stroke.Brush} color=#{stroke.Color.R:X2}{stroke.Color.G:X2}{stroke.Color.B:X2} width={stroke.BaseThickness:0.0} zoom={_page.Zoom:0.00} existing={_page.Strokes.Count}");
@@ -980,7 +1070,10 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInput
     private LiveStrokeState? DetachLiveStrokeForCommit(StrokeItem stroke)
     {
         if (!_liveStates.TryGetValue(stroke, out var state)) return null;
-        _liveSegmentsLayer.Children.Remove(state.Container);
+        if (!_renderBackend.OwnsFullCanvasPresentation)
+        {
+            _liveSegmentsLayer.Children.Remove(state.Container);
+        }
         _liveStates.Remove(stroke);
         _liveStrokeCount = _liveStates.Count;
         return state;
@@ -990,13 +1083,20 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInput
     {
         if (_liveStates.TryGetValue(stroke, out var state))
         {
-            _liveSegmentsLayer.Children.Remove(state.Container);
+            if (_renderBackend.OwnsFullCanvasPresentation)
+            {
+                _renderBackend.OnLiveStrokeCancelled(stroke);
+            }
+            else
+            {
+                _liveSegmentsLayer.Children.Remove(state.Container);
+                if (state.D2DStreamedEndIndex > 0)
+                {
+                    _renderBackend.CancelStreamedLiveStroke(stroke, _page);
+                }
+            }
             _liveStates.Remove(stroke);
             _liveStrokeCount = _liveStates.Count;
-            if (state.D2DStreamedEndIndex > 0)
-            {
-                _renderBackend.CancelStreamedLiveStroke(stroke, _page);
-            }
         }
     }
 
@@ -1007,6 +1107,20 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInput
             state.Dirty = true;
             MarkCanvasActive();
             long now = Stopwatch.GetTimestamp();
+
+            if (_renderBackend.OwnsFullCanvasPresentation)
+            {
+                // Dedicated D3D11 render thread: incremental O(delta) tessellation + lock-free enqueue (zero WPF visual work!)
+                state.Dirty = false;
+                _renderBackend.OnLiveStrokeUpdated(stroke);
+                long t1 = Stopwatch.GetTimestamp();
+                LastLiveFlushMs = (t1 - now) * InvTimestampFreqMs;
+                _lastLiveFlushTicks = t1;
+                if (OhiBoardPerfMonitor.LightweightSamplingEnabled || OhiBoardPerfMonitor.Enabled)
+                    OhiBoardPerfMonitor.RecordLiveFlush(LastLiveFlushMs);
+                return;
+            }
+
             // Flush live ink synchronously on input thread (rate adapts to monitor Hz & CPU tier) so WPF MIL picks it up
             // in the CURRENT VSync frame instead of waiting for next DispatcherPriority.Render
             if (_tuning.EnableLowLatencySyncInk && now - _lastLiveFlushTicks >= _minSyncLiveFlushTicks)
@@ -1027,6 +1141,21 @@ public sealed partial class InfiniteBoardCanvas : FrameworkElement, ICanvasInput
     {
         if (_liveStates.Count == 0) return;
         long t0 = Stopwatch.GetTimestamp();
+
+        if (_renderBackend.OwnsFullCanvasPresentation)
+        {
+            foreach (var state in _liveStates.Values)
+            {
+                if (!state.Dirty) continue;
+                state.Dirty = false;
+                _renderBackend.OnLiveStrokeUpdated(state.Stroke);
+            }
+            LastLiveFlushMs = (Stopwatch.GetTimestamp() - t0) * InvTimestampFreqMs;
+            if (OhiBoardPerfMonitor.LightweightSamplingEnabled || OhiBoardPerfMonitor.Enabled)
+                OhiBoardPerfMonitor.RecordLiveFlush(LastLiveFlushMs);
+            return;
+        }
+
         int maxPts = 0;
 
         foreach (var state in _liveStates.Values)

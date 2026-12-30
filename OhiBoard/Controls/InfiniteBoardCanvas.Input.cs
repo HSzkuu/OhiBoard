@@ -4,6 +4,7 @@ using System.Windows.Input;
 using OhiBoard.Editing;
 using OhiBoard.Input;
 using OhiBoard.Models;
+using OhiBoard.Rendering.Direct3D11;
 
 namespace OhiBoard.Controls;
 
@@ -244,6 +245,134 @@ public sealed partial class InfiniteBoardCanvas
         double factor = e.Delta > 0 ? 1.14 : 1.0 / 1.14;
         ZoomBySmooth(factor, e.GetPosition(this));
         e.Handled = true;
+    }
+
+    #endregion
+
+    #region Native Win32 SwapChain Pointer & Wheel Input Adapter (Direct3D 11 Backend)
+
+    internal void HookNativeSwapChainInput(SwapChainPresenter presenter)
+    {
+        presenter.PointerDown += OnNativePointerDown;
+        presenter.PointerMove += OnNativePointerMove;
+        presenter.PointerUp += OnNativePointerUp;
+        presenter.PointerCaptureLost += OnNativePointerCaptureLost;
+        presenter.MouseWheel += OnNativeMouseWheel;
+    }
+
+    internal void UnhookNativeSwapChainInput(SwapChainPresenter presenter)
+    {
+        presenter.PointerDown -= OnNativePointerDown;
+        presenter.PointerMove -= OnNativePointerMove;
+        presenter.PointerUp -= OnNativePointerUp;
+        presenter.PointerCaptureLost -= OnNativePointerCaptureLost;
+        presenter.MouseWheel -= OnNativeMouseWheel;
+    }
+
+    private void OnNativePointerDown(NativePointerEvent ev)
+    {
+        NativeCanvasPointerDown?.Invoke();
+        long now = Stopwatch.GetTimestamp();
+        switch (ev.Kind)
+        {
+            case NativePointerDeviceKind.Pen:
+                _inputController.OnStylusDown(ev.ClientDip, ev.Pressure, ev.Inverted, now);
+                break;
+            case NativePointerDeviceKind.Touch:
+                _inputController.OnTouchDown(ev.PointerId, ev.ClientDip, ev.ContactSizeDip, now);
+                break;
+            default:
+                _inputController.OnMouseDown(ev.ClientDip, ev.IsPanButton, ev.IsPrimaryButton, now);
+                break;
+        }
+    }
+
+    private void OnNativePointerMove(NativePointerEvent ev, NativePointerEvent[]? history, int historyCount)
+    {
+        long now = Stopwatch.GetTimestamp();
+        switch (ev.Kind)
+        {
+            case NativePointerDeviceKind.Pen:
+                if (!_inputController.IsStylusActive) return;
+                if (history != null && historyCount > 0)
+                {
+                    if (historyCount > _stylusSampleScratch.Length)
+                        _stylusSampleScratch = new PointerSample[Math.Max(historyCount, _stylusSampleScratch.Length * 2)];
+                    for (int i = 0; i < historyCount; i++)
+                    {
+                        float? p = (i == historyCount - 1) ? ev.Pressure : history[i].Pressure ?? ev.Pressure;
+                        _stylusSampleScratch[i] = new PointerSample(history[i].ClientDip, p);
+                    }
+                    _inputController.OnStylusMove(ev.ClientDip, _stylusSampleScratch.AsSpan(0, historyCount), ev.Inverted, now);
+                }
+                else
+                {
+                    _stylusSampleScratch[0] = new PointerSample(ev.ClientDip, ev.Pressure);
+                    _inputController.OnStylusMove(ev.ClientDip, _stylusSampleScratch.AsSpan(0, 1), ev.Inverted, now);
+                }
+                break;
+
+            case NativePointerDeviceKind.Touch:
+                if (history != null && historyCount > 0)
+                {
+                    if (historyCount > _touchSampleScratch.Length)
+                        _touchSampleScratch = new Point[Math.Max(historyCount, _touchSampleScratch.Length * 2)];
+                    for (int i = 0; i < historyCount; i++)
+                    {
+                        _touchSampleScratch[i] = history[i].ClientDip;
+                    }
+                    _inputController.OnTouchMove(ev.PointerId, ev.ClientDip, ev.ContactSizeDip, _touchSampleScratch.AsSpan(0, historyCount), now);
+                }
+                else
+                {
+                    _touchSampleScratch[0] = ev.ClientDip;
+                    _inputController.OnTouchMove(ev.PointerId, ev.ClientDip, ev.ContactSizeDip, _touchSampleScratch.AsSpan(0, 1), now);
+                }
+                break;
+
+            default:
+                if (!_inputController.IsMouseActive) return;
+                _inputController.OnMouseMove(ev.ClientDip, now);
+                break;
+        }
+    }
+
+    private void OnNativePointerUp(NativePointerEvent ev)
+    {
+        switch (ev.Kind)
+        {
+            case NativePointerDeviceKind.Pen:
+                _inputController.OnStylusUpNormal();
+                break;
+            case NativePointerDeviceKind.Touch:
+                _inputController.OnTouchUpNormal(ev.PointerId);
+                break;
+            default:
+                _inputController.OnMouseUpNormal();
+                break;
+        }
+    }
+
+    private void OnNativePointerCaptureLost(NativePointerEvent ev)
+    {
+        switch (ev.Kind)
+        {
+            case NativePointerDeviceKind.Pen:
+                _inputController.OnStylusCaptureLost();
+                break;
+            case NativePointerDeviceKind.Touch:
+                _inputController.OnTouchCaptureLost(ev.PointerId);
+                break;
+            default:
+                _inputController.OnMouseCaptureLost();
+                break;
+        }
+    }
+
+    private void OnNativeMouseWheel(Point clientDip, int delta)
+    {
+        double factor = delta > 0 ? 1.14 : 1.0 / 1.14;
+        ZoomBySmooth(factor, clientDip);
     }
 
     #endregion

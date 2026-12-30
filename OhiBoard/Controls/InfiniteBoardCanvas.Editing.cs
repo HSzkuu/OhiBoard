@@ -194,7 +194,8 @@ public sealed partial class InfiniteBoardCanvas
 
         // Prepare optional WPF promoted live container when chunked live visuals can be reused O(1)
         Visual? promotedWpfVisual = null;
-        if (!_renderBackend.SupportsLiveChunkStreaming
+        if (!_renderBackend.OwnsFullCanvasPresentation
+            && !_renderBackend.SupportsLiveChunkStreaming
             && detachedLive != null
             && !detachedLive.SingleVisualOnly
             && detachedLive.CommittedChunkEndIndex > 0

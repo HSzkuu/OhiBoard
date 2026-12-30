@@ -90,7 +90,10 @@ public sealed partial class InfiniteBoardCanvas
         if (_eraserIndicatorScreen.HasValue)
         {
             Point pt = _eraserIndicatorScreen.Value;
-            dc.DrawEllipse(_eraserIndicatorIsPalm ? OverlayPalmFill : OverlayEraserFill,
+            Brush? fill = _renderBackend.OwnsFullCanvasPresentation
+                ? null
+                : (_eraserIndicatorIsPalm ? OverlayPalmFill : OverlayEraserFill);
+            dc.DrawEllipse(fill,
                            _eraserIndicatorIsPalm ? OverlayPalmRingPen : OverlayEraserRingPen,
                            pt, _eraserIndicatorRadiusPx, _eraserIndicatorRadiusPx);
 

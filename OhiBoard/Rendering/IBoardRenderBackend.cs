@@ -54,6 +54,11 @@ internal interface IBoardRenderBackend : IDisposable
     int ActiveBucketCount { get; }
     double CacheScale { get; }
     bool SupportsLiveChunkStreaming { get; }
+    /// <summary>
+    /// True when the backend renders background, images, committed strokes, AND live strokes on its own native SwapChain surface
+    /// (bypassing WPF DrawingVisuals completely while WPF paints a color-key cutout for overlay toolbars).
+    /// </summary>
+    bool OwnsFullCanvasPresentation => false;
     long Generation { get; }
 
     void Attach(ContainerVisual committedLayer, DrawingVisual d2dLayer);
@@ -65,6 +70,12 @@ internal interface IBoardRenderBackend : IDisposable
 
     bool TryStreamLiveChunk(StrokeItem stroke, int startIndex, int endIndex, BoardPage page);
     void CancelStreamedLiveStroke(StrokeItem stroke, BoardPage page);
+
+    void OnLiveStrokeStarted(StrokeItem stroke) { }
+    void OnLiveStrokeUpdated(StrokeItem stroke) { }
+    void OnLiveStrokeCancelled(StrokeItem stroke) { }
+    void OnBackgroundChanged(BoardPage page) { }
+    void OnImagesChanged(BoardPage page) { }
 
     bool ApplyEditDelta(BoardEditDelta delta, LiveCommitHint? liveHint = null);
     void SyncFullPage(BoardPage page);

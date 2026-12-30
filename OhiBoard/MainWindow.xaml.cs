@@ -15,6 +15,7 @@ using OhiBoard.Documents;
 using OhiBoard.Hardware;
 using OhiBoard.Models;
 using OhiBoard.Plugins;
+using OhiBoard.Rendering;
 using OhiBoard.Services;
 
 namespace OhiBoard;
@@ -53,6 +54,13 @@ public partial class MainWindow : Window
     private bool _isExitFlushComplete;
     private bool _isExitFlushInProgress;
     private IntPtr _lastMonitorHandle;
+    private D3D11SwapChainBoardBackend? _activeD3D11Backend;
+    private bool _mainWindowChromaKeyApplied;
+    private int _lastNativeX = int.MinValue;
+    private int _lastNativeY;
+    private int _lastNativeW;
+    private int _lastNativeH;
+    private bool _lastNativeVisible;
 
     // R7 Isolated two-tier CompositionTarget.Rendering sampler (HUD ON vs active-only lightweight sampling -> 0 idle spin!)
     private readonly FrameHudSampler _frameHudSampler;
@@ -160,6 +168,17 @@ public partial class MainWindow : Window
             EnsureLightweightFrameSamplerAttached();
             _pluginManager?.NotifyBoardContentChanged();
         };
+        BoardCanvas.AllowNativeSwapChainHost = true;
+        BoardCanvas.NativeSwapChainBackendChanged += OnNativeSwapChainBackendChanged;
+        BoardCanvas.NativeCanvasPointerDown += () =>
+        {
+            if (PopoverBackdrop.Visibility == Visibility.Visible) ClosePopovers();
+            EnsureLightweightFrameSamplerAttached();
+            ReassertForegroundIfStolen();
+        };
+        BoardCanvas.SizeChanged += (_, _) => SyncNativeSwapChainHostBounds();
+        BoardCanvas.LayoutUpdated += (_, _) => { if (_activeD3D11Backend != null) SyncNativeSwapChainHostBounds(); };
+
         // Auto-dismiss any open popover when touching/writing/erasing on canvas WITHOUT swallowing the stroke!
         BoardCanvas.PreviewMouseDown += (_, _) =>
         {
@@ -423,7 +442,11 @@ public partial class MainWindow : Window
 
         // Multi-monitor & projector hot-plug refresh rate tracking (30Hz–240Hz+ continuous adaptation)
         SourceInitialized += (_, _) => RefreshWindowDisplayEnvironment(forceApply: true);
-        LocationChanged += (_, _) => CheckWindowMonitorChanged();
+        LocationChanged += (_, _) => { CheckWindowMonitorChanged(); SyncNativeSwapChainHostBounds(); };
+        SizeChanged += (_, _) => SyncNativeSwapChainHostBounds();
+        StateChanged += (_, _) => SyncNativeSwapChainHostBounds(forceZOrder: true);
+        IsVisibleChanged += (_, _) => SyncNativeSwapChainHostBounds(forceZOrder: true);
+        Activated += (_, _) => SyncNativeSwapChainHostBounds(forceZOrder: true);
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnSystemDisplaySettingsChanged;
 
         // Start ClassIsland real-time IPC bridge + Top-Left live clock
@@ -792,12 +815,20 @@ public partial class MainWindow : Window
         {
             ApplyTrueFullscreenBounds();
         }
+        ApplyMainWindowChromaKey(_activeD3D11Backend != null);
+        SyncNativeSwapChainHostBounds(forceZOrder: true);
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         const int WM_GETMINMAXINFO = 0x0024;
+        const int WM_WINDOWPOSCHANGED = 0x0047;
         const int WM_TABLET_QUERYSYSTEMGESTURESTATUS = 0x02CC;
+
+        if (msg == WM_WINDOWPOSCHANGED && _activeD3D11Backend != null)
+        {
+            SyncNativeSwapChainHostBounds(forceZOrder: true);
+        }
 
         // Disable Windows Ink press-and-hold, tap-slop, flicks & smooth-scroll deadzone so small-area pen/touch writing has ZERO lag or dropped strokes!
         if (msg == WM_TABLET_QUERYSYSTEMGESTURESTATUS)
@@ -891,6 +922,96 @@ public partial class MainWindow : Window
                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
             }
         }
+        SyncNativeSwapChainHostBounds(forceZOrder: true);
+    }
+
+    private void OnNativeSwapChainBackendChanged(D3D11SwapChainBoardBackend? backend)
+    {
+        _activeD3D11Backend = backend;
+        _lastNativeX = int.MinValue;
+        ApplyMainWindowChromaKey(backend != null);
+        if (backend != null)
+        {
+            SyncNativeSwapChainHostBounds(forceZOrder: true);
+        }
+    }
+
+    private void ApplyMainWindowChromaKey(bool enable)
+    {
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        if (enable == _mainWindowChromaKeyApplied) return;
+
+        const int WS_EX_LAYERED = 0x00080000;
+        const uint LWA_COLORKEY = 0x00000001;
+        int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+        if (enable)
+        {
+            if ((exStyle & WS_EX_LAYERED) == 0)
+            {
+                SetWindowLong(hwnd, GWL_EXSTYLE, exStyle | WS_EX_LAYERED);
+            }
+            SetLayeredWindowAttributes(hwnd, D3D11SwapChainBoardBackend.ChromaKeyColorRef, 0, LWA_COLORKEY);
+        }
+        else
+        {
+            if ((exStyle & WS_EX_LAYERED) != 0)
+            {
+                SetWindowLong(hwnd, GWL_EXSTYLE, exStyle & ~WS_EX_LAYERED);
+            }
+        }
+        _mainWindowChromaKeyApplied = enable;
+    }
+
+    private void SyncNativeSwapChainHostBounds(bool forceZOrder = false)
+    {
+        var backend = _activeD3D11Backend;
+        if (backend == null) return;
+
+        IntPtr mainHwnd = new WindowInteropHelper(this).Handle;
+        if (mainHwnd == IntPtr.Zero) return;
+
+        bool cameraFullyCovering = _cameraVisible && !_cameraDocked && PageBar.Visibility != Visibility.Visible;
+        bool visible = IsVisible
+            && WindowState != WindowState.Minimized
+            && !cameraFullyCovering
+            && BoardCanvas.ActualWidth >= 16
+            && BoardCanvas.ActualHeight >= 16;
+
+        int x = 0, y = 0, w = 1, h = 1;
+        double dpi = 1.0;
+        if (visible)
+        {
+            try
+            {
+                dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
+                Point tl = BoardCanvas.PointToScreen(new Point(0, 0));
+                Point br = BoardCanvas.PointToScreen(new Point(BoardCanvas.ActualWidth, BoardCanvas.ActualHeight));
+                x = (int)Math.Round(tl.X);
+                y = (int)Math.Round(tl.Y);
+                w = Math.Max(1, (int)Math.Round(br.X - tl.X));
+                h = Math.Max(1, (int)Math.Round(br.Y - tl.Y));
+            }
+            catch
+            {
+                visible = false;
+            }
+        }
+
+        if (!forceZOrder
+            && visible == _lastNativeVisible
+            && x == _lastNativeX && y == _lastNativeY
+            && w == _lastNativeW && h == _lastNativeH)
+        {
+            return;
+        }
+
+        _lastNativeVisible = visible;
+        _lastNativeX = x;
+        _lastNativeY = y;
+        _lastNativeW = w;
+        _lastNativeH = h;
+        backend.SyncNativeBoundsBehind(mainHwnd, x, y, w, h, dpi, visible);
     }
 
     private void ReassertForegroundIfStolen()
@@ -1003,6 +1124,10 @@ public partial class MainWindow : Window
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
 
     #endregion
 
@@ -1273,6 +1398,7 @@ public partial class MainWindow : Window
         // Keep BottomRightHud visible on both Whiteboard and Camera so Minimize & Exit are ALWAYS accessible!
         ZoomResetBtn.Visibility = vis;
         ZoomDivider.Visibility = vis;
+        SyncNativeSwapChainHostBounds(forceZOrder: visible);
     }
 
     private void ToggleCameraDockMode()
