@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.12.00-20261230",
+    [string]$Version = "1.12.01-20261230",
     [string]$PluginVersion = "1.2.0",
     [string]$DotnetExe = "C:\Users\HShiz\AppData\Local\Microsoft\dotnet-sdk10\dotnet.exe"
 )
@@ -103,10 +103,10 @@ $manifest = [ordered]@{
     publishedAt = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ssK")
     releasePageUrl = "https://github.com/HSzkuu/OhiBoard/releases/tag/$tag"
     notes = @"
-• 性能与稳定性专项大版本（Phase 0–8 全面落地）：彻底消除书写卡顿源，支持 30Hz–240Hz+ 全刷新率与老旧/主流/独显全配置设备
-• 异步不可变快照保存 + 原子修订号：5000 笔大型板书自动保存 UI 阻塞仅 0.12ms，书写期自动避让并修复贴图移动/缩放/图层变更漏存；板书文件库与相册全面异步化
-• 世界坐标空间哈希网格 + 连续扫掠局部橡皮擦：5000 笔板书擦除 P95 仅 0.33ms，杜绝快速擦除漏擦；超长笔迹 O(1) 抬笔复用
-• 动态 GPU 分桶与显存预算守护 + 展台书写优先限流 + 后台零 LOH 池化识纸 + 内存预算撤销栈 + 运行时滞回性能调度器
+• 修复更新检查边界问题：仅在选择「自定义镜像」时启用自定义源，「GitHub 直连」严格直连官方源；自动模式改为 8 秒总超时内的有限并发多源竞速并取最高版本号，彻底消除单个代理缓存滞后误报
+• 板书文件库升级为两阶段渐进懒加载（500 份文件也能毫秒级出屏，后台分批水合封面与页数）
+• 左下角性能状态栏新增 P99 帧时间、最大 UI 阻塞与 GC Gen0/1/2 次数展示；退出保存与更新/文件库异常全面接入日志记录
+• 代码架构整理：将核心大文件按职责拆分为清晰 partial class 模块（零行为变更，长期更易维护）
 "@
     setup = Build-AssetEntry $setupDst
     portable = Build-AssetEntry $portableZip
